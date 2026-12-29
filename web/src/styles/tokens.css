@@ -243,13 +243,19 @@ input[type="range"].ft-range::-webkit-slider-thumb {
   cursor: pointer;
 }
 
-/* Mark highlight in transcript search */
+/* High-contrast search highlight in AI subtitle list */
 mark.ft-mark {
-  background: var(--highlight-bg);
-  color: var(--highlight-fg);
+  background: #FEF08A;
+  color: #78350F;
   border-radius: 4px;
-  padding: 0 3px;
-  font-weight: 500;
+  padding: 1px 4px;
+  font-weight: 600;
+  box-shadow: 0 0 0 1px rgba(217, 119, 6, 0.35);
+}
+html.dark mark.ft-mark {
+  background: rgba(245, 158, 11, 0.34);
+  color: #FEF08A;
+  box-shadow: 0 0 0 1px rgba(251, 191, 36, 0.55);
 }
 
 /* Modal backdrop */

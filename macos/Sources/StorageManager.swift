@@ -115,6 +115,8 @@ struct OfflineRecordModel: Codable {
     var viewLabel: String? // "仅 PPT" | "仅教师/黑板" | "双屏"
     var quality: String? // "original" | "720p" | "540p" | "480p"
     var qualityLabel: String? // "原画" | "720P" | "540P" | "480P"
+    var actualResolution: String? // e.g. "960×540"
+    var speedBytesPerSec: Double?
     var stage: String? // "下载中" | "合成音轨中" | "压缩转码中" | "已完成"
     var progress: Double
     var status: String // "downloading" | "done" | "error"
@@ -148,6 +150,9 @@ private final class OfflineJobContext {
     var primaryTotal: Int64 = 0
     var secondaryTotal: Int64 = 0
     var audioTotal: Int64 = 0
+    var lastSpeedSampleTime: CFAbsoluteTime = CFAbsoluteTimeGetCurrent()
+    var lastSpeedSampleBytes: Int64 = 0
+    var smoothedSpeed: Double = 0
     let primaryDest: URL
     let secondaryDest: URL?
 
@@ -609,6 +614,16 @@ final class StorageManager: NSObject, URLSessionDownloadDelegate {
             rec.receivedBytes = ctx.totalReceived
             rec.totalBytes = ctx.totalExpected
             rec.stage = "下载中"
+            let now = CFAbsoluteTimeGetCurrent()
+            let dt = now - ctx.lastSpeedSampleTime
+            if dt >= 0.4 {
+                let dBytes = max(0, ctx.totalReceived - ctx.lastSpeedSampleBytes)
+                let instantSpeed = Double(dBytes) / dt
+                ctx.smoothedSpeed = ctx.smoothedSpeed > 0 ? (ctx.smoothedSpeed * 0.65 + instantSpeed * 0.35) : instantSpeed
+                ctx.lastSpeedSampleTime = now
+                ctx.lastSpeedSampleBytes = ctx.totalReceived
+            }
+            rec.speedBytesPerSec = ctx.smoothedSpeed
             let rawProg = ctx.averageDownloadRatio
             let scaled = ctx.quality == "original" ? rawProg * 0.92 : rawProg * 0.65
             // Monotonic progress guard: NEVER allow progress percentage to jump backwards!
@@ -686,19 +701,36 @@ final class StorageManager: NSObject, URLSessionDownloadDelegate {
         ioLock.lock()
         if var rec = offlineRecords[courId] {
             rec.stage = stage
+            rec.speedBytesPerSec = 0
             rec.progress = max(rec.progress, min(0.99, progress))
             offlineRecords[courId] = rec
         }
         ioLock.unlock()
     }
 
-    private func presetName(for quality: String) -> String? {
+    private func presetCandidates(for quality: String) -> [String] {
         switch quality {
-        case "720p": return AVAssetExportPreset1280x720
-        case "540p": return AVAssetExportPreset960x540
-        case "480p": return AVAssetExportPreset640x480
-        default: return nil
+        case "480p":
+            return [AVAssetExportPreset640x480, AVAssetExportPreset960x540, AVAssetExportPresetMediumQuality]
+        case "540p":
+            return [AVAssetExportPreset960x540, AVAssetExportPreset640x480, AVAssetExportPreset1280x720, AVAssetExportPresetMediumQuality]
+        case "720p":
+            return [AVAssetExportPreset1280x720, AVAssetExportPreset960x540, AVAssetExportPresetMediumQuality]
+        default:
+            return []
         }
+    }
+
+    private func inspectVideoResolution(_ fileURL: URL) -> (res: String, label: String)? {
+        let asset = AVURLAsset(url: fileURL)
+        guard let track = asset.tracks(withMediaType: .video).first else { return nil }
+        let transformed = track.naturalSize.applying(track.preferredTransform)
+        let w = Int(abs(transformed.width).rounded())
+        let h = Int(abs(transformed.height).rounded())
+        guard w > 0, h > 0 else { return nil }
+        let shortSide = min(w, h)
+        let label = shortSide >= 1000 ? "1080P" : shortSide >= 700 ? "720P" : shortSide >= 500 ? "540P" : "\(shortSide)P"
+        return ("\(w)×\(h)", label)
     }
 
     private func finalizeOfflineJob(_ ctx: OfflineJobContext) {
@@ -709,7 +741,8 @@ final class StorageManager: NSObject, URLSessionDownloadDelegate {
             if let a = ctx.audioTemp { try? fm.removeItem(at: a) }
         }
 
-        let targetPreset = presetName(for: ctx.quality)
+        let candidates = presetCandidates(for: ctx.quality)
+        let primaryPreset = candidates.first
 
         // 1. Export primary (with auto audio muxing if PPT lacks audio track)
         let primaryOK: Bool
@@ -722,20 +755,20 @@ final class StorageManager: NSObject, URLSessionDownloadDelegate {
                     videoURL: ctx.primaryTemp,
                     audioSourceURL: audioTmp,
                     destURL: ctx.primaryDest,
-                    preset: targetPreset ?? AVAssetExportPresetPassthrough,
+                    quality: ctx.quality,
                     courId: ctx.courId,
                     baseProgress: 0.68,
                     progressSpan: ctx.needSecondary ? 0.16 : 0.30
                 )
-            } else if let preset = targetPreset {
+            } else if primaryPreset != nil {
                 updateOfflineStage(courId: ctx.courId, stage: "压缩转码中", progress: 0.66)
-                primaryOK = exportAsset(sourceURL: ctx.primaryTemp, destURL: ctx.primaryDest, preset: preset, courId: ctx.courId, baseProgress: 0.66, progressSpan: ctx.needSecondary ? 0.17 : 0.32)
+                primaryOK = exportAsset(sourceURL: ctx.primaryTemp, destURL: ctx.primaryDest, quality: ctx.quality, courId: ctx.courId, baseProgress: 0.66, progressSpan: ctx.needSecondary ? 0.17 : 0.32)
             } else {
                 primaryOK = moveReplace(from: ctx.primaryTemp, to: ctx.primaryDest)
             }
-        } else if let preset = targetPreset {
+        } else if primaryPreset != nil {
             updateOfflineStage(courId: ctx.courId, stage: "压缩转码中", progress: 0.66)
-            primaryOK = exportAsset(sourceURL: ctx.primaryTemp, destURL: ctx.primaryDest, preset: preset, courId: ctx.courId, baseProgress: 0.66, progressSpan: ctx.needSecondary ? 0.17 : 0.32)
+            primaryOK = exportAsset(sourceURL: ctx.primaryTemp, destURL: ctx.primaryDest, quality: ctx.quality, courId: ctx.courId, baseProgress: 0.66, progressSpan: ctx.needSecondary ? 0.17 : 0.32)
         } else {
             primaryOK = moveReplace(from: ctx.primaryTemp, to: ctx.primaryDest)
         }
@@ -749,9 +782,9 @@ final class StorageManager: NSObject, URLSessionDownloadDelegate {
         var secondarySize: Int64 = 0
         if ctx.needSecondary, let sTmp = ctx.secondaryTemp, let sDest = ctx.secondaryDest {
             let secOK: Bool
-            if let preset = targetPreset {
+            if primaryPreset != nil {
                 updateOfflineStage(courId: ctx.courId, stage: "压缩教师画面", progress: 0.84)
-                secOK = exportAsset(sourceURL: sTmp, destURL: sDest, preset: preset, courId: ctx.courId, baseProgress: 0.84, progressSpan: 0.14)
+                secOK = exportAsset(sourceURL: sTmp, destURL: sDest, quality: ctx.quality, courId: ctx.courId, baseProgress: 0.84, progressSpan: 0.14)
             } else {
                 secOK = moveReplace(from: sTmp, to: sDest)
             }
@@ -762,14 +795,20 @@ final class StorageManager: NSObject, URLSessionDownloadDelegate {
 
         let primarySize = ((try? fm.attributesOfItem(atPath: ctx.primaryDest.path)[.size]) as? Int64) ?? 0
         let totalSize = primarySize + secondarySize
+        let actualInfo = inspectVideoResolution(ctx.primaryDest)
 
         ioLock.lock()
         if var rec = offlineRecords[ctx.courId] {
             rec.status = "done"
             rec.stage = "已完成"
+            rec.speedBytesPerSec = 0
             rec.progress = 1.0
             rec.receivedBytes = totalSize
             rec.totalBytes = totalSize
+            if let info = actualInfo {
+                rec.actualResolution = info.res
+                rec.qualityLabel = info.label
+            }
             offlineRecords[ctx.courId] = rec
             saveOfflineIndex()
         }
@@ -786,7 +825,7 @@ final class StorageManager: NSObject, URLSessionDownloadDelegate {
         videoURL: URL,
         audioSourceURL: URL,
         destURL: URL,
-        preset: String,
+        quality: String,
         courId: String,
         baseProgress: Double,
         progressSpan: Double
@@ -812,18 +851,19 @@ final class StorageManager: NSObject, URLSessionDownloadDelegate {
             return moveReplace(from: videoURL, to: destURL)
         }
 
-        return runExportSession(asset: composition, destURL: destURL, preset: preset, courId: courId, baseProgress: baseProgress, progressSpan: progressSpan)
+        return runExportSession(asset: composition, destURL: destURL, quality: quality, courId: courId, baseProgress: baseProgress, progressSpan: progressSpan)
     }
 
-    private func exportAsset(sourceURL: URL, destURL: URL, preset: String, courId: String, baseProgress: Double, progressSpan: Double) -> Bool {
+    private func exportAsset(sourceURL: URL, destURL: URL, quality: String, courId: String, baseProgress: Double, progressSpan: Double) -> Bool {
         let asset = AVURLAsset(url: sourceURL)
-        return runExportSession(asset: asset, destURL: destURL, preset: preset, courId: courId, baseProgress: baseProgress, progressSpan: progressSpan)
+        return runExportSession(asset: asset, destURL: destURL, quality: quality, courId: courId, baseProgress: baseProgress, progressSpan: progressSpan)
     }
 
-    private func runExportSession(asset: AVAsset, destURL: URL, preset: String, courId: String, baseProgress: Double, progressSpan: Double) -> Bool {
-        let chosenPreset = AVAssetExportSession.exportPresets(compatibleWith: asset).contains(preset)
-            ? preset
-            : AVAssetExportPresetHighestQuality
+    private func runExportSession(asset: AVAsset, destURL: URL, quality: String, courId: String, baseProgress: Double, progressSpan: Double) -> Bool {
+        let compatible = AVAssetExportSession.exportPresets(compatibleWith: asset)
+        let ladder = presetCandidates(for: quality)
+        let chosenPreset = ladder.first(where: { compatible.contains($0) })
+            ?? (quality == "original" ? AVAssetExportPresetPassthrough : AVAssetExportPresetMediumQuality)
         guard let session = AVAssetExportSession(asset: asset, presetName: chosenPreset) else {
             return false
         }

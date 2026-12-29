@@ -40,6 +40,8 @@ import {
   nextSpeedStep,
   shouldResyncSlave,
 } from '../utils/sync.ts';
+import { WebGLVideoRenderer, type CropRect } from '../utils/webglUpscaler.ts';
+import { VocalEnhancer } from '../utils/audioEnhance.ts';
 import { renderDemoCameraFrame, renderDemoPptFrame } from './covers.ts';
 import { icons } from './icons.ts';
 
@@ -53,12 +55,14 @@ export interface PlayerControllerOptions {
   notes: LectureNote[];
   summary: SummarySection[];
   courseware: CoursewareFile[];
-  isFavorite: boolean;
+  isLectureBookmarked: boolean;
+  lectureRemark: string;
   isDemo: boolean;
   resolvedTheme: ResolvedTheme;
   initialLayout: PlayerLayoutMode;
   initialVideoFit: VideoFitMode;
   initialEnhanceLevel: EnhanceLevel;
+  initialAudioEnhance: boolean;
   initialSpeed: number;
   initialSubtitles: boolean;
   initialSidebarOpen: boolean;
@@ -68,11 +72,12 @@ export interface PlayerControllerOptions {
   offlineRecord?: OfflineRecord;
   onBack: () => void;
   onSwitchLecture: (lecture: LectureItem) => void;
-  onToggleFavorite: () => void;
+  onToggleBookmarkLecture: (positionSec: number, durationSec: number) => void;
   onSaveProgress: (entry: WatchProgressEntry) => void;
   onLayoutChange: (mode: PlayerLayoutMode) => void;
   onVideoFitChange: (fit: VideoFitMode) => void;
   onEnhanceChange: (level: EnhanceLevel) => void;
+  onAudioEnhanceChange: (enabled: boolean) => void;
   onSpeedChange: (speed: number) => void;
   onSubtitleToggle: (enabled: boolean) => void;
   onSidebarToggle: (open: boolean) => void;
@@ -90,6 +95,12 @@ export class PlayerController {
   private layout: PlayerLayoutMode;
   private videoFit: VideoFitMode;
   private enhanceLevel: EnhanceLevel;
+  private audioEnhance: boolean;
+  private cropMode: 'off' | 'left55' | 'custom' = 'off';
+  private customCrop: CropRect | null = null;
+  private cropRenderer: WebGLVideoRenderer | null = null;
+  private glRenderers = new Map<HTMLVideoElement, WebGLVideoRenderer>();
+  private vocalEnhancer = new VocalEnhancer();
   private primaryRole: StreamRole = 'ppt';
   private secondaryRole: StreamRole = 'teacher';
   private singleRole: StreamRole = 'ppt';
@@ -127,6 +138,7 @@ export class PlayerController {
     this.layout = opts.initialLayout;
     this.videoFit = opts.initialVideoFit || 'contain';
     this.enhanceLevel = opts.initialEnhanceLevel || 'off';
+    this.audioEnhance = Boolean(opts.initialAudioEnhance);
     this.speed = opts.initialSpeed || 1.5;
     this.subtitlesOn = opts.initialSubtitles;
     this.sidebarOpen = opts.initialSidebarOpen;
@@ -160,6 +172,7 @@ export class PlayerController {
       this.opts.container.querySelector('#pAudioMenu')?.classList.add('hidden');
       this.opts.container.querySelector('#pFitMenu')?.classList.add('hidden');
       this.opts.container.querySelector('#pEnhanceMenu')?.classList.add('hidden');
+      this.opts.container.querySelector('#pCropMenu')?.classList.add('hidden');
     };
 
     this.mount();
@@ -215,12 +228,13 @@ export class PlayerController {
     }
   }
 
-  public updateFavorite(isFav: boolean): void {
-    this.opts.isFavorite = isFav;
+  public updateBookmarkState(bookmarked: boolean, remark = ''): void {
+    this.opts.isLectureBookmarked = bookmarked;
+    this.opts.lectureRemark = remark;
     const btn = this.opts.container.querySelector<HTMLButtonElement>('#pFavBtn');
     if (btn) {
-      btn.innerHTML = `${icons.star(15, isFav)}<span>${isFav ? '已收藏' : '收藏'}</span>`;
-      btn.className = this.actionPillClass(isFav);
+      btn.innerHTML = `${icons.star(15, bookmarked)}<span>${bookmarked ? (remark ? '已收藏 · 有备注' : '已收藏本节') : '收藏本节'}</span>`;
+      btn.className = this.actionPillClass(bookmarked);
     }
   }
 
@@ -241,6 +255,13 @@ export class PlayerController {
       try { h.destroy(); } catch { /* ignore */ }
     }
     this.hlsInstances = [];
+    for (const r of this.glRenderers.values()) {
+      r.destroy();
+    }
+    this.glRenderers.clear();
+    this.cropRenderer?.destroy();
+    this.cropRenderer = null;
+    this.vocalEnhancer.destroy();
     for (const v of [this.videoPpt, this.videoTeacher, this.videoRoom]) {
       if (v) {
         v.pause();
@@ -264,18 +285,6 @@ export class PlayerController {
     const hasRoom = this.opts.detail.streams.some((s) => s.role === 'room') || this.opts.isDemo;
 
     c.innerHTML = `
-      <!-- Hidden SVG GPU Sharpening Filters (real-time clarity boost for PPT text & blackboard) -->
-      <svg width="0" height="0" class="absolute pointer-events-none" aria-hidden="true">
-        <defs>
-          <filter id="ft-sharp-text">
-            <feConvolveMatrix order="3" preserveAlpha="true" kernelMatrix="0 -0.35 0 -0.35 2.4 -0.35 0 -0.35 0"/>
-          </filter>
-          <filter id="ft-sharp-strong">
-            <feConvolveMatrix order="3" preserveAlpha="true" kernelMatrix="0 -0.65 0 -0.65 3.6 -0.65 0 -0.65 0"/>
-          </filter>
-        </defs>
-      </svg>
-
       <div class="w-full h-full flex flex-col bg-bg text-fg overflow-hidden">
         <!-- Minimal Top Bar (48px, left padding for macOS traffic lights) -->
         <header class="h-[48px] shrink-0 pl-[78px] pr-4 border-b border-hairline flex items-center justify-between gap-3 mac-drag bg-surface-low">
@@ -312,6 +321,25 @@ export class PlayerController {
               <button type="button" data-cam="ppt" class="px-2.5 py-1 rounded-full font-medium transition-colors">PPT</button>
               ${hasTeacher ? `<button type="button" data-cam="teacher" class="px-2.5 py-1 rounded-full font-medium transition-colors">教师</button>` : ''}
               ${hasRoom ? `<button type="button" data-cam="room" class="px-2.5 py-1 rounded-full font-medium transition-colors">教室</button>` : ''}
+            </div>
+
+            <!-- Region Split / Virtual Dual-Screen (especially awesome for single-stream classrooms!) -->
+            <div class="relative">
+              <button id="pCropBtn" type="button" class="inline-flex items-center gap-1 px-2.5 py-1 rounded-full text-[12px] font-medium transition-colors ${
+                this.cropMode === 'off' ? 'bg-surface-container text-fg-muted hover:text-fg' : 'bg-secondary-container text-primary'
+              }" title="将单路视频按区域拆分为虚拟双屏">
+                ${icons.crop(13)}
+                <span>区域拆分</span>
+              </button>
+              <div id="pCropMenu" class="hidden absolute top-9 right-0 w-[220px] rounded-xl bg-surface-high border border-hairline shadow-xl p-1.5 z-40 space-y-0.5">
+                <div class="px-2 pt-1 pb-1 text-[12px] text-fg-subtle leading-snug">
+                  单路教室视频可拆出局部区域放大看 PPT/板书
+                </div>
+                <button type="button" data-crop="off" class="w-full px-2.5 py-1.5 rounded-lg text-left text-[12px] hover:bg-surface-highest text-fg-muted">关闭拆分</button>
+                <button type="button" data-crop="left55" class="w-full px-2.5 py-1.5 rounded-lg text-left text-[12px] hover:bg-surface-highest text-fg-muted">左半边放大（左 55%）</button>
+                <button type="button" data-crop="right55" class="w-full px-2.5 py-1.5 rounded-lg text-left text-[12px] hover:bg-surface-highest text-fg-muted">右半边放大（右 55%）</button>
+                <button type="button" data-crop="custom" class="w-full px-2.5 py-1.5 rounded-lg text-left text-[12px] hover:bg-surface-highest text-primary font-medium">框选任意区域放大...</button>
+              </div>
             </div>
 
             <!-- Sidebar Toggle -->
@@ -370,6 +398,14 @@ export class PlayerController {
                     <span id="pSubText"></span>
                   </div>
                 </div>
+
+                <!-- Interactive Crop Selection Overlay (drag rectangle over PPT/blackboard) -->
+                <div id="pCropOverlay" class="hidden absolute inset-0 z-30 cursor-crosshair select-none" style="background: rgba(8,9,12,0.32);">
+                  <div class="absolute top-3 left-1/2 -translate-x-1/2 px-3.5 py-1.5 rounded-full text-[12px] font-medium text-white shadow-lg" style="background: rgba(24,25,32,0.88);">
+                    拖动鼠标框选要放大的 PPT 或黑板区域 · 按 Esc 取消
+                  </div>
+                  <div id="pCropRectBox" class="hidden absolute border-2 border-primary rounded" style="background: rgba(189,197,238,0.16);"></div>
+                </div>
               </div>
 
               <!-- Unified Control Bar + Heatmap Waveform (Docked cleanly below stage) -->
@@ -397,6 +433,7 @@ export class PlayerController {
                     <button id="pBack5Btn" type="button" class="px-2 py-1 rounded-md text-[12px] text-fg-muted hover:text-fg hover:bg-surface-high transition-colors tabular-nums" title="后退 5 秒 (←)">-5s</button>
                     <button id="pFwd5Btn" type="button" class="px-2 py-1 rounded-md text-[12px] text-fg-muted hover:text-fg hover:bg-surface-high transition-colors tabular-nums" title="前进 5 秒 (→)">+5s</button>
                     <span id="pTimeText" class="text-[12px] font-mono tabular-nums text-fg-muted ml-1">00:00 / 00:00</span>
+                    <span id="pResBadge" class="hidden sm:inline-flex px-2 py-0.5 rounded text-[12px] font-mono tabular-nums bg-surface-high text-fg-muted" title="当前实际视频分辨率"></span>
                   </div>
 
                   <div class="flex items-center gap-1.5">
@@ -423,24 +460,34 @@ export class PlayerController {
                       </div>
                     </div>
 
-                    <!-- Real-Time GPU Sharpening / Super-Res Popover -->
+                    <!-- Warm Non-Harsh Vocal Enhancement Toggle -->
+                    <button id="pAudioEnhBtn" type="button" class="inline-flex items-center gap-1 px-2 py-1 rounded-md text-[12px] transition-colors whitespace-nowrap ${
+                      this.audioEnhance
+                        ? 'bg-secondary-container text-primary font-medium'
+                        : 'text-fg-muted hover:text-fg hover:bg-surface-high'
+                    }" title="温润人声增强（降底噪 + 削弱刺耳高频 + 柔和提亮人声）">
+                      ${icons.waveform(14)}
+                      <span>人声增强</span>
+                    </button>
+
+                    <!-- Real-Time WebGL2 AMD FidelityFX CAS Sharpening Popover -->
                     <div class="relative">
                       <button id="pEnhanceBtn" type="button" class="px-2 py-1 rounded-md text-[12px] transition-colors whitespace-nowrap ${
                         this.enhanceLevel === 'off'
                           ? 'text-fg-muted hover:text-fg hover:bg-surface-high'
                           : 'bg-secondary-container text-primary font-medium'
-                      }" title="实时锐化增强（在线已为学校最高原画流）">
-                        <span id="pEnhanceLabel">${this.enhanceLevel === 'text' ? '超清·文字' : this.enhanceLevel === 'strong' ? '超清·板书' : '超清'}</span>
+                      }" title="WebGL2 AMD CAS 显卡实时锐化（真正增强边缘清晰度）">
+                        <span id="pEnhanceLabel">${this.enhanceLevel === 'text' ? '锐化·文字' : this.enhanceLevel === 'strong' ? '锐化·板书' : '锐化'}</span>
                       </button>
-                      <div id="pEnhanceMenu" class="hidden absolute bottom-9 right-0 w-[216px] rounded-xl bg-surface-high border border-hairline shadow-xl p-1.5 z-40 space-y-0.5">
+                      <div id="pEnhanceMenu" class="hidden absolute bottom-9 right-0 w-[232px] rounded-xl bg-surface-high border border-hairline shadow-xl p-1.5 z-40 space-y-0.5">
                         <div class="px-2 pt-1 pb-1 text-[12px] text-fg-subtle leading-snug">
-                          视频已是学校最高原画流，开启后用显卡实时锐化文字与公式
+                          使用 WebGL2 AMD CAS 显卡算法实时增强文字与板书边缘
                         </div>
                         ${(
                           [
-                            ['off', '关闭（原画）'],
+                            ['off', '关闭（原画直出）'],
                             ['text', '文字锐化（推荐 PPT）'],
-                            ['strong', '板书增强（清晰粉笔字）'],
+                            ['strong', '板书增强（黑板公式）'],
                           ] as Array<[EnhanceLevel, string]>
                         )
                           .map(
@@ -537,9 +584,9 @@ export class PlayerController {
                   ${icons.download(15)}
                   <span>离线缓存</span>
                 </button>
-                <button id="pFavBtn" type="button" class="${this.actionPillClass(this.opts.isFavorite)}">
-                  ${icons.star(15, this.opts.isFavorite)}
-                  <span>${this.opts.isFavorite ? '已收藏' : '收藏'}</span>
+                <button id="pFavBtn" type="button" class="${this.actionPillClass(this.opts.isLectureBookmarked)}">
+                  ${icons.star(15, this.opts.isLectureBookmarked)}
+                  <span>${this.opts.isLectureBookmarked ? (this.opts.lectureRemark ? '已收藏 · 有备注' : '已收藏本节') : '收藏本节'}</span>
                 </button>
               </div>
               <div class="hidden xl:flex items-center gap-2 text-[12px] text-fg-subtle whitespace-nowrap">
@@ -652,18 +699,59 @@ export class PlayerController {
           ? 'object-fill'
           : 'object-contain';
 
-    const filterCss =
-      this.enhanceLevel === 'text'
-        ? 'url(#ft-sharp-text) contrast(1.05)'
-        : this.enhanceLevel === 'strong'
-          ? 'url(#ft-sharp-strong) contrast(1.10)'
-          : '';
-
     for (const v of this.getAllVideos()) {
       v.classList.remove('object-contain', 'object-cover', 'object-fill');
       v.classList.add(fitClass);
-      v.style.filter = filterCss;
+      v.style.filter = '';
+
+      let renderer = this.glRenderers.get(v);
+      if (!renderer && !this.opts.isDemo) {
+        renderer = new WebGLVideoRenderer(v);
+        if (renderer.isSupported()) {
+          this.glRenderers.set(v, renderer);
+        } else {
+          renderer = undefined;
+        }
+      }
+      if (renderer) {
+        const useCrop = this.cropMode !== 'off' && v === this.getMediaEl(this.primaryRole);
+        const rect = useCrop ? this.getActiveCropRect() : null;
+        renderer.setState(this.enhanceLevel, this.videoFit, rect);
+
+        const parent = v.parentElement;
+        if (parent) {
+          if (this.enhanceLevel !== 'off' || useCrop) {
+            renderer.canvas.className = 'w-full h-full block pointer-events-none';
+            if (renderer.canvas.parentElement !== parent) {
+              parent.appendChild(renderer.canvas);
+            }
+            renderer.canvas.classList.remove('hidden');
+            v.classList.add('absolute', 'opacity-0', 'pointer-events-none', 'w-px', 'h-px');
+            renderer.renderOnce();
+          } else {
+            renderer.canvas.classList.add('hidden');
+            v.classList.remove('absolute', 'opacity-0', 'pointer-events-none', 'w-px', 'h-px');
+          }
+        }
+      }
     }
+    this.updateResolutionBadge();
+  }
+
+  private getActiveCropRect(): CropRect | null {
+    if (this.cropMode === 'left55') return { x: 0, y: 0, w: 0.55, h: 1 };
+    if (this.cropMode === 'custom' && this.customCrop) return this.customCrop;
+    return null;
+  }
+
+  private updateResolutionBadge(): void {
+    const badge = this.opts.container.querySelector<HTMLElement>('#pResBadge');
+    const master = this.getMediaEl(this.primaryRole) || this.getMasterVideo();
+    if (!badge || !master || !master.videoWidth || !master.videoHeight) return;
+    const shortSide = Math.min(master.videoWidth, master.videoHeight);
+    const label = shortSide >= 1000 ? '1080P' : shortSide >= 700 ? '720P' : shortSide >= 500 ? '540P' : `${shortSide}P`;
+    badge.textContent = label;
+    badge.title = `当前实际分辨率：${master.videoWidth}×${master.videoHeight}`;
   }
 
   private roleLabel(role: StreamRole): string {
@@ -698,6 +786,10 @@ export class PlayerController {
       if (this.currentTime > 1 && v.currentTime < 1) {
         v.currentTime = Math.min(this.currentTime, v.duration || this.currentTime);
       }
+      this.updateResolutionBadge();
+      if (this.enhanceLevel !== 'off' || this.cropMode !== 'off') {
+        this.applyVideoFitAndEnhance();
+      }
     });
 
     if (isMaster) {
@@ -724,6 +816,12 @@ export class PlayerController {
           this.updatePlayIcon();
         }
       });
+    }
+
+    // Attach warm vocal enhancement DSP chain (when audio is on master video)
+    if (isMaster) {
+      this.vocalEnhancer.attach(v);
+      this.vocalEnhancer.setEnabled(this.audioEnhance);
     }
 
     return v;
@@ -1536,6 +1634,57 @@ export class PlayerController {
       });
     });
 
+    // Warm Vocal Enhancement Toggle
+    c.querySelector<HTMLButtonElement>('#pAudioEnhBtn')?.addEventListener('click', (e) => {
+      this.audioEnhance = !this.audioEnhance;
+      const master = this.getMediaEl(this.audioRole) || this.getMasterVideo();
+      if (master) this.vocalEnhancer.attach(master);
+      this.vocalEnhancer.setEnabled(this.audioEnhance);
+      const btn = e.currentTarget as HTMLButtonElement;
+      btn.className = `inline-flex items-center gap-1 px-2 py-1 rounded-md text-[12px] transition-colors whitespace-nowrap ${
+        this.audioEnhance
+          ? 'bg-secondary-container text-primary font-medium'
+          : 'text-fg-muted hover:text-fg hover:bg-surface-high'
+      }`;
+      this.opts.onAudioEnhanceChange(this.audioEnhance);
+      this.opts.onToast(this.audioEnhance ? '已开启温润人声增强（不刺耳）' : '已关闭人声增强');
+    });
+
+    // Region Split / Virtual Dual-Screen Popover
+    const cropBtn = c.querySelector<HTMLButtonElement>('#pCropBtn');
+    const cropMenu = c.querySelector('#pCropMenu');
+    cropBtn?.addEventListener('click', (e) => {
+      e.stopPropagation();
+      cropMenu?.classList.toggle('hidden');
+    });
+    c.querySelectorAll<HTMLButtonElement>('[data-crop]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const mode = btn.dataset.crop || 'off';
+        cropMenu?.classList.add('hidden');
+        if (mode === 'off') {
+          this.cropMode = 'off';
+          this.customCrop = null;
+          this.applyVideoFitAndEnhance();
+          if (cropBtn) cropBtn.className = 'inline-flex items-center gap-1 px-2.5 py-1 rounded-full text-[12px] font-medium transition-colors bg-surface-container text-fg-muted hover:text-fg';
+          this.opts.onToast('已关闭区域拆分');
+        } else if (mode === 'left55') {
+          this.cropMode = 'left55';
+          this.customCrop = null;
+          this.applyVideoFitAndEnhance();
+          if (cropBtn) cropBtn.className = 'inline-flex items-center gap-1 px-2.5 py-1 rounded-full text-[12px] font-medium transition-colors bg-secondary-container text-primary';
+          this.opts.onToast('已放大左半边区域（PPT / 板书）');
+        } else if (mode === 'right55') {
+          this.cropMode = 'custom';
+          this.customCrop = { x: 0.45, y: 0, w: 0.55, h: 1 };
+          this.applyVideoFitAndEnhance();
+          if (cropBtn) cropBtn.className = 'inline-flex items-center gap-1 px-2.5 py-1 rounded-full text-[12px] font-medium transition-colors bg-secondary-container text-primary';
+          this.opts.onToast('已放大右半边区域');
+        } else if (mode === 'custom') {
+          this.startInteractiveCrop();
+        }
+      });
+    });
+
     // GPU Sharpening / Super-Resolution Popover
     const enhBtn = c.querySelector<HTMLButtonElement>('#pEnhanceBtn');
     const enhMenu = c.querySelector('#pEnhanceMenu');
@@ -1545,6 +1694,7 @@ export class PlayerController {
       c.querySelector('#pFitMenu')?.classList.add('hidden');
       c.querySelector('#pSpeedMenu')?.classList.add('hidden');
       c.querySelector('#pAudioMenu')?.classList.add('hidden');
+      c.querySelector('#pCropMenu')?.classList.add('hidden');
     });
     c.querySelectorAll<HTMLButtonElement>('[data-enhance]').forEach((btn) => {
       btn.addEventListener('click', () => {
@@ -1552,7 +1702,8 @@ export class PlayerController {
         this.enhanceLevel = lv;
         this.applyVideoFitAndEnhance();
         const lbl = c.querySelector('#pEnhanceLabel');
-        if (lbl) lbl.textContent = lv === 'text' ? '超清·文字' : lv === 'strong' ? '超清·板书' : '超清';
+        if (lbl) lbl.textContent = lv === 'text' ? '锐化·文字' : lv === 'strong' ? '锐化·板书' : '锐化';
+        const enhBtn = c.querySelector<HTMLButtonElement>('#pEnhanceBtn');
         if (enhBtn) {
           enhBtn.className = `px-2 py-1 rounded-md text-[12px] transition-colors whitespace-nowrap ${
             lv === 'off'
@@ -1568,9 +1719,9 @@ export class PlayerController {
           const span = b.querySelector('span')?.outerHTML || '';
           b.innerHTML = `${span}${active ? icons.check(13) : ''}`;
         });
-        enhMenu?.classList.add('hidden');
+        c.querySelector('#pEnhanceMenu')?.classList.add('hidden');
         this.opts.onEnhanceChange(lv);
-        this.opts.onToast(lv === 'text' ? '已开启文字锐化（PPT 更清晰）' : lv === 'strong' ? '已开启板书增强' : '已关闭实时锐化');
+        this.opts.onToast(lv === 'text' ? '已开启 WebGL2 文字锐化' : lv === 'strong' ? '已开启 WebGL2 板书增强' : '已关闭实时锐化');
       });
     });
 
@@ -1641,7 +1792,9 @@ export class PlayerController {
 
     // Action pill buttons
     c.querySelector('#pCaptureBtn')?.addEventListener('click', () => void this.capturePptScreenshot());
-    c.querySelector('#pFavBtn')?.addEventListener('click', () => this.opts.onToggleFavorite());
+    c.querySelector('#pFavBtn')?.addEventListener('click', () =>
+      this.opts.onToggleBookmarkLecture(Math.round(this.currentTime), Math.round(this.duration))
+    );
 
     c.querySelector('#pSummaryBtn')?.addEventListener('click', () => {
       if (!this.opts.summary.length) {
@@ -1819,6 +1972,84 @@ export class PlayerController {
     } else if (e.key.toLowerCase() === 'f') {
       this.opts.onToggleFullscreen();
     }
+  }
+
+  private startInteractiveCrop(): void {
+    const overlay = this.opts.container.querySelector<HTMLElement>('#pCropOverlay');
+    const box = this.opts.container.querySelector<HTMLElement>('#pCropRectBox');
+    const cropBtn = this.opts.container.querySelector<HTMLButtonElement>('#pCropBtn');
+    if (!overlay || !box) return;
+
+    overlay.classList.remove('hidden');
+    box.classList.add('hidden');
+    let startX = 0;
+    let startY = 0;
+    let dragging = false;
+
+    const cleanup = () => {
+      overlay.classList.add('hidden');
+      box.classList.add('hidden');
+      overlay.removeEventListener('pointerdown', onDown);
+      overlay.removeEventListener('pointermove', onMove);
+      overlay.removeEventListener('pointerup', onUp);
+      window.removeEventListener('keydown', onEsc);
+    };
+
+    const onEsc = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') cleanup();
+    };
+
+    const onDown = (e: PointerEvent) => {
+      dragging = true;
+      overlay.setPointerCapture(e.pointerId);
+      const r = overlay.getBoundingClientRect();
+      startX = e.clientX - r.left;
+      startY = e.clientY - r.top;
+      box.style.left = `${startX}px`;
+      box.style.top = `${startY}px`;
+      box.style.width = '0px';
+      box.style.height = '0px';
+      box.classList.remove('hidden');
+    };
+
+    const onMove = (e: PointerEvent) => {
+      if (!dragging) return;
+      const r = overlay.getBoundingClientRect();
+      const curX = Math.max(0, Math.min(r.width, e.clientX - r.left));
+      const curY = Math.max(0, Math.min(r.height, e.clientY - r.top));
+      const x = Math.min(startX, curX);
+      const y = Math.min(startY, curY);
+      box.style.left = `${x}px`;
+      box.style.top = `${y}px`;
+      box.style.width = `${Math.abs(curX - startX)}px`;
+      box.style.height = `${Math.abs(curY - startY)}px`;
+    };
+
+    const onUp = (e: PointerEvent) => {
+      if (!dragging) return;
+      dragging = false;
+      const r = overlay.getBoundingClientRect();
+      const curX = Math.max(0, Math.min(r.width, e.clientX - r.left));
+      const curY = Math.max(0, Math.min(r.height, e.clientY - r.top));
+      const w = Math.abs(curX - startX) / Math.max(1, r.width);
+      const h = Math.abs(curY - startY) / Math.max(1, r.height);
+      const x = Math.min(startX, curX) / Math.max(1, r.width);
+      const y = Math.min(startY, curY) / Math.max(1, r.height);
+      cleanup();
+
+      if (w > 0.08 && h > 0.08) {
+        this.cropMode = 'custom';
+        this.customCrop = { x, y, w, h };
+        this.applyVideoFitAndEnhance();
+        if (cropBtn) cropBtn.className = 'inline-flex items-center gap-1 px-2.5 py-1 rounded-full text-[12px] font-medium transition-colors bg-secondary-container text-primary';
+        this.opts.onToast('已放大框选区域（点「区域拆分 → 关闭拆分」还原）');
+      }
+    };
+
+    overlay.addEventListener('pointerdown', onDown);
+    overlay.addEventListener('pointermove', onMove);
+    overlay.addEventListener('pointerup', onUp);
+    window.addEventListener('keydown', onEsc);
   }
 
   private openOfflineModal(): void {

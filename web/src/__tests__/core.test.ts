@@ -3,7 +3,9 @@ import {
   buildMarkdownExport,
   classifyStreamRole,
   formatLectureTitle,
+  formatShortDate,
   formatSpeed,
+  formatSpeedBytes,
   formatTime,
   formatTranscriptForCopy,
   safeFilename,
@@ -87,10 +89,25 @@ describe('sync & theme helpers', () => {
     expect(resolveTheme('system', false)).toBe('light');
   });
 
+  it('formats 10-digit and 13-digit Unix timestamps cleanly', () => {
+    const out = formatShortDate('1793775300000');
+    expect(out).toMatch(/^\d{2}-\d{2} \d{2}:\d{2}$/);
+    expect(out).not.toContain('1793775300000');
+    expect(formatShortDate('2026-12-29 10:15:00')).toBe('12-29 10:15');
+    expect(formatSpeedBytes(2.5 * 1024 * 1024)).toBe('2.5 MB/s');
+  });
+
   it('finds active transcript index and searches keywords', () => {
-    expect(findActiveTranscriptIndex(lines, 5)).toBe(0);
+    // Before first subtitle starts -> -1 (hidden!)
+    expect(findActiveTranscriptIndex(lines, 5)).toBe(-1);
+    // Inside first subtitle [10s, 20s]
+    expect(findActiveTranscriptIndex(lines, 12)).toBe(0);
+    // Inside silent gap [20.5s, 29.8s]
+    expect(findActiveTranscriptIndex(lines, 25)).toBe(-1);
+    // Inside second subtitle [30s, 45s]
     expect(findActiveTranscriptIndex(lines, 31)).toBe(1);
-    expect(findActiveTranscriptIndex(lines, 90)).toBe(2);
+    // After last subtitle ended
+    expect(findActiveTranscriptIndex(lines, 90)).toBe(-1);
     expect(countTranscriptMatches(lines, '梯度消失')).toBe(2);
     expect(filterTranscript(lines, '反向传播')).toHaveLength(1);
   });

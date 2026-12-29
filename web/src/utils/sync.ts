@@ -9,15 +9,22 @@ export function resolveTheme(mode: ThemeMode, systemPrefersDark: boolean): Resol
 
 export function findActiveTranscriptIndex(lines: TranscriptLine[], currentTimeSec: number): number {
   if (!lines.length) return -1;
-  let best = -1;
+  // Never show subtitles before the teacher actually starts speaking!
+  const firstStart = lines[0].bgMs / 1000;
+  if (currentTimeSec < firstStart - 0.15) return -1;
+
   for (let i = 0; i < lines.length; i++) {
-    if (lines[i].timeSec <= currentTimeSec + 1.5) {
-      best = i;
-    } else {
-      break;
+    const start = lines[i].bgMs / 1000;
+    const end = Math.max(start + 1.0, lines[i].edMs / 1000);
+    if (currentTimeSec >= start - 0.15 && currentTimeSec <= end + 0.5) {
+      return i;
+    }
+    if (currentTimeSec < start - 0.15) {
+      // Currently inside a silent gap between subtitles
+      return -1;
     }
   }
-  return best === -1 ? 0 : best;
+  return -1;
 }
 
 export function filterTranscript(lines: TranscriptLine[], query: string): TranscriptLine[] {

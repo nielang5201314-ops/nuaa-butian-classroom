@@ -57,12 +57,15 @@ export class AuthRequiredError extends Error {
 export const DEFAULT_PREFS: AppPrefs = {
   theme: 'system',
   favorites: [],
+  favoriteLectures: [],
+  courseRemarks: {},
   defaultSpeed: 1.5,
   subtitleEnabled: true,
   sidebarOpen: true,
   layoutMode: 'pip',
   videoFit: 'contain',
   enhanceLevel: 'off',
+  audioEnhance: false,
   watchProgress: {},
 };
 
@@ -444,6 +447,109 @@ export async function getHeatmap(courId: string): Promise<HeatmapPoint[]> {
   }
 }
 
+function extractSummarySections(raw: unknown): SummarySection[] {
+  const sections: SummarySection[] = [];
+
+  const textify = (v: unknown): string => {
+    if (v == null) return '';
+    if (typeof v === 'string') return v.trim();
+    if (typeof v === 'number' || typeof v === 'boolean') return String(v);
+    if (Array.isArray(v)) {
+      return v.map(textify).filter(Boolean).join('\n');
+    }
+    if (typeof v === 'object') {
+      const obj = v as Record<string, unknown>;
+      for (const k of ['text', 'content', 'summary', 'description', 'desc', 'value', 'res', 'zh', 'title']) {
+        if (k in obj && typeof obj[k] === 'string' && (obj[k] as string).trim()) {
+          return (obj[k] as string).trim();
+        }
+      }
+      const nestedParts: string[] = [];
+      for (const [k, val] of Object.entries(obj)) {
+        if (['id', 'courseId', 'courId', 'status', 'code', 'timestamp', 'createTime', 'updateTime'].includes(k)) continue;
+        const txt = textify(val);
+        if (txt && txt !== '[object Object]') nestedParts.push(txt);
+      }
+      return nestedParts.join('\n').trim();
+    }
+    return '';
+  };
+
+  const visit = (node: unknown, fallbackTitle: string) => {
+    if (node == null) return;
+    if (typeof node === 'string') {
+      const t = node.trim();
+      if (t) sections.push({ title: fallbackTitle, content: t });
+      return;
+    }
+    if (Array.isArray(node)) {
+      for (const item of node) {
+        if (item && typeof item === 'object') {
+          const obj = item as Record<string, unknown>;
+          const title =
+            (typeof obj.title === 'string' && obj.title.trim()) ||
+            (typeof obj.topic === 'string' && obj.topic.trim()) ||
+            (typeof obj.name === 'string' && obj.name.trim()) ||
+            (typeof obj.chapterName === 'string' && obj.chapterName.trim()) ||
+            fallbackTitle;
+          const timeVal =
+            typeof obj.time === 'number'
+              ? obj.time
+              : typeof obj.bg === 'number'
+                ? obj.bg / 1000
+                : typeof obj.startTime === 'number'
+                  ? (obj.startTime > 10000 ? obj.startTime / 1000 : obj.startTime)
+                  : undefined;
+          const body =
+            textify(obj.summary ?? obj.content ?? obj.desc ?? obj.description ?? obj.text ?? obj.keyPoints ?? obj.points ?? obj.children);
+          if (body) {
+            sections.push({ title, content: body, timeSec: timeVal });
+          }
+        } else {
+          const t = textify(item);
+          if (t) sections.push({ title: fallbackTitle, content: t });
+        }
+      }
+      return;
+    }
+    if (typeof node === 'object') {
+      const obj = node as Record<string, unknown>;
+      // Common NUAA AI summary nested keys
+      const listKeys = ['chapters', 'outline', 'keyPoints', 'points', 'sections', 'items', 'list', 'paragraphList', 'summaryList'];
+      let matchedNested = false;
+      for (const k of listKeys) {
+        if (Array.isArray(obj[k]) && (obj[k] as unknown[]).length > 0) {
+          visit(obj[k], fallbackTitle);
+          matchedNested = true;
+        }
+      }
+      if (matchedNested) return;
+
+      for (const k of ['summary', 'textSummary', 'abstract', 'fullSummary', 'overview', 'content', 'text']) {
+        if (k in obj && obj[k] != null) {
+          const val = obj[k];
+          if (typeof val === 'string' && val.trim()) {
+            sections.push({ title: fallbackTitle, content: val.trim() });
+            return;
+          }
+          if (typeof val === 'object') {
+            visit(val, fallbackTitle);
+            if (sections.length > 0) return;
+          }
+        }
+      }
+
+      const fallback = textify(obj);
+      if (fallback) {
+        sections.push({ title: fallbackTitle, content: fallback });
+      }
+    }
+  };
+
+  visit(raw, 'AI 课程总结');
+  return sections.filter((s) => s.content.trim().length > 0 && !s.content.includes('[object Object]'));
+}
+
 export async function getAiSummary(courId: string): Promise<SummarySection[]> {
   const cacheKey = `sum:${courId}`;
   const cached = getCached<SummarySection[]>(cacheKey);
@@ -452,27 +558,7 @@ export async function getAiSummary(courId: string): Promise<SummarySection[]> {
     const raw = await fetchJson<unknown>(`/api/v1/course/ai/textSummary/${encodeURIComponent(courId)}`);
     const d = unwrapPayload<unknown>(raw);
     if (!d) return [];
-    let result: SummarySection[] = [];
-    if (typeof d === 'string' && d.trim()) {
-      result = [{ title: 'AI 课程总结', content: d.trim() }];
-    } else if (Array.isArray(d)) {
-      result = d
-        .map((item) => {
-          const obj = item as Record<string, unknown>;
-          return {
-            title: String(obj.title ?? obj.topic ?? '要点'),
-            content: String(obj.summary ?? obj.content ?? obj.text ?? ''),
-            timeSec: typeof obj.time === 'number' ? obj.time : undefined,
-          };
-        })
-        .filter((s) => s.content.trim().length > 0);
-    } else {
-      const obj = d as Record<string, unknown>;
-      const summaryText = String(obj.summary ?? obj.textSummary ?? obj.content ?? '');
-      if (summaryText.trim()) {
-        result = [{ title: 'AI 课程总结', content: summaryText.trim() }];
-      }
-    }
+    const result = extractSummarySections(d);
     setCached(cacheKey, result);
     return result;
   } catch {
@@ -542,6 +628,8 @@ export async function loadPrefs(): Promise<AppPrefs> {
       ...DEFAULT_PREFS,
       ...data,
       favorites: Array.isArray(data.favorites) ? data.favorites : [],
+      favoriteLectures: Array.isArray(data.favoriteLectures) ? data.favoriteLectures : [],
+      courseRemarks: data.courseRemarks && typeof data.courseRemarks === 'object' ? data.courseRemarks : {},
       watchProgress: data.watchProgress && typeof data.watchProgress === 'object' ? data.watchProgress : {},
     };
   } catch {

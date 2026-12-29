@@ -18,12 +18,34 @@ export function formatSpeed(speed: number): string {
   return Number.isInteger(speed) ? `${speed}.0x` : `${speed}x`;
 }
 
-export function formatShortDate(raw: string): string {
-  if (!raw) return '';
+export function formatShortDate(raw: string | number): string {
+  if (raw === null || raw === undefined) return '';
+  const str = String(raw).trim();
+  if (!str) return '';
+  // Detect Unix timestamps: 10-digit seconds or 13-digit milliseconds (e.g. "1793775300000")
+  if (/^\d{10,13}$/.test(str)) {
+    const num = Number(str);
+    const ms = str.length === 10 ? num * 1000 : num;
+    const d = new Date(ms);
+    if (!Number.isNaN(d.getTime())) {
+      const mm = String(d.getMonth() + 1).padStart(2, '0');
+      const dd = String(d.getDate()).padStart(2, '0');
+      const hh = String(d.getHours()).padStart(2, '0');
+      const mi = String(d.getMinutes()).padStart(2, '0');
+      return `${mm}-${dd} ${hh}:${mi}`;
+    }
+  }
   // "2026-12-29 10:15:00" -> "12-29 10:15"
-  const m = raw.match(/(\d{2}-\d{2})\s+(\d{2}:\d{2})/);
+  const m = str.match(/(\d{2}-\d{2})\s+(\d{2}:\d{2})/);
   if (m) return `${m[1]} ${m[2]}`;
-  return raw.slice(0, 16);
+  return str.slice(0, 16);
+}
+
+export function formatSpeedBytes(bytesPerSec: number): string {
+  if (!Number.isFinite(bytesPerSec) || bytesPerSec <= 0) return '';
+  if (bytesPerSec < 1024) return `${Math.round(bytesPerSec)} B/s`;
+  if (bytesPerSec < 1024 * 1024) return `${(bytesPerSec / 1024).toFixed(0)} KB/s`;
+  return `${(bytesPerSec / (1024 * 1024)).toFixed(1)} MB/s`;
 }
 
 export function getTermLabel(acyeCode: string, acteTerm: number): string {

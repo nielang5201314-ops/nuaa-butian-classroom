@@ -2,6 +2,7 @@ import './styles/tokens.css';
 import type {
   AppPrefs,
   CourseItem,
+  FavoriteLectureEntry,
   LectureItem,
   NavSection,
   OfflineRecord,
@@ -277,10 +278,39 @@ class FeitianApp {
       if (this.player && this.activeCourId) {
         this.player.updateOfflineStatus(next.find((r) => r.courId === this.activeCourId));
       }
-      if (this.screen === 'home' && (this.nav === 'offline' || hadActive)) {
-        this.render();
+      // Update ONLY offline view or rail badge — NEVER destroy active search input!
+      if (this.screen === 'home') {
+        if (this.nav === 'offline') {
+          const homeSlot = this.homeLayer.querySelector<HTMLElement>('#homeSlot');
+          if (homeSlot) {
+            this.refreshHomeMainOnly(homeSlot);
+          } else {
+            this.render();
+          }
+        }
+        const railSlot = this.homeLayer.querySelector<HTMLElement>('#railSlot');
+        if (railSlot) {
+          const activeCount = next.filter((r) => r.status === 'downloading').length;
+          renderRail(railSlot, {
+            activeNav: this.nav,
+            themeMode: themeController.getMode(),
+            user: this.user,
+            isDemo: this.isDemo,
+            activeDownloads: activeCount,
+            onSelectNav: (nav) => {
+              this.nav = nav;
+              this.searchQuery = '';
+              this.render();
+            },
+            onCycleTheme: () => this.cycleTheme(),
+            onOpenAccount: () => {
+              if (this.isDemo) postNative({ type: 'openLogin' });
+              else this.showAccountDialog();
+            },
+          });
+        }
       }
-    }, 1200);
+    }, 1000);
   }
 
   private setTheme(mode: AppPrefs['theme']): void {
@@ -301,18 +331,58 @@ class FeitianApp {
     const set = new Set(this.prefs.favorites);
     if (set.has(teclId)) {
       set.delete(teclId);
-      this.toast('已取消收藏');
+      this.toast('已取消置顶课程');
     } else {
       set.add(teclId);
-      this.toast('已收藏并置顶课程');
+      this.toast('已置顶该课程');
     }
     this.prefs.favorites = [...set];
     await savePrefs(this.prefs);
-    if (this.player) {
-      this.player.updateFavorite(set.has(teclId));
-    } else {
-      this.render();
+    if (this.screen === 'home') {
+      const homeSlot = this.homeLayer.querySelector<HTMLElement>('#homeSlot');
+      if (homeSlot) this.refreshHomeMainOnly(homeSlot);
+      else this.render();
     }
+  }
+
+  private openRemarkModal(
+    title: string,
+    placeholder: string,
+    initialValue: string,
+    onSave: (remark: string) => void,
+    onRemove?: () => void
+  ): void {
+    const backdrop = document.createElement('div');
+    backdrop.className = 'fixed inset-0 z-[90] ft-modal-backdrop flex items-center justify-center p-6';
+    backdrop.innerHTML = `
+      <div class="w-full max-w-[420px] rounded-2xl bg-surface-container border border-hairline shadow-2xl p-5 space-y-4 ft-fade-in">
+        <div class="text-[15px] font-semibold text-fg">${title}</div>
+        <textarea id="rmInput" rows="3" placeholder="${placeholder}" class="w-full rounded-xl bg-surface-high border border-hairline p-3 text-[13px] text-fg placeholder:text-fg-subtle outline-none focus:border-primary resize-none">${initialValue.replace(/</g, '&lt;')}</textarea>
+        <div class="flex items-center justify-between gap-2">
+          ${onRemove ? `<button id="rmDelete" type="button" class="px-3 py-1.5 rounded-full text-[12px] text-danger hover:bg-surface-high">取消收藏</button>` : '<span></span>'}
+          <div class="flex items-center gap-2">
+            <button id="rmCancel" type="button" class="px-4 py-1.5 rounded-full text-[12px] text-fg-muted hover:bg-surface-high">取消</button>
+            <button id="rmSave" type="button" class="px-5 py-1.5 rounded-full bg-primary text-primary-fg text-[12px] font-semibold hover:opacity-90">保存</button>
+          </div>
+        </div>
+      </div>
+    `;
+    document.body.appendChild(backdrop);
+    const input = backdrop.querySelector<HTMLTextAreaElement>('#rmInput')!;
+    input.focus();
+    input.setSelectionRange(input.value.length, input.value.length);
+
+    backdrop.addEventListener('click', (e) => { if (e.target === backdrop) backdrop.remove(); });
+    backdrop.querySelector('#rmCancel')?.addEventListener('click', () => backdrop.remove());
+    backdrop.querySelector('#rmDelete')?.addEventListener('click', () => {
+      backdrop.remove();
+      onRemove?.();
+    });
+    backdrop.querySelector('#rmSave')?.addEventListener('click', () => {
+      const val = input.value.trim();
+      backdrop.remove();
+      onSave(val);
+    });
   }
 
   private saveProgress(entry: WatchProgressEntry): void {
@@ -395,7 +465,10 @@ class FeitianApp {
       this.screen = 'player';
       this.homeLayer.classList.add('hidden');
       this.playerLayer.classList.remove('hidden');
-      this.player.updateFavorite(this.prefs.favorites.includes(course.teclId));
+      this.player.updateBookmarkState(
+        this.prefs.favoriteLectures.some((f) => f.courId === this.activeCourId),
+        this.prefs.favoriteLectures.find((f) => f.courId === this.activeCourId)?.remark || ''
+      );
       this.player.updateOfflineStatus(this.offlineRecords.find((r) => r.courId === this.activeCourId));
       this.player.resumeFromBackground();
       return;
@@ -475,6 +548,7 @@ class FeitianApp {
     offlineLocalUrl?: string,
     offlineSecondaryUrl?: string
   ): void {
+    const existingFav = this.prefs.favoriteLectures.find((f) => f.courId === detail.courId);
     this.activeCourId = detail.courId;
     this.player = new PlayerController({
       container: this.playerLayer,
@@ -486,12 +560,14 @@ class FeitianApp {
       notes,
       summary,
       courseware,
-      isFavorite: this.prefs.favorites.includes(course.teclId),
+      isLectureBookmarked: Boolean(existingFav),
+      lectureRemark: existingFav?.remark || '',
       isDemo: this.isDemo,
       resolvedTheme: themeController.getResolved(),
       initialLayout: this.prefs.layoutMode,
       initialVideoFit: this.prefs.videoFit,
       initialEnhanceLevel: this.prefs.enhanceLevel,
+      initialAudioEnhance: this.prefs.audioEnhance,
       initialSpeed: this.prefs.defaultSpeed,
       initialSubtitles: this.prefs.subtitleEnabled,
       initialSidebarOpen: this.prefs.sidebarOpen,
@@ -510,8 +586,55 @@ class FeitianApp {
       onSwitchLecture: (lec) => {
         void this.openCourse(course, lec.courId);
       },
-      onToggleFavorite: () => {
-        void this.toggleFavorite(course.teclId);
+      onToggleBookmarkLecture: (positionSec, durationSec) => {
+        const cur = this.prefs.favoriteLectures.find((f) => f.courId === detail.courId);
+        if (!cur) {
+          const entry: FavoriteLectureEntry = {
+            courId: detail.courId,
+            teclId: course.teclId,
+            courseName: detail.subjName || course.subjName,
+            lectureTitle: detail.title,
+            teacherName: detail.teacherName || course.teacNames,
+            remark: '',
+            positionSec,
+            durationSec,
+            savedAt: Date.now(),
+          };
+          this.prefs.favoriteLectures.unshift(entry);
+          void savePrefs(this.prefs);
+          this.player?.updateBookmarkState(true, '');
+          this.openRemarkModal(
+            '已收藏本节 · 添加备注（可选）',
+            '例如：期末重点、推导卡点、例题时间点...',
+            '',
+            (remark) => {
+              const found = this.prefs.favoriteLectures.find((f) => f.courId === detail.courId);
+              if (found) found.remark = remark;
+              void savePrefs(this.prefs);
+              this.player?.updateBookmarkState(true, remark);
+              this.toast(remark ? '已保存本节备注' : '已收藏本节');
+            }
+          );
+        } else {
+          this.openRemarkModal(
+            '编辑本节收藏备注',
+            '输入你的复习提示或重点备注...',
+            cur.remark,
+            (remark) => {
+              cur.remark = remark;
+              cur.positionSec = positionSec;
+              void savePrefs(this.prefs);
+              this.player?.updateBookmarkState(true, remark);
+              this.toast('备注已更新');
+            },
+            () => {
+              this.prefs.favoriteLectures = this.prefs.favoriteLectures.filter((f) => f.courId !== detail.courId);
+              void savePrefs(this.prefs);
+              this.player?.updateBookmarkState(false, '');
+              this.toast('已取消收藏本节');
+            }
+          );
+        }
       },
       onSaveProgress: (entry) => this.saveProgress(entry),
       onLayoutChange: (mode) => {
@@ -524,6 +647,10 @@ class FeitianApp {
       },
       onEnhanceChange: (level) => {
         this.prefs.enhanceLevel = level;
+        void savePrefs(this.prefs);
+      },
+      onAudioEnhanceChange: (enabled) => {
+        this.prefs.audioEnhance = enabled;
         void savePrefs(this.prefs);
       },
       onSpeedChange: (speed) => {
@@ -609,6 +736,159 @@ class FeitianApp {
     });
   }
 
+  private buildHomeProps() {
+    return {
+      nav: this.nav,
+      terms: this.terms,
+      selectedTermId: this.selectedTermId,
+      courses: this.courses,
+      history: this.getMergedHistory(),
+      favorites: new Set(this.prefs.favorites),
+      favoriteLectures: this.prefs.favoriteLectures,
+      courseRemarks: this.prefs.courseRemarks,
+      offlineRecords: this.offlineRecords,
+      searchQuery: this.searchQuery,
+      resolvedTheme: themeController.getResolved(),
+      isDemo: this.isDemo,
+      loading: this.homeLoading,
+      onSelectTerm: (termId: string) => {
+        this.selectedTermId = termId;
+        void this.loadCoursesForTerm(termId);
+      },
+      onSearchChange: (q: string) => {
+        this.searchQuery = q;
+      },
+      onToggleFavorite: (teclId: string) => void this.toggleFavorite(teclId),
+      onEditCourseRemark: (course: CourseItem) => {
+        this.openRemarkModal(
+          `课程备注 · ${course.subjName}`,
+          '添加学习备注（如考试时间、重点章节、作业要求）...',
+          this.prefs.courseRemarks[course.teclId] || '',
+          (remark) => {
+            if (remark) this.prefs.courseRemarks[course.teclId] = remark;
+            else delete this.prefs.courseRemarks[course.teclId];
+            void savePrefs(this.prefs);
+            const homeSlot = this.homeLayer.querySelector<HTMLElement>('#homeSlot');
+            if (homeSlot) this.refreshHomeMainOnly(homeSlot);
+            this.toast(remark ? '已保存课程备注' : '已清除课程备注');
+          }
+        );
+      },
+      onOpenCourse: (course: CourseItem, courId?: string) => void this.openCourse(course, courId),
+      onOpenFavoriteLecture: (fav: FavoriteLectureEntry) => {
+        const matchedCourse: CourseItem =
+          this.courses.find((c) => c.teclId === fav.teclId) ?? {
+            teclId: fav.teclId,
+            latestCourId: fav.courId,
+            subjName: fav.courseName,
+            teacNames: fav.teacherName,
+            clroName: '',
+            acteId: this.selectedTermId,
+            courTimes: 1,
+            courPlayCount: 0,
+            hasAiTranscript: false,
+            hasPptSlice: false,
+            coverSeed: 0,
+            updateTime: '',
+            watchedLectures: 0,
+            lastProgressSec: fav.positionSec,
+            lastDurationSec: fav.durationSec,
+            lastLectureTitle: fav.lectureTitle,
+            lastCourId: fav.courId,
+          };
+        void this.openCourse(matchedCourse, fav.courId);
+      },
+      onEditFavoriteLectureRemark: (fav: FavoriteLectureEntry) => {
+        this.openRemarkModal(
+          `编辑课次备注 · ${fav.courseName}`,
+          '输入复习提示或重点备注...',
+          fav.remark,
+          (remark) => {
+            const target = this.prefs.favoriteLectures.find((f) => f.courId === fav.courId);
+            if (target) target.remark = remark;
+            void savePrefs(this.prefs);
+            const homeSlot = this.homeLayer.querySelector<HTMLElement>('#homeSlot');
+            if (homeSlot) this.refreshHomeMainOnly(homeSlot);
+            this.toast('已更新备注');
+          }
+        );
+      },
+      onRemoveFavoriteLecture: (courId: string) => {
+        this.prefs.favoriteLectures = this.prefs.favoriteLectures.filter((f) => f.courId !== courId);
+        void savePrefs(this.prefs);
+        const homeSlot = this.homeLayer.querySelector<HTMLElement>('#homeSlot');
+        if (homeSlot) this.refreshHomeMainOnly(homeSlot);
+        this.toast('已取消收藏该课次');
+      },
+      onOpenHistoryEntry: (entry: WatchProgressEntry) => {
+        const matchedCourse: CourseItem =
+          this.courses.find((c) => c.teclId === entry.teclId) ?? {
+            teclId: entry.teclId,
+            latestCourId: entry.courId,
+            subjName: entry.courseName,
+            teacNames: entry.teacherName,
+            clroName: '',
+            acteId: this.selectedTermId,
+            courTimes: 1,
+            courPlayCount: 0,
+            hasAiTranscript: false,
+            hasPptSlice: false,
+            coverSeed: 0,
+            updateTime: '',
+            watchedLectures: 0,
+            lastProgressSec: entry.positionSec,
+            lastDurationSec: entry.durationSec,
+            lastLectureTitle: entry.lectureTitle,
+            lastCourId: entry.courId,
+          };
+        void this.openCourse(matchedCourse, entry.courId);
+      },
+      onDeleteHistoryEntry: (courId: string) => {
+        delete this.prefs.watchProgress[courId];
+        this.serverHistory = this.serverHistory.filter((h) => h.courId !== courId);
+        void savePrefs(this.prefs);
+        const homeSlot = this.homeLayer.querySelector<HTMLElement>('#homeSlot');
+        if (homeSlot) this.refreshHomeMainOnly(homeSlot);
+        this.toast('已移除此条观看记录');
+      },
+      onOpenOffline: (rec: OfflineRecord) => {
+        const matchedCourse: CourseItem =
+          this.courses.find((c) => c.teclId === rec.teclId) ?? {
+            teclId: rec.teclId,
+            latestCourId: rec.courId,
+            subjName: rec.courseName,
+            teacNames: rec.teacherName,
+            clroName: '',
+            acteId: this.selectedTermId,
+            courTimes: 1,
+            courPlayCount: 0,
+            hasAiTranscript: false,
+            hasPptSlice: false,
+            coverSeed: 0,
+            updateTime: '',
+            watchedLectures: 0,
+            lastProgressSec: 0,
+            lastDurationSec: 0,
+            lastLectureTitle: rec.lectureTitle,
+            lastCourId: rec.courId,
+          };
+        void this.openCourse(matchedCourse, rec.courId, rec.localUrl, rec.secondaryLocalUrl);
+      },
+      onDeleteOffline: (courId: string) => {
+        void removeOfflineRecord(courId).then(() => {
+          this.offlineRecords = this.offlineRecords.filter((r) => r.courId !== courId);
+          this.render();
+          this.toast('已删除本地缓存');
+        });
+      },
+      onOpenLogin: () => postNative({ type: 'openLogin' }),
+    };
+  }
+
+  private refreshHomeMainOnly(homeSlot: HTMLElement): void {
+    updateHomeMain(homeSlot, this.buildHomeProps());
+  }
+
   private render(): void {
     this.homeLayer.classList.remove('hidden');
     this.playerLayer.classList.add('hidden');
@@ -661,92 +941,7 @@ class FeitianApp {
         },
       });
 
-      const homeProps = {
-        nav: this.nav,
-        terms: this.terms,
-        selectedTermId: this.selectedTermId,
-        courses: this.courses,
-        history: this.getMergedHistory(),
-        favorites: new Set(this.prefs.favorites),
-        offlineRecords: this.offlineRecords,
-        searchQuery: this.searchQuery,
-        resolvedTheme: themeController.getResolved(),
-        isDemo: this.isDemo,
-        loading: this.homeLoading,
-        onSelectTerm: (termId: string) => {
-          this.selectedTermId = termId;
-          void this.loadCoursesForTerm(termId);
-        },
-        onSearchChange: (q: string) => {
-          // IME-safe: do NOT re-render the whole header/input; HomeView updates only #homeMain!
-          this.searchQuery = q;
-        },
-        onToggleFavorite: (teclId: string) => void this.toggleFavorite(teclId),
-        onOpenCourse: (course: CourseItem, courId?: string) => void this.openCourse(course, courId),
-        onOpenHistoryEntry: (entry: WatchProgressEntry) => {
-          const matchedCourse: CourseItem =
-            this.courses.find((c) => c.teclId === entry.teclId) ?? {
-              teclId: entry.teclId,
-              latestCourId: entry.courId,
-              subjName: entry.courseName,
-              teacNames: entry.teacherName,
-              clroName: '',
-              acteId: this.selectedTermId,
-              courTimes: 1,
-              courPlayCount: 0,
-              hasAiTranscript: false,
-              hasPptSlice: false,
-              coverSeed: 0,
-              updateTime: '',
-              watchedLectures: 0,
-              lastProgressSec: entry.positionSec,
-              lastDurationSec: entry.durationSec,
-              lastLectureTitle: entry.lectureTitle,
-              lastCourId: entry.courId,
-            };
-          void this.openCourse(matchedCourse, entry.courId);
-        },
-        onDeleteHistoryEntry: (courId: string) => {
-          delete this.prefs.watchProgress[courId];
-          this.serverHistory = this.serverHistory.filter((h) => h.courId !== courId);
-          void savePrefs(this.prefs);
-          updateHomeMain(homeSlot, { ...homeProps, history: this.getMergedHistory() });
-          this.toast('已移除此条观看记录');
-        },
-        onOpenOffline: (rec: OfflineRecord) => {
-          const matchedCourse: CourseItem =
-            this.courses.find((c) => c.teclId === rec.teclId) ?? {
-              teclId: rec.teclId,
-              latestCourId: rec.courId,
-              subjName: rec.courseName,
-              teacNames: rec.teacherName,
-              clroName: '',
-              acteId: this.selectedTermId,
-              courTimes: 1,
-              courPlayCount: 0,
-              hasAiTranscript: false,
-              hasPptSlice: false,
-              coverSeed: 0,
-              updateTime: '',
-              watchedLectures: 0,
-              lastProgressSec: 0,
-              lastDurationSec: 0,
-              lastLectureTitle: rec.lectureTitle,
-              lastCourId: rec.courId,
-            };
-          void this.openCourse(matchedCourse, rec.courId, rec.localUrl, rec.secondaryLocalUrl);
-        },
-        onDeleteOffline: (courId: string) => {
-          void removeOfflineRecord(courId).then(() => {
-            this.offlineRecords = this.offlineRecords.filter((r) => r.courId !== courId);
-            this.render();
-            this.toast('已删除本地缓存');
-          });
-        },
-        onOpenLogin: () => postNative({ type: 'openLogin' }),
-      };
-
-      renderHomeView(homeSlot, homeProps);
+      renderHomeView(homeSlot, this.buildHomeProps());
     }
   }
 

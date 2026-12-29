@@ -1,12 +1,13 @@
 import type {
   CourseItem,
+  FavoriteLectureEntry,
   NavSection,
   OfflineRecord,
   ResolvedTheme,
   TermInfo,
   WatchProgressEntry,
 } from '../types/api.ts';
-import { escapeHtml, formatBytes, formatTime } from '../utils/format.ts';
+import { escapeHtml, formatBytes, formatSpeedBytes, formatTime } from '../utils/format.ts';
 import { renderCourseCover } from './covers.ts';
 import { icons } from './icons.ts';
 
@@ -17,6 +18,8 @@ export interface HomeViewProps {
   courses: CourseItem[];
   history: WatchProgressEntry[];
   favorites: Set<string>;
+  favoriteLectures: FavoriteLectureEntry[];
+  courseRemarks: Record<string, string>;
   offlineRecords: OfflineRecord[];
   searchQuery: string;
   resolvedTheme: ResolvedTheme;
@@ -25,7 +28,11 @@ export interface HomeViewProps {
   onSelectTerm: (termId: string) => void;
   onSearchChange: (q: string) => void;
   onToggleFavorite: (teclId: string) => void;
+  onEditCourseRemark: (course: CourseItem) => void;
   onOpenCourse: (course: CourseItem, courId?: string) => void;
+  onOpenFavoriteLecture: (fav: FavoriteLectureEntry) => void;
+  onEditFavoriteLectureRemark: (fav: FavoriteLectureEntry) => void;
+  onRemoveFavoriteLecture: (courId: string) => void;
   onOpenHistoryEntry: (entry: WatchProgressEntry) => void;
   onDeleteHistoryEntry: (courId: string) => void;
   onOpenOffline: (record: OfflineRecord) => void;
@@ -34,8 +41,8 @@ export interface HomeViewProps {
 }
 
 /**
- * Renders the HomeView shell once (keeping <input id="homeSearchInput"> alive
- * so Chinese IME composition is NEVER interrupted!) and populates `#homeMain`.
+ * Renders HomeView with a dedicated 28px macOS titlebar drag strip ABOVE the
+ * interactive header bar so NSTitlebarContainerView never intercepts search clicks!
  */
 export function renderHomeView(container: HTMLElement, props: HomeViewProps): void {
   const sectionTitle =
@@ -52,13 +59,16 @@ export function renderHomeView(container: HTMLElement, props: HomeViewProps): vo
 
   container.innerHTML = `
     <div class="flex-1 min-w-0 h-full flex flex-col bg-bg overflow-hidden">
-      <!-- Clean Top Bar (input stays mounted during search typing for smooth Chinese IME!) -->
-      <header class="h-[60px] shrink-0 px-6 flex items-center justify-between gap-4 mac-drag">
-        <div class="flex items-center gap-2.5 min-w-[140px]">
-          <h1 class="text-[15px] font-semibold text-fg whitespace-nowrap">${sectionTitle}</h1>
+      <!-- Dedicated 28px macOS window drag strip (keeps controls below completely clickable!) -->
+      <div class="h-[26px] shrink-0 mac-drag"></div>
+
+      <!-- Interactive Top Bar (no mac-drag class, 100% clickable!) -->
+      <header class="h-[52px] shrink-0 px-6 flex items-center justify-between gap-4 relative z-20">
+        <div class="flex items-center gap-2.5 min-w-[132px]">
+          <h1 class="text-[16px] font-semibold text-fg whitespace-nowrap">${sectionTitle}</h1>
           ${
             props.isDemo
-              ? `<button id="homeDemoLoginBtn" type="button" class="mac-no-drag inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-[12px] font-medium bg-surface-container text-primary hover:bg-surface-high transition-colors whitespace-nowrap">
+              ? `<button id="homeDemoLoginBtn" type="button" class="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-[12px] font-medium bg-surface-container text-primary hover:bg-surface-high transition-colors whitespace-nowrap">
                   演示 · 登录
                 </button>`
               : ''
@@ -68,14 +78,14 @@ export function renderHomeView(container: HTMLElement, props: HomeViewProps): vo
         ${
           showSearch
             ? `
-          <div class="mac-no-drag relative flex-1 max-w-[420px]">
+          <div class="relative flex-1 max-w-[440px]">
             <span class="absolute left-3.5 top-1/2 -translate-y-1/2 text-fg-subtle pointer-events-none">${icons.search(16)}</span>
             <input
               id="homeSearchInput"
               type="text"
               value="${escapeHtml(props.searchQuery)}"
-              placeholder="${props.nav === 'history' ? '搜索观看历史...' : '搜索课程、老师或教室...'}"
-              class="w-full h-9 pl-10 pr-4 rounded-full bg-surface-container text-[13px] text-fg placeholder:text-fg-subtle border border-transparent focus:border-outline-variant focus:bg-surface-high transition-colors"
+              placeholder="${props.nav === 'history' ? '搜索观看历史...' : props.nav === 'favorites' ? '搜索收藏的课次、备注...' : '搜索课程、老师、教室或备注...'}"
+              class="w-full h-9 pl-10 pr-4 rounded-full bg-surface-container text-[13px] text-fg placeholder:text-fg-subtle border border-transparent focus:border-primary focus:bg-surface-high transition-colors outline-none"
             />
           </div>`
             : `<div class="flex-1"></div>`
@@ -84,7 +94,7 @@ export function renderHomeView(container: HTMLElement, props: HomeViewProps): vo
         ${
           showTermSelector
             ? `
-          <div class="mac-no-drag relative shrink-0">
+          <div class="relative shrink-0">
             <div class="inline-flex items-center gap-2 h-9 px-3.5 rounded-full bg-surface-container hover:bg-surface-high transition-colors text-[12px] font-medium text-fg">
               ${icons.calendar(14)}
               <select id="homeTermSelect" aria-label="选择学期" class="bg-transparent text-fg outline-none cursor-pointer pr-1">
@@ -102,7 +112,7 @@ export function renderHomeView(container: HTMLElement, props: HomeViewProps): vo
       </header>
 
       <!-- Scrollable Main Content (updated independently without touching search input!) -->
-      <main id="homeMain" class="flex-1 min-h-0 overflow-y-auto ft-scroll px-6 pb-6 space-y-5"></main>
+      <main id="homeMain" class="flex-1 min-h-0 overflow-y-auto ft-scroll px-6 pb-6 pt-2 space-y-5"></main>
     </div>
   `;
 
@@ -150,18 +160,19 @@ export function updateHomeMain(container: HTMLElement, props: HomeViewProps): vo
   }
 
   if (q) {
-    filtered = filtered.filter(
-      (c) =>
+    filtered = filtered.filter((c) => {
+      const remark = (props.courseRemarks[c.teclId] || '').toLowerCase();
+      return (
         c.subjName.toLowerCase().includes(q) ||
         c.teacNames.toLowerCase().includes(q) ||
-        c.clroName.toLowerCase().includes(q)
-    );
+        c.clroName.toLowerCase().includes(q) ||
+        remark.includes(q)
+      );
+    });
   }
 
-  // Pin favorites to top
   filtered.sort((a, b) => Number(props.favorites.has(b.teclId)) - Number(props.favorites.has(a.teclId)));
 
-  // Pick resume banner course (only inside 我的课程)
   const latestHistory = props.history[0] ?? null;
   const resumeCourse =
     (latestHistory && props.courses.find((c) => c.teclId === latestHistory.teclId)) ??
@@ -174,42 +185,40 @@ export function updateHomeMain(container: HTMLElement, props: HomeViewProps): vo
       ? renderOfflineSection(props.offlineRecords)
       : props.nav === 'history'
         ? renderHistorySection(props.history, props.courses, props.searchQuery, props.resolvedTheme)
-        : `
-          ${
-            resumeCourse && props.nav === 'courses' && !q
-              ? renderResumeBanner(resumeCourse, latestHistory, props.resolvedTheme)
-              : ''
-          }
-          ${
-            props.loading
-              ? renderSkeletonGrid()
-              : filtered.length === 0
-                ? `<div class="py-16 text-center rounded-2xl bg-surface-container text-[13px] text-fg-muted">
-                    ${
-                      q
-                        ? `未找到包含「${escapeHtml(q)}」的课程`
-                        : props.nav === 'favorites'
-                          ? '还没有收藏的课程，点击课程卡片右上角星标即可收藏置顶。'
-                          : '当前学期暂无课程回放。'
-                    }
-                  </div>`
-                : `
-                  <section class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-x-5 gap-y-6">
-                    ${filtered
-                      .map((course) =>
-                        renderCard(
-                          course,
-                          props.favorites.has(course.teclId),
-                          offlineDoneSet.has(course.teclId),
-                          props.resolvedTheme
+        : props.nav === 'favorites'
+          ? renderFavoritesSection(props, filtered, offlineDoneSet)
+          : `
+            ${
+              resumeCourse && !q
+                ? renderResumeBanner(resumeCourse, latestHistory, props.resolvedTheme)
+                : ''
+            }
+            ${
+              props.loading
+                ? renderSkeletonGrid()
+                : filtered.length === 0
+                  ? `<div class="py-16 text-center rounded-2xl bg-surface-container text-[13px] text-fg-muted">
+                      ${q ? `未找到包含「${escapeHtml(q)}」的课程` : '当前学期暂无课程回放。'}
+                    </div>`
+                  : `
+                    <section class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-x-5 gap-y-6">
+                      ${filtered
+                        .map((course) =>
+                          renderCard(
+                            course,
+                            props.favorites.has(course.teclId),
+                            offlineDoneSet.has(course.teclId),
+                            props.courseRemarks[course.teclId] || '',
+                            props.resolvedTheme
+                          )
                         )
-                      )
-                      .join('')}
-                  </section>
-                `
-          }
-        `;
+                        .join('')}
+                    </section>
+                  `
+            }
+          `;
 
+  // Wire dynamic main events
   mainEl.querySelector('#resumePlayBtn')?.addEventListener('click', () => {
     if (latestHistory && resumeCourse && latestHistory.teclId === resumeCourse.teclId) {
       props.onOpenCourse(resumeCourse, latestHistory.courId);
@@ -220,7 +229,7 @@ export function updateHomeMain(container: HTMLElement, props: HomeViewProps): vo
 
   mainEl.querySelectorAll<HTMLElement>('[data-course-id]').forEach((card) => {
     card.addEventListener('click', (e) => {
-      if ((e.target as HTMLElement).closest('[data-fav-btn]')) return;
+      if ((e.target as HTMLElement).closest('[data-fav-btn],[data-remark-btn]')) return;
       const found = props.courses.find((c) => c.teclId === card.dataset.courseId);
       if (found) props.onOpenCourse(found);
     });
@@ -230,6 +239,34 @@ export function updateHomeMain(container: HTMLElement, props: HomeViewProps): vo
     btn.addEventListener('click', (e) => {
       e.stopPropagation();
       props.onToggleFavorite(btn.dataset.favBtn || '');
+    });
+  });
+
+  mainEl.querySelectorAll<HTMLButtonElement>('[data-remark-btn]').forEach((btn) => {
+    btn.addEventListener('click', (e) => {
+      e.stopPropagation();
+      const found = props.courses.find((c) => c.teclId === btn.dataset.remarkBtn);
+      if (found) props.onEditCourseRemark(found);
+    });
+  });
+
+  mainEl.querySelectorAll<HTMLButtonElement>('[data-favlec-play]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      const f = props.favoriteLectures.find((x) => x.courId === btn.dataset.favlecPlay);
+      if (f) props.onOpenFavoriteLecture(f);
+    });
+  });
+
+  mainEl.querySelectorAll<HTMLButtonElement>('[data-favlec-edit]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      const f = props.favoriteLectures.find((x) => x.courId === btn.dataset.favlecEdit);
+      if (f) props.onEditFavoriteLectureRemark(f);
+    });
+  });
+
+  mainEl.querySelectorAll<HTMLButtonElement>('[data-favlec-del]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      props.onRemoveFavoriteLecture(btn.dataset.favlecDel || '');
     });
   });
 
@@ -261,6 +298,104 @@ export function updateHomeMain(container: HTMLElement, props: HomeViewProps): vo
   });
 }
 
+function renderFavoritesSection(
+  props: HomeViewProps,
+  pinnedCourses: CourseItem[],
+  offlineDoneSet: Set<string>
+): string {
+  const q = props.searchQuery.trim().toLowerCase();
+  const favLectures = [...props.favoriteLectures]
+    .sort((a, b) => b.savedAt - a.savedAt)
+    .filter((f) => {
+      if (!q) return true;
+      return (
+        f.courseName.toLowerCase().includes(q) ||
+        f.lectureTitle.toLowerCase().includes(q) ||
+        f.teacherName.toLowerCase().includes(q) ||
+        (f.remark || '').toLowerCase().includes(q)
+      );
+    });
+
+  if (!favLectures.length && !pinnedCourses.length) {
+    return `
+      <div class="py-20 text-center rounded-2xl bg-surface-container space-y-2">
+        <div class="inline-flex items-center justify-center w-12 h-12 rounded-full bg-surface-high text-fg-muted mx-auto mb-1">
+          ${icons.star(22, false)}
+        </div>
+        <div class="text-[14px] font-medium text-fg">${q ? `未找到包含「${escapeHtml(q)}」的收藏` : '还没有收藏的课次'}</div>
+        <p class="text-[12px] text-fg-muted">在播放页点击「收藏本节」可单独收藏某一节课并写备注；在「我的课程」点星标可置顶整门课。</p>
+      </div>
+    `;
+  }
+
+  return `
+    <div class="space-y-6">
+      ${
+        favLectures.length
+          ? `
+        <section class="space-y-3">
+          <div class="text-[13px] font-semibold text-fg">收藏的课次（${favLectures.length}）</div>
+          <div class="space-y-2.5">
+            ${favLectures
+              .map((f) => {
+                const dur = f.durationSec || 3300;
+                const pct = Math.min(100, Math.round(((f.positionSec || 0) / dur) * 100));
+                return `
+                  <div class="rounded-2xl bg-surface-container hover:bg-surface-high transition-colors p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+                    <div class="min-w-0 space-y-1.5 flex-1">
+                      <div class="flex items-center gap-2 flex-wrap">
+                        <span class="text-star">${icons.star(15, true)}</span>
+                        <span class="text-[14px] font-semibold text-fg truncate">${escapeHtml(f.courseName)}</span>
+                        <span class="px-2 py-0.5 rounded-full text-[12px] bg-surface-highest text-fg-muted">${escapeHtml(f.lectureTitle)}</span>
+                      </div>
+                      ${
+                        f.remark
+                          ? `<div class="rounded-xl bg-surface-low px-3 py-2 text-[12px] text-fg leading-relaxed border border-hairline">备注：${escapeHtml(f.remark)}</div>`
+                          : `<div class="text-[12px] text-fg-subtle">暂无备注（点击右侧铅笔图标添加）</div>`
+                      }
+                      <div class="text-[12px] text-fg-subtle tabular-nums">
+                        ${f.teacherName ? `${escapeHtml(f.teacherName)} · ` : ''}${f.positionSec > 0 ? `上次看到 ${formatTime(f.positionSec)} (${pct}%)` : '尚未开始观看'}
+                      </div>
+                    </div>
+                    <div class="flex items-center gap-2 shrink-0">
+                      <button type="button" data-favlec-play="${escapeHtml(f.courId)}" class="px-4 py-1.5 rounded-full bg-primary text-primary-fg text-[12px] font-medium hover:opacity-90">播放</button>
+                      <button type="button" data-favlec-edit="${escapeHtml(f.courId)}" class="p-2 rounded-full text-fg-muted hover:text-fg hover:bg-surface-highest transition-colors" title="编辑备注">${icons.edit(14)}</button>
+                      <button type="button" data-favlec-del="${escapeHtml(f.courId)}" class="p-2 rounded-full text-fg-muted hover:text-danger hover:bg-surface-highest transition-colors" title="取消收藏">${icons.trash(14)}</button>
+                    </div>
+                  </div>
+                `;
+              })
+              .join('')}
+          </div>
+        </section>`
+          : ''
+      }
+
+      ${
+        pinnedCourses.length
+          ? `
+        <section class="space-y-3">
+          <div class="text-[13px] font-semibold text-fg">置顶的课程（${pinnedCourses.length}）</div>
+          <div class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-x-5 gap-y-6">
+            ${pinnedCourses
+              .map((course) =>
+                renderCard(
+                  course,
+                  true,
+                  offlineDoneSet.has(course.teclId),
+                  props.courseRemarks[course.teclId] || '',
+                  props.resolvedTheme
+                )
+              )
+              .join('')}
+          </div>
+        </section>`
+          : ''
+      }
+    </div>
+  `;
+}
+
 function renderResumeBanner(
   course: CourseItem,
   latestHistory: WatchProgressEntry | null,
@@ -276,7 +411,7 @@ function renderResumeBanner(
   return `
     <section class="rounded-2xl bg-surface-container px-4 py-3.5 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
       <div class="flex items-center gap-4 min-w-0">
-        <div class="w-[152px] aspect-video rounded-xl overflow-hidden shrink-0 relative bg-surface-high">
+        <div class="w-[152px] aspect-video rounded-xl overflow-hidden shrink-0 relative bg-surface-high border border-hairline">
           ${renderCourseCover(course.coverSeed, theme, course.subjName, '', true)}
           <div class="absolute bottom-0 left-0 right-0 h-[3px]" style="background: rgba(255,255,255,0.22);">
             <div class="h-full bg-primary" style="width:${pct}%;"></div>
@@ -310,6 +445,7 @@ function renderCard(
   course: CourseItem,
   isFav: boolean,
   isOffline: boolean,
+  remark: string,
   theme: ResolvedTheme
 ): string {
   const pct = course.courTimes > 0 ? Math.min(100, Math.round((course.watchedLectures / course.courTimes) * 100)) : 0;
@@ -331,7 +467,7 @@ function renderCard(
         <button
           type="button"
           data-fav-btn="${escapeHtml(course.teclId)}"
-          title="${isFav ? '取消收藏' : '收藏课程'}"
+          title="${isFav ? '取消置顶课程' : '置顶整门课程'}"
           class="absolute top-2.5 right-2.5 w-8 h-8 rounded-full flex items-center justify-center backdrop-blur-md transition-colors ${
             isFav ? 'text-star' : theme === 'dark' ? 'text-white/80 hover:text-white' : 'text-[#252836]/70 hover:text-[#252836]'
           }"
@@ -354,9 +490,17 @@ function renderCard(
         </div>
       </div>
 
-      <div class="px-1 min-w-0 flex items-center justify-between gap-2 text-[12px] text-fg-muted tabular-nums">
-        <span class="truncate">${escapeHtml(course.teacNames || '未标注教师')}${course.clroName ? ` · ${escapeHtml(course.clroName)}` : ''}</span>
-        <span class="shrink-0">${isOffline ? '<span class="text-success mr-1.5">已缓存</span>' : ''}${pct > 0 ? `已看 ${pct}%` : `共 ${course.courTimes} 节`}</span>
+      <div class="px-1 min-w-0 space-y-1">
+        <div class="flex items-center justify-between gap-2 text-[12px] text-fg-muted tabular-nums">
+          <span class="truncate">${escapeHtml(course.teacNames || '未标注教师')}${course.clroName ? ` · ${escapeHtml(course.clroName)}` : ''}</span>
+          <div class="flex items-center gap-1.5 shrink-0">
+            <span>${isOffline ? '<span class="text-success mr-1">已缓存</span>' : ''}${pct > 0 ? `已看 ${pct}%` : `共 ${course.courTimes} 节`}</span>
+            <button type="button" data-remark-btn="${escapeHtml(course.teclId)}" title="${remark ? '编辑课程备注' : '添加课程备注'}" class="p-1 rounded hover:bg-surface-high text-fg-subtle hover:text-fg transition-colors">
+              ${icons.edit(13)}
+            </button>
+          </div>
+        </div>
+        ${remark ? `<div class="text-[12px] text-primary truncate bg-surface-container px-2 py-0.5 rounded-lg">备注：${escapeHtml(remark)}</div>` : ''}
       </div>
     </article>
   `;
@@ -412,7 +556,7 @@ function renderHistorySection(
             return `
               <div class="rounded-2xl bg-surface-container hover:bg-surface-high transition-colors p-3 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
                 <div class="flex items-center gap-3.5 min-w-0">
-                  <div class="w-[128px] aspect-video rounded-xl overflow-hidden shrink-0 relative bg-surface-high">
+                  <div class="w-[128px] aspect-video rounded-xl overflow-hidden shrink-0 relative bg-surface-high border border-hairline">
                     ${cover}
                     <div class="absolute bottom-0 left-0 right-0 h-[3px]" style="background: rgba(255,255,255,0.22);">
                       <div class="h-full" style="width:${pct}%; background:${item.completed || pct >= 95 ? 'var(--success)' : 'var(--primary)'};"></div>
@@ -465,27 +609,28 @@ function renderOfflineSection(records: OfflineRecord[]): string {
           .map((r) => {
             const pct = Math.round((r.progress || 0) * 100);
             const stageText = r.stage || (r.status === 'done' ? '已缓存' : '下载中');
+            const speedText = r.status === 'downloading' && r.speedBytesPerSec ? formatSpeedBytes(r.speedBytesPerSec) : '';
             return `
               <div class="rounded-2xl bg-surface-container p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
                 <div class="min-w-0 space-y-1.5">
                   <div class="flex items-center gap-2 flex-wrap">
                     <span class="text-[14px] font-semibold text-fg truncate">${escapeHtml(r.courseName)}</span>
                     ${r.viewLabel ? `<span class="px-2 py-0.5 rounded-full text-[12px] bg-surface-high text-fg-muted">${escapeHtml(r.viewLabel)}</span>` : ''}
-                    ${r.qualityLabel ? `<span class="px-2 py-0.5 rounded-full text-[12px] bg-secondary-container text-primary">${escapeHtml(r.qualityLabel)}</span>` : ''}
+                    ${r.qualityLabel ? `<span class="px-2 py-0.5 rounded-full text-[12px] bg-secondary-container text-primary">${escapeHtml(r.qualityLabel)}${r.actualResolution ? ` · ${escapeHtml(r.actualResolution)}` : ''}</span>` : ''}
                   </div>
                   <div class="text-[12px] text-fg-muted truncate">${escapeHtml(r.lectureTitle)}${r.teacherName ? ` · ${escapeHtml(r.teacherName)}` : ''}</div>
-                  <div class="flex items-center gap-2 text-[12px] text-fg-subtle tabular-nums">
+                  <div class="flex items-center gap-2.5 text-[12px] text-fg-subtle tabular-nums">
                     ${
                       r.status === 'done'
                         ? `<span class="text-success font-medium">已缓存</span><span>${formatBytes(r.totalBytes || r.receivedBytes)}</span>`
                         : r.status === 'error'
                           ? `<span class="text-danger">失败：${escapeHtml(r.error || '未知错误')}</span>`
-                          : `<span class="text-primary font-medium">${escapeHtml(stageText)} ${pct}%</span>${r.totalBytes > 0 ? `<span>${formatBytes(r.receivedBytes)} / ${formatBytes(r.totalBytes)}</span>` : ''}`
+                          : `<span class="text-primary font-medium">${escapeHtml(stageText)} ${pct}%</span>${speedText ? `<span class="text-fg font-medium">${speedText}</span>` : ''}${r.totalBytes > 0 ? `<span>${formatBytes(r.receivedBytes)} / ${formatBytes(r.totalBytes)}</span>` : ''}`
                     }
                   </div>
                   ${
                     r.status === 'downloading'
-                      ? `<div class="w-full max-w-[320px] h-[3px] rounded-full overflow-hidden bg-surface-highest"><div class="h-full bg-primary transition-all" style="width:${pct}%;"></div></div>`
+                      ? `<div class="w-full max-w-[360px] h-[4px] rounded-full overflow-hidden bg-surface-highest"><div class="h-full bg-primary transition-all" style="width:${pct}%;"></div></div>`
                       : ''
                   }
                 </div>

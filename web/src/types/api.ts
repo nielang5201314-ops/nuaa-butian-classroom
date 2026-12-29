@@ -136,6 +136,8 @@ export interface OfflineRecord {
   viewLabel?: string;
   quality?: OfflineQuality;
   qualityLabel?: string;
+  actualResolution?: string;
+  speedBytesPerSec?: number;
   stage?: string;
   progress: number; // 0..1
   status: 'downloading' | 'done' | 'error';
@@ -157,14 +159,29 @@ export interface WatchProgressEntry {
   updatedAt: number;
 }
 
+export interface FavoriteLectureEntry {
+  courId: string;
+  teclId: string;
+  courseName: string;
+  lectureTitle: string;
+  teacherName: string;
+  remark: string;
+  positionSec: number;
+  durationSec: number;
+  savedAt: number;
+}
+
 export interface AppPrefs {
   theme: ThemeMode;
-  favorites: string[]; // teclId[]
+  favorites: string[]; // teclId[] pinned whole courses
+  favoriteLectures: FavoriteLectureEntry[]; // bookmarked specific lectures with remarks
+  courseRemarks: Record<string, string>; // teclId -> remark
   defaultSpeed: number;
   subtitleEnabled: boolean;
   sidebarOpen: boolean;
   layoutMode: PlayerLayoutMode;
   videoFit: VideoFitMode;
   enhanceLevel: EnhanceLevel;
+  audioEnhance: boolean;
   watchProgress: Record<string, WatchProgressEntry>; // keyed by courId
 }

@@ -50,4 +50,7 @@ export const icons = {
   refresh: (size = 15) => base(size, '<path d="M21 12a9 9 0 1 1-2.64-6.36"/><polyline points="21 3 21 9 15 9"/>'),
   clock: (size = 20) => base(size, '<circle cx="12" cy="12" r="9"/><polyline points="12 7 12 12 15.5 14"/>'),
   copy: (size = 14) => base(size, '<rect x="9" y="9" width="11" height="11" rx="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/>'),
+  edit: (size = 14) => base(size, '<path d="M12 20h9"/><path d="M16.5 3.5a2.1 2.1 0 0 1 3 3L7 19l-4 1 1-4Z"/>'),
+  crop: (size = 15) => base(size, '<path d="M6 2v14a2 2 0 0 0 2 2h14"/><path d="M18 22V8a2 2 0 0 0-2-2H2"/>'),
+  waveform: (size = 15) => base(size, '<path d="M2 12h3M7 8v8M11 4v16M15 7v10M19 10v4M22 12h0"/>'),
 };
