@@ -1078,13 +1078,15 @@ class FeitianApp {
         );
       },
       onToggleBookmarkLecture: (positionSec, durationSec) => {
-        const cur = this.prefs.favoriteLectures.find((f) => f.courId === detail.courId);
+        const courId = this.activeCourId || detail.courId;
+        const meta = this.player?.getMiniMeta();
+        const cur = this.prefs.favoriteLectures.find((f) => f.courId === courId);
         if (!cur) {
           const entry: FavoriteLectureEntry = {
-            courId: detail.courId,
+            courId,
             teclId: course.teclId,
-            courseName: detail.subjName || course.subjName,
-            lectureTitle: detail.title,
+            courseName: meta?.courseName || detail.subjName || course.subjName,
+            lectureTitle: meta?.lectureTitle || detail.title,
             teacherName: detail.teacherName || course.teacNames,
             remark: '',
             positionSec,
@@ -1094,38 +1096,59 @@ class FeitianApp {
           this.prefs.favoriteLectures.unshift(entry);
           void savePrefs(this.prefs);
           this.player?.updateBookmarkState(true, '');
-          this.openRemarkModal(
-            '已收藏本节 · 添加备注（可选）',
-            '例如：期末重点、推导卡点、例题时间点...',
-            '',
-            (remark) => {
-              const found = this.prefs.favoriteLectures.find((f) => f.courId === detail.courId);
-              if (found) found.remark = remark;
-              void savePrefs(this.prefs);
-              this.player?.updateBookmarkState(true, remark);
-              this.toast(remark ? '已保存本节备注' : '已收藏本节');
-            }
-          );
-        } else {
-          this.openRemarkModal(
-            '编辑本节收藏备注',
-            '输入你的复习提示或重点备注...',
-            cur.remark,
-            (remark) => {
-              cur.remark = remark;
-              cur.positionSec = positionSec;
-              void savePrefs(this.prefs);
-              this.player?.updateBookmarkState(true, remark);
-              this.toast('备注已更新');
+          this.toast('已收藏本节', 'ok', {
+            label: '添加备注',
+            onClick: () => {
+              const target = this.prefs.favoriteLectures.find((f) => f.courId === courId);
+              if (!target) return;
+              this.openRemarkModal(
+                '编辑本节收藏备注',
+                '例如：期末重点、推导卡点、例题时间点...',
+                target.remark,
+                (remark) => {
+                  target.remark = remark;
+                  void savePrefs(this.prefs);
+                  if (this.activeCourId === courId) this.player?.updateBookmarkState(true, remark);
+                  this.toast(remark ? '已保存本节备注' : '备注已清空');
+                }
+              );
             },
-            () => {
-              this.prefs.favoriteLectures = this.prefs.favoriteLectures.filter((f) => f.courId !== detail.courId);
-              void savePrefs(this.prefs);
-              this.player?.updateBookmarkState(false, '');
-              this.toast('已取消收藏本节');
-            }
-          );
+          });
+        } else {
+          const removed = { ...cur };
+          this.prefs.favoriteLectures = this.prefs.favoriteLectures.filter((f) => f.courId !== courId);
+          void savePrefs(this.prefs);
+          this.player?.updateBookmarkState(false, '');
+          this.toast('已取消收藏', 'ok', {
+            label: '撤销',
+            onClick: () => {
+              if (!this.prefs.favoriteLectures.some((f) => f.courId === removed.courId)) {
+                this.prefs.favoriteLectures.unshift(removed);
+                void savePrefs(this.prefs);
+              }
+              if (this.activeCourId === removed.courId) {
+                this.player?.updateBookmarkState(true, removed.remark);
+              }
+              this.toast('已恢复收藏');
+            },
+          });
         }
+      },
+      onEditBookmarkRemark: () => {
+        const courId = this.activeCourId || detail.courId;
+        const cur = this.prefs.favoriteLectures.find((f) => f.courId === courId);
+        if (!cur) return;
+        this.openRemarkModal(
+          '编辑本节收藏备注',
+          '输入你的复习提示或重点备注...',
+          cur.remark,
+          (remark) => {
+            cur.remark = remark;
+            void savePrefs(this.prefs);
+            if (this.activeCourId === courId) this.player?.updateBookmarkState(true, remark);
+            this.toast(remark ? '备注已更新' : '备注已清空');
+          }
+        );
       },
       onSaveProgress: (entry) => this.saveProgress(entry),
       onLayoutChange: (mode) => {

@@ -902,9 +902,6 @@ function renderResumeBanner(
       <div class="flex items-center gap-4 min-w-0">
         <div class="w-[152px] aspect-video rounded-xl overflow-hidden shrink-0 relative bg-surface-high border border-hairline">
           ${renderCourseCover(course.coverSeed, theme, course.subjName, '', true)}
-          <div class="absolute bottom-0 left-0 right-0 h-[3px]" style="background: rgba(255,255,255,0.22);">
-            <div class="h-full bg-primary" style="width:${pct}%;"></div>
-          </div>
         </div>
         <div class="min-w-0 space-y-1.5">
           <div class="flex items-center gap-2 text-[12px]">
@@ -1057,9 +1054,6 @@ function renderHistorySection(
                 <div class="flex items-center gap-3.5 min-w-0">
                   <div class="w-[128px] aspect-video rounded-xl overflow-hidden shrink-0 relative bg-surface-high border border-hairline">
                     ${cover}
-                    <div class="absolute bottom-0 left-0 right-0 h-[3px]" style="background: rgba(255,255,255,0.22);">
-                      <div class="h-full" style="width:${pct}%; background:${item.completed || pct >= 95 ? 'var(--success)' : 'var(--primary)'};"></div>
-                    </div>
                   </div>
                   <div class="min-w-0 space-y-1">
                     <div class="text-[14px] font-semibold text-fg truncate">${escapeHtml(item.courseName)}</div>
@@ -1067,6 +1061,12 @@ function renderHistorySection(
                     <div class="flex items-center gap-2 text-[12px] text-fg-subtle tabular-nums">
                       <span>${item.completed || pct >= 95 ? '已看完' : `已看到 ${formatTime(item.positionSec)} / ${formatTime(dur)}`}</span>
                       ${timeLabel ? `<span>· ${escapeHtml(timeLabel)}</span>` : ''}
+                    </div>
+                    <div class="flex items-center gap-2 pt-0.5">
+                      <div class="w-full max-w-[220px] h-[4px] rounded-full overflow-hidden bg-surface-highest">
+                        <div class="h-full rounded-full" style="width:${pct}%; background:${item.completed || pct >= 95 ? 'var(--success)' : 'var(--primary)'};"></div>
+                      </div>
+                      <span class="text-[11px] font-medium text-fg-subtle tabular-nums shrink-0">${pct}%</span>
                     </div>
                   </div>
                 </div>

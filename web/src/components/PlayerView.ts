@@ -90,6 +90,7 @@ export interface PlayerControllerOptions {
   onSwitchLecture: (lecture: LectureItem, initialSeekSec?: number) => void;
   onEnsureCourseKnowledgeIndex: (forceNotify?: boolean) => Promise<void>;
   onToggleBookmarkLecture: (positionSec: number, durationSec: number) => void;
+  onEditBookmarkRemark?: () => void;
   onSaveProgress: (entry: WatchProgressEntry) => void;
   onLayoutChange: (mode: PlayerLayoutMode) => void;
   onVideoFitChange: (fit: VideoFitMode) => void;
@@ -240,6 +241,7 @@ export class PlayerController {
       this.opts.container.querySelector('#pAudioMenu')?.classList.add('hidden');
       this.opts.container.querySelector('#pFitMenu')?.classList.add('hidden');
       this.opts.container.querySelector('#pEnhanceMenu')?.classList.add('hidden');
+      this.opts.container.querySelector('#pCopySubMenu')?.classList.add('hidden');
       this.opts.container.querySelector('#pExportSubMenu')?.classList.add('hidden');
     };
 
@@ -861,6 +863,11 @@ export class PlayerController {
     if (btn) {
       btn.innerHTML = `${icons.star(13, bookmarked)}<span>${bookmarked ? '已收藏' : '收藏'}</span>`;
       btn.className = this.toolbarPillClass(bookmarked);
+      btn.title = bookmarked ? '点击取消收藏' : '收藏本节';
+    }
+    const remarkBtn = this.opts.container.querySelector<HTMLButtonElement>('#pFavRemarkBtn');
+    if (remarkBtn) {
+      remarkBtn.classList.toggle('hidden', !bookmarked);
     }
   }
 
@@ -950,15 +957,18 @@ export class PlayerController {
                 ${icons.fileText(13)}
                 <span>课件</span>
               </button>
-              <button id="pFavBtn" type="button" class="${this.toolbarPillClass(this.opts.isLectureBookmarked)}" title="收藏本节并添加备注">
+              <button id="pFavBtn" type="button" class="${this.toolbarPillClass(this.opts.isLectureBookmarked)}" title="${this.opts.isLectureBookmarked ? '点击取消收藏' : '收藏本节'}">
                 ${icons.star(13, this.opts.isLectureBookmarked)}
                 <span>${this.opts.isLectureBookmarked ? '已收藏' : '收藏'}</span>
+              </button>
+              <button id="pFavRemarkBtn" type="button" class="${this.opts.isLectureBookmarked ? '' : 'hidden '}ft-press w-6 h-6 rounded-full inline-flex items-center justify-center text-fg-muted hover:text-fg hover:bg-surface-high transition-colors" title="编辑收藏备注">
+                ${icons.edit(12)}
               </button>
             </div>
 
             <!-- Sidebar Toggle -->
-            <button id="pSidebarToggle" type="button" class="w-8 h-8 rounded-full flex items-center justify-center text-fg-muted hover:text-fg hover:bg-surface-high transition-colors" title="收起/展开侧边栏">
-              ${icons.panelRight(17)}
+            <button id="pSidebarToggle" type="button" class="ft-press w-[30px] h-[30px] rounded-full bg-surface-container flex items-center justify-center text-fg-muted hover:text-fg hover:bg-surface-high transition-colors" title="收起/展开侧边栏">
+              ${icons.panelRight(15)}
             </button>
           </div>
         </header>
@@ -2196,15 +2206,24 @@ export class PlayerController {
             this.opts.transcript.length > 0
               ? `<div class="flex items-center justify-between gap-2 px-0.5">
                   <span class="text-[12px] text-fg-subtle tabular-nums">共 ${this.opts.transcript.length} 条</span>
-                  <div class="flex items-center gap-1">
-                    <button id="pCopySubPlainBtn" type="button" class="inline-flex items-center gap-1 px-2 py-1 rounded-full text-[12px] bg-surface-container text-fg-muted hover:text-fg hover:bg-surface-high transition-colors">
-                      ${icons.copy(12)}
-                      <span>复制</span>
-                    </button>
-                    <button id="pCopySubTimeBtn" type="button" class="inline-flex items-center gap-1 px-2 py-1 rounded-full text-[12px] bg-surface-container text-fg-muted hover:text-fg hover:bg-surface-high transition-colors">
-                      ${icons.clock(12)}
-                      <span>带时间</span>
-                    </button>
+                  <div class="flex items-center gap-1.5">
+                    <div class="relative">
+                      <button id="pCopySubBtn" type="button" class="ft-press inline-flex items-center gap-1 px-2.5 py-1 rounded-full text-[12px] bg-surface-container text-fg-muted hover:text-fg hover:bg-surface-high transition-colors">
+                        ${icons.copy(12)}
+                        <span>复制</span>
+                        ${icons.chevronDown(12)}
+                      </button>
+                      <div id="pCopySubMenu" class="hidden ft-popover absolute right-0 top-8 w-[224px] rounded-2xl bg-surface-high border border-hairline shadow-xl p-1.5 z-40 space-y-0.5">
+                        <button type="button" data-sub-copy="plain" class="w-full px-3 py-2 rounded-xl text-left hover:bg-surface-highest space-y-0.5">
+                          <div class="text-[12px] font-medium text-fg">复制纯文本</div>
+                          <div class="text-[11px] text-fg-subtle">无时间轴，适合直接粘贴整理</div>
+                        </button>
+                        <button type="button" data-sub-copy="time" class="w-full px-3 py-2 rounded-xl text-left hover:bg-surface-highest space-y-0.5">
+                          <div class="text-[12px] font-medium text-primary">复制带时间戳文稿</div>
+                          <div class="text-[11px] text-fg-subtle">每行附带 [00:10] 时间点</div>
+                        </button>
+                      </div>
+                    </div>
                     <div class="relative">
                       <button id="pExportSubBtn" type="button" class="ft-press inline-flex items-center gap-0.5 px-2 py-1 rounded-full text-[12px] bg-surface-container text-primary hover:bg-surface-high font-medium">
                         <span>导出</span>
@@ -2262,13 +2281,26 @@ export class PlayerController {
             : `已复制全部字幕（共 ${this.opts.transcript.length} 条）`
         );
       };
-      body.querySelector('#pCopySubPlainBtn')?.addEventListener('click', () => copyAll(false));
-      body.querySelector('#pCopySubTimeBtn')?.addEventListener('click', () => copyAll(true));
-
+      const copySubBtn = body.querySelector('#pCopySubBtn');
+      const copySubMenu = body.querySelector('#pCopySubMenu');
       const subExpBtn = body.querySelector('#pExportSubBtn');
       const subExpMenu = body.querySelector('#pExportSubMenu');
+
+      copySubBtn?.addEventListener('click', (e) => {
+        e.stopPropagation();
+        subExpMenu?.classList.add('hidden');
+        copySubMenu?.classList.toggle('hidden');
+      });
+      body.querySelectorAll<HTMLButtonElement>('[data-sub-copy]').forEach((btn) => {
+        btn.addEventListener('click', () => {
+          copySubMenu?.classList.add('hidden');
+          copyAll(btn.dataset.subCopy === 'time');
+        });
+      });
+
       subExpBtn?.addEventListener('click', (e) => {
         e.stopPropagation();
+        copySubMenu?.classList.add('hidden');
         subExpMenu?.classList.toggle('hidden');
       });
       body.querySelectorAll<HTMLButtonElement>('[data-sub-exp]').forEach((btn) => {
@@ -2954,6 +2986,9 @@ export class PlayerController {
     c.querySelector('#pCaptureBtn')?.addEventListener('click', () => void this.capturePptScreenshot());
     c.querySelector('#pFavBtn')?.addEventListener('click', () =>
       this.opts.onToggleBookmarkLecture(Math.round(this.currentTime), Math.round(this.duration))
+    );
+    c.querySelector('#pFavRemarkBtn')?.addEventListener('click', () =>
+      this.opts.onEditBookmarkRemark?.()
     );
 
     c.querySelector('#pCourseSearchBtn')?.addEventListener('click', () => this.openCourseSearchModal());

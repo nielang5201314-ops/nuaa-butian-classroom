@@ -37,23 +37,48 @@ const DARK_PALETTES: MeshPalette[] = [
 
 function inferSubjectTag(title: string): string {
   const t = (title || '').trim();
-  if (/深度学习|神经网络|机器学习/.test(t)) return 'DEEP LEARNING';
-  if (/图像处理|计算机视觉/.test(t)) return 'IMAGE VISION';
-  if (/实变|泛函|微积分|高等数学|数学分析/.test(t)) return 'ANALYSIS';
-  if (/数学物理|物理/.test(t)) return 'MATH PHYSICS';
-  if (/数值/.test(t)) return 'NUMERICAL';
+  // Math & Analysis
+  if (/复变/.test(t)) return 'COMPLEX ANALYSIS';
+  if (/实变|泛函/.test(t)) return 'REAL & FUNCTIONAL';
+  if (/微积分|高等数学|数学分析/.test(t)) return 'CALCULUS';
+  if (/线性代数|高等代数|矩阵/.test(t)) return 'LINEAR ALGEBRA';
+  if (/微分方程/.test(t)) return 'DIFF EQUATIONS';
+  if (/数学物理/.test(t)) return 'MATH PHYSICS';
+  if (/数值|计算方法/.test(t)) return 'NUMERICAL';
   if (/离散/.test(t)) return 'DISCRETE MATH';
+  if (/概率|统计|随机过程/.test(t)) return 'PROBABILITY';
+  if (/运筹|优化|凸/.test(t)) return 'OPTIMIZATION';
+  if (/拓扑|几何|代数|数论|图论|组合/.test(t)) return 'MATHEMATICS';
+  // CS & AI
+  if (/深度学习|神经网络|机器学习|人工智能|模式识别|大模型/.test(t)) return 'AI & LEARNING';
+  if (/图像处理|计算机视觉|视觉|多媒体/.test(t)) return 'IMAGE VISION';
+  if (/数据库|SQL/i.test(t)) return 'DATABASE';
+  if (/操作系统|Linux/i.test(t)) return 'OS & SYSTEMS';
+  if (/网络|信息安全|密码/.test(t)) return 'NETWORKING';
+  if (/编译|汇编|程序设计|C语言|Python|Java|软件工程/i.test(t)) return 'PROGRAMMING';
+  if (/数据结构|算法/.test(t)) return 'ALGORITHMS';
+  if (/图形学/.test(t)) return 'GRAPHICS';
+  if (/微机|组成|体系结构|嵌入式|单片机/.test(t)) return 'ARCHITECTURE';
+  if (/大数据|数据挖掘|云计算|分布式/.test(t)) return 'DATA SYSTEMS';
+  // EE & Control
   if (/信息论|编码/.test(t)) return 'INFO THEORY';
   if (/信号/.test(t)) return 'SIGNALS';
-  if (/概率|统计/.test(t)) return 'PROBABILITY';
-  if (/控制/.test(t)) return 'CONTROL';
-  if (/空气动力|流体|力学/.test(t)) return 'AERODYNAMICS';
-  if (/微机|组成|体系/.test(t)) return 'ARCHITECTURE';
-  if (/图形学/.test(t)) return 'GRAPHICS';
-  if (/优化|凸/.test(t)) return 'OPTIMIZATION';
-  if (/算法|数据结构/.test(t)) return 'ALGORITHMS';
-  if (/形势与政策|思政|近代史|马原/.test(t)) return 'HUMANITIES';
-  return 'COURSE';
+  if (/通信/.test(t)) return 'COMMUNICATION';
+  if (/自动控制|控制/.test(t)) return 'CONTROL';
+  if (/电路|模电|数电|电子|电磁|微波|射频|半导体|光电/.test(t)) return 'ELECTRONICS';
+  // Aero, Mech, Physics & Chem
+  if (/空气动力|流体|飞行|航空|航天|推进|发动机|气动/.test(t)) return 'AEROSPACE';
+  if (/力学|振动/.test(t)) return 'MECHANICS';
+  if (/机械|工程图学|制图|制造|数控|机器人|机电|自动化/.test(t)) return 'ENGINEERING';
+  if (/材料|冶金|高分子|热力学|传热/.test(t)) return 'MATERIALS';
+  if (/量子|热统|电动力学|光学|物理/.test(t)) return 'PHYSICS';
+  if (/化学|生物/.test(t)) return 'CHEMISTRY';
+  // Language, Humanities & General
+  if (/英语|翻译|雅思|托福|口语|写作|日语|法语|德语|外语/.test(t)) return 'LANGUAGE';
+  if (/马克思|毛泽东|习近平|近代史|纲要|思想道德|法治|形势与政策|思政|政治|中国特色社会主义/.test(t)) return 'POLITICS';
+  if (/经济|金融|会计|管理|市场|财务|创业|法学|法律|心理|美学|音乐|艺术|历史|文学|哲学|体育|军事|安全教育/.test(t)) return 'GENERAL ED';
+  if (/实验|实习|课程设计|毕业设计|综合设计|实训|实践/.test(t)) return 'LAB & PRACTICE';
+  return 'LECTURE';
 }
 
 function wrapCoverTitle(title: string, maxPerLine = 9): string[] {
@@ -109,7 +134,7 @@ export function renderCourseCover(
     const tagY = baseY - (lines.length > 1 ? 56 : 58);
     textLayer = `
       <g font-family="-apple-system, BlinkMacSystemFont, 'SF Pro Display', 'PingFang SC', 'Hiragino Sans GB', sans-serif">
-        <rect x="28" y="${tagY}" width="${Math.max(66, tag.length * 7.6 + 26)}" height="22" rx="11" fill="${p.pillBg}"/>
+        <rect x="28" y="${tagY}" width="${Math.max(66, Math.round(tag.length * 8.1 + 28))}" height="22" rx="11" fill="${p.pillBg}"/>
         <circle cx="40" cy="${tagY + 11}" r="3" fill="${p.accent}"/>
         <text x="50" y="${tagY + 14.5}" font-size="10" font-weight="700" fill="${p.accent}" letter-spacing="1.2">${escapeHtml(tag)}</text>
         ${lines
