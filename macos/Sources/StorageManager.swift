@@ -564,7 +564,7 @@ final class StorageManager: NSObject, URLSessionDownloadDelegate {
         let baseName = defaultName.lowercased().hasSuffix(".md")
             ? String(defaultName.dropLast(3))
             : defaultName
-        let folderName = baseName.isEmpty ? "飞天笔记导出" : baseName
+        let folderName = baseName.isEmpty ? "补天笔记导出" : baseName
 
         var saved = false
         let run = {

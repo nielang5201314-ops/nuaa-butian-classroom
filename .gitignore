@@ -9,6 +9,10 @@ dist/
 *.app/
 *.dmg
 *.iconset/
+windows/third_party/
+补天云课堂-*-Setup-win64.exe
+补天云课堂-*-Portable-win64.zip
+补天云课堂-*-macOS.zip
 
 # macOS
 .DS_Store

@@ -28,6 +28,7 @@ import {
   shouldResyncSlave,
 } from '../utils/sync.ts';
 import { extractSummarySections } from '../services/api.ts';
+import { isNativeHost, isWindowsPlatform, modKeyLabel, postNative } from '../services/theme.ts';
 import {
   buildSnippet,
   computeIndexStats,
@@ -365,5 +366,31 @@ describe('knowledge search engine', () => {
     const stats = computeIndexStats([], sampleIndices);
     expect(stats.indexedCourses).toBe(2);
     expect(stats.indexedLectures).toBe(2);
+  });
+});
+
+describe('cross-platform native bridge', () => {
+  it('detects Windows WebView2 bridge and forwards postNative messages', () => {
+    const sent: unknown[] = [];
+    const g = globalThis as unknown as { window?: Record<string, unknown> };
+    const prev = g.window;
+    g.window = {
+      chrome: {
+        webview: {
+          postMessage: (msg: unknown) => sent.push(msg),
+        },
+      },
+    };
+    try {
+      expect(isWindowsPlatform()).toBe(true);
+      expect(isNativeHost()).toBe(true);
+      expect(modKeyLabel('K')).toBe('Ctrl+K');
+      expect(modKeyLabel(',')).toBe('Ctrl+,');
+      postNative({ type: 'openLogin' });
+      expect(sent).toEqual([{ type: 'openLogin' }]);
+    } finally {
+      if (prev === undefined) delete g.window;
+      else g.window = prev;
+    }
   });
 });

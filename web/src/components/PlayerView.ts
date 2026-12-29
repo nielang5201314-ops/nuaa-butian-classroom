@@ -32,7 +32,7 @@ import {
   safeFilename,
   SPEED_STEPS,
 } from '../utils/format.ts';
-import { postNative } from '../services/theme.ts';
+import { isWindowsPlatform, modKeyLabel, postNative } from '../services/theme.ts';
 import {
   highlightKnowledgeText,
   searchKnowledgeIndex,
@@ -160,7 +160,7 @@ export function renderPlayerLoadingShell(opts: {
             ${icons.arrowLeft(14)}
             <span>返回</span>
           </button>
-          <span class="${opts.isFullscreen ? 'hidden xl:inline' : 'hidden'} text-[12px] font-medium text-fg-muted truncate max-w-[260px]">${escapeHtml(opts.courseName)}</span>
+          <span class="${opts.isFullscreen || isWindowsPlatform() ? 'hidden xl:inline' : 'hidden'} text-[12px] font-medium text-fg-muted truncate max-w-[260px]">${escapeHtml(opts.courseName)}</span>
         </div>
         <div class="flex items-center gap-1.5 shrink-0 opacity-60 pointer-events-none">
           <div class="h-[30px] w-[140px] rounded-full bg-surface-container animate-pulse"></div>
@@ -839,7 +839,7 @@ export class PlayerController {
     this.isFullscreen = isFs;
     const fsWrap = this.opts.container.querySelector<HTMLElement>('#pFsTitleWrap');
     if (fsWrap) {
-      fsWrap.className = `${isFs ? 'hidden xl:flex' : 'hidden'} items-center min-w-0 max-w-[260px] text-[12px] font-medium text-fg-muted`;
+      fsWrap.className = `${isFs || isWindowsPlatform() ? 'hidden xl:flex' : 'hidden'} items-center min-w-0 max-w-[260px] text-[12px] font-medium text-fg-muted`;
     }
   }
 
@@ -1003,7 +1003,7 @@ export class PlayerController {
               ${icons.arrowLeft(14)}
               <span>返回</span>
             </button>
-            <div id="pFsTitleWrap" class="${this.isFullscreen ? 'hidden xl:flex' : 'hidden'} items-center min-w-0 max-w-[260px] text-[12px] font-medium text-fg-muted">
+            <div id="pFsTitleWrap" class="${this.isFullscreen || isWindowsPlatform() ? 'hidden xl:flex' : 'hidden'} items-center min-w-0 max-w-[260px] text-[12px] font-medium text-fg-muted">
               <span id="pFsTitleText" class="truncate">${escapeHtml(`${this.opts.detail.subjName || this.opts.course.subjName} · ${this.opts.detail.title}`)}</span>
             </div>
             <span id="pStreamBadge" class="hidden sm:inline-flex px-2 py-0.5 rounded-full text-[11px] bg-surface-container text-fg-muted shrink-0">${this.streamCountLabel}</span>
@@ -1027,7 +1027,7 @@ export class PlayerController {
 
             <!-- Course Tools Group: Knowledge Search + AI Summary + Courseware + Bookmark -->
             <div class="inline-flex items-center rounded-full p-0.5 bg-surface-container">
-              <button id="pCourseSearchBtn" type="button" class="${this.toolbarPillClass(false)}" title="搜索整门课知识点 (⌘K)">
+              <button id="pCourseSearchBtn" type="button" class="${this.toolbarPillClass(false)}" title="搜索整门课知识点 (${modKeyLabel('K')})">
                 ${icons.search(13)}
                 <span>搜知识点</span>
               </button>

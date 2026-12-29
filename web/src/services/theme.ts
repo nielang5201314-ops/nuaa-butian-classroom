@@ -10,18 +10,49 @@ declare global {
         };
       };
     };
+    chrome?: {
+      webview?: {
+        postMessage: (msg: unknown) => void;
+      };
+    };
     __feitianAuthUpdated?: () => void;
     __feitianNativeEvent?: (event: { type: string; payload?: unknown }) => void;
   }
 }
 
+export function isWindowsPlatform(): boolean {
+  if (typeof window === 'undefined') return false;
+  if (window.chrome?.webview) return true;
+  if (typeof document !== 'undefined' && document.documentElement.classList.contains('platform-win')) {
+    return true;
+  }
+  if (typeof navigator !== 'undefined' && /Windows/i.test(navigator.userAgent)) {
+    return true;
+  }
+  return false;
+}
+
+export function modKeyLabel(key: string): string {
+  return isWindowsPlatform() ? `Ctrl+${key}` : `⌘${key}`;
+}
+
+if (typeof document !== 'undefined') {
+  document.documentElement.classList.toggle('platform-win', isWindowsPlatform());
+}
+
 export function isNativeHost(): boolean {
-  return Boolean(window.webkit?.messageHandlers?.native?.postMessage);
+  return Boolean(
+    window.webkit?.messageHandlers?.native?.postMessage || window.chrome?.webview?.postMessage
+  );
 }
 
 export function postNative(payload: Record<string, unknown>): void {
   try {
-    window.webkit?.messageHandlers?.native?.postMessage(payload);
+    if (window.webkit?.messageHandlers?.native?.postMessage) {
+      window.webkit.messageHandlers.native.postMessage(payload);
+    } else if (window.chrome?.webview?.postMessage) {
+      window.chrome.webview.postMessage(payload);
+    }
   } catch {
     // Ignore when running inside a standard browser
   }

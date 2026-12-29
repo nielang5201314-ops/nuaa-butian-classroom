@@ -1,3 +1,4 @@
+import { modKeyLabel } from '../services/theme.ts';
 import { icons } from './icons.ts';
 
 export interface OnboardingModalOptions {
@@ -38,7 +39,7 @@ export function openOnboardingModal(opts: OnboardingModalOptions): void {
           <div class="space-y-1.5">
             <h2 class="text-[19px] font-semibold text-fg">欢迎使用补天云课堂</h2>
             <p class="text-[13px] text-fg-muted leading-relaxed">
-              想直接搜某个知识点（例如「拉普拉斯变换」「一致收敛」）是在哪节课讲的吗？只需建立一次<strong>本地索引</strong>，之后在首页搜索框或播放页顶部「<strong>搜知识点</strong>」(<code>⌘K</code>) 都能秒速定位到具体课次和时间点。
+              想直接搜某个知识点（例如「拉普拉斯变换」「一致收敛」）是在哪节课讲的吗？只需建立一次<strong>本地索引</strong>，之后在首页搜索框或播放页顶部「<strong>搜知识点</strong>」(<code>${modKeyLabel('K')}</code>) 都能秒速定位到具体课次和时间点。
             </p>
           </div>
           <div class="rounded-2xl bg-surface-low border border-hairline p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
@@ -99,10 +100,10 @@ export function openOnboardingModal(opts: OnboardingModalOptions): void {
         ['[ / ]', '调倍速'],
         ['S', '截图笔记'],
         ['Z', '自由缩放'],
-        ['⌘K', '搜知识点'],
+        [modKeyLabel('K'), '搜知识点'],
         ['Tab', '换主副屏'],
         ['F', '全屏'],
-        ['⌘,', '设置'],
+        [modKeyLabel(','), '设置'],
       ];
       bodyHtml = `
         <div class="space-y-4">

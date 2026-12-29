@@ -50,7 +50,7 @@ import {
   startOfflineDownload,
   updateNote,
 } from './services/api.ts';
-import { formatTranscriptAsSrt, formatTranscriptForCopy, safeFilename } from './utils/format.ts';
+import { escapeHtml, formatTranscriptAsSrt, formatTranscriptForCopy, safeFilename } from './utils/format.ts';
 import {
   computeIndexStats,
   upsertLectureInIndex,
@@ -488,8 +488,8 @@ class FeitianApp {
     backdrop.className = 'fixed inset-0 z-[90] ft-modal-backdrop flex items-center justify-center p-6';
     backdrop.innerHTML = `
       <div class="w-full max-w-[420px] rounded-2xl bg-surface-container border border-hairline shadow-2xl p-5 space-y-4 ft-modal-panel">
-        <div class="text-[15px] font-semibold text-fg">${title}</div>
-        <textarea id="rmInput" rows="3" placeholder="${placeholder}" class="ft-field w-full rounded-xl bg-surface-high border border-hairline p-3 text-[13px] text-fg placeholder:text-fg-subtle resize-none">${initialValue.replace(/</g, '&lt;')}</textarea>
+        <div class="text-[15px] font-semibold text-fg">${escapeHtml(title)}</div>
+        <textarea id="rmInput" rows="3" placeholder="${escapeHtml(placeholder)}" class="ft-field w-full rounded-xl bg-surface-high border border-hairline p-3 text-[13px] text-fg placeholder:text-fg-subtle resize-none">${escapeHtml(initialValue)}</textarea>
         <div class="flex items-center justify-between gap-2">
           ${onRemove ? `<button id="rmDelete" type="button" class="px-3 py-1.5 rounded-full text-[12px] text-danger hover:bg-surface-high">取消收藏</button>` : '<span></span>'}
           <div class="flex items-center gap-2">
@@ -1036,6 +1036,7 @@ class FeitianApp {
   ): void {
     const existingFav = this.prefs.favoriteLectures.find((f) => f.courId === detail.courId);
     this.activeCourId = detail.courId;
+    document.title = `${detail.subjName || course.subjName} · ${detail.title} - 补天云课堂`;
     this.player = new PlayerController({
       container: this.playerLayer,
       course,
@@ -1837,6 +1838,7 @@ class FeitianApp {
 
   private render(): void {
     this.showHomeLayer();
+    document.title = '补天云课堂';
 
     if (this.screen === 'loading') {
       this.homeLayer.innerHTML = `<div class="h-full w-full flex flex-col items-center justify-center bg-bg text-fg-muted text-[13px] gap-3">
@@ -1999,6 +2001,8 @@ class FeitianApp {
       onRelogin: () => postNative({ type: 'openLogin' }),
       onLogout: () => {
         postNative({ type: 'logout' });
+        clearSessionCache();
+        this.destroyPlayer();
         this.user = null;
         this.screen = 'login';
         this.render();
@@ -2012,8 +2016,8 @@ class FeitianApp {
     backdrop.innerHTML = `
       <div class="w-full max-w-[340px] rounded-2xl bg-surface-container border border-hairline shadow-2xl p-5 space-y-4 ft-modal-panel">
         <div class="space-y-1">
-          <div class="text-[15px] font-semibold text-fg">${this.user?.userName ?? '已登录'}</div>
-          <div class="text-[12px] text-fg-muted">${this.user?.orgaName ?? '南京航空航天大学'} · 会话有效</div>
+          <div class="text-[15px] font-semibold text-fg">${escapeHtml(this.user?.userName ?? '已登录')}</div>
+          <div class="text-[12px] text-fg-muted">${escapeHtml(this.user?.orgaName ?? '南京航空航天大学')} · 会话有效</div>
         </div>
         <div class="space-y-2 pt-1">
           <button id="accRelogin" type="button" class="ft-press w-full py-2 rounded-full bg-surface-high text-fg text-[13px] font-medium hover:opacity-90">重新登录</button>
@@ -2034,6 +2038,8 @@ class FeitianApp {
     backdrop.querySelector('#accLogout')?.addEventListener('click', () => {
       backdrop.remove();
       postNative({ type: 'logout' });
+      clearSessionCache();
+      this.destroyPlayer();
       this.user = null;
       this.screen = 'login';
       this.render();

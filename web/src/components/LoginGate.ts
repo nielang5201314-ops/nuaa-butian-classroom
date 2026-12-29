@@ -1,3 +1,4 @@
+import { isWindowsPlatform } from '../services/theme.ts';
 import { icons } from './icons.ts';
 import type { ResolvedTheme, ThemeMode } from '../types/api.ts';
 
@@ -35,7 +36,7 @@ export function renderLoginGate(
           <div class="space-y-2">
             <h1 class="text-[26px] font-semibold tracking-tight text-fg font-display">补天云课堂</h1>
             <p class="text-[13px] leading-relaxed text-fg-muted">
-              为南航课程回放重新设计的 Mac 桌面播放器<br/>
+              为南航课程回放重新设计的 ${isWindowsPlatform() ? 'Windows' : 'Mac'} 桌面播放器<br/>
               清晰双屏课件 · AI 字幕搜索 · 截图笔记 · 深浅色跟随系统
             </p>
           </div>

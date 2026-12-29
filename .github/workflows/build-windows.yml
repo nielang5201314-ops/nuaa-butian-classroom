@@ -1,0 +1,41 @@
+name: Build Windows Installer
+
+on:
+  workflow_dispatch:
+  push:
+    tags:
+      - 'v*'
+
+jobs:
+  build-win64:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+
+      - name: Install MinGW-w64 & NSIS
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y g++-mingw-w64-x86-64 nsis unzip curl python3
+
+      - name: Install web dependencies & test
+        working-directory: web
+        run: |
+          npm ci
+          npm run typecheck
+          npm test
+
+      - name: Build Windows installer & portable zip
+        run: |
+          chmod +x scripts/fetch_win_deps.sh scripts/build_windows.sh
+          ./scripts/build_windows.sh
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: butian-win64-v1.0
+          path: |
+            补天云课堂-v1.0-Setup-win64.exe
+            补天云课堂-v1.0-Portable-win64.zip

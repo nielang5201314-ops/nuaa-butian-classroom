@@ -581,3 +581,20 @@ html.ft-fullscreen .ft-player-sidebar {
   -webkit-mask-image: linear-gradient(to bottom, transparent 0px, black 10px, black calc(100% - 14px), transparent 100%);
   mask-image: linear-gradient(to bottom, transparent 0px, black 10px, black calc(100% - 14px), transparent 100%);
 }
+
+/* Windows native titlebar layout adjustments */
+html.platform-win .ft-mac-drag-strip {
+  display: none !important;
+}
+html.platform-win .ft-player-titlebar {
+  display: none !important;
+}
+html.platform-win .ft-rail-aside {
+  padding-top: 16px !important;
+}
+html.platform-win .ft-player-stage-wrap {
+  padding-top: 8px !important;
+}
+html.platform-win .ft-player-sidebar {
+  margin-top: 8px !important;
+}

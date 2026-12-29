@@ -1,4 +1,5 @@
 import type { NavSection, ResolvedTheme, ThemeMode, UserInfo } from '../types/api.ts';
+import { modKeyLabel } from '../services/theme.ts';
 import { icons } from './icons.ts';
 
 export interface RailProps {
@@ -68,7 +69,7 @@ export function renderRail(container: HTMLElement, props: RailProps): void {
         <button
           id="railSettingsBtn"
           type="button"
-          title="设置 (⌘,)"
+          title="设置 (${modKeyLabel(',')})"
           class="ft-press w-full py-1.5 rounded-xl flex flex-col items-center gap-1 transition-colors ${
             props.activeNav === 'settings'
               ? 'bg-secondary-container text-primary'
