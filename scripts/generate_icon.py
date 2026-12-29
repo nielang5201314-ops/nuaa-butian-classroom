@@ -293,45 +293,68 @@ try pngData.write(to: URL(fileURLWithPath: outPath))
 
 
 def main() -> None:
+    import shutil
+
     root = pathlib.Path(__file__).resolve().parent.parent
     build_dir = root / "build"
-    iconset = build_dir / "AppIcon.iconset"
-    iconset.mkdir(parents=True, exist_ok=True)
+    build_dir.mkdir(parents=True, exist_ok=True)
     master_png = build_dir / "icon_1024.png"
-
-    with tempfile.NamedTemporaryFile("w", suffix=".swift", delete=False) as tf:
-        tf.write(SWIFT_ICON_SRC)
-        swift_path = pathlib.Path(tf.name)
-
-    try:
-        subprocess.run(["swift", str(swift_path), str(master_png)], check=True)
-    finally:
-        swift_path.unlink(missing_ok=True)
-
-    sizes = [
-        ("icon_16x16.png", 16),
-        ("icon_16x16@2x.png", 32),
-        ("icon_32x32.png", 32),
-        ("icon_32x32@2x.png", 64),
-        ("icon_128x128.png", 128),
-        ("icon_128x128@2x.png", 256),
-        ("icon_256x256.png", 256),
-        ("icon_256x256@2x.png", 512),
-        ("icon_512x512.png", 512),
-        ("icon_512x512@2x.png", 1024),
-    ]
-    for name, sz in sizes:
-        dest = iconset / name
-        subprocess.run(
-            ["sips", "-z", str(sz), str(sz), str(master_png), "--out", str(dest)],
-            check=True,
-            stdout=subprocess.DEVNULL,
-            stderr=subprocess.DEVNULL,
-        )
-
     icns_out = build_dir / "AppIcon.icns"
-    subprocess.run(["iconutil", "-c", "icns", str(iconset), "-o", str(icns_out)], check=True)
-    print(f"Generated {icns_out}")
+
+    with tempfile.TemporaryDirectory(prefix="butian_icon_") as td:
+        td_path = pathlib.Path(td)
+        swift_path = td_path / "gen_icon.swift"
+        swift_path.write_text(SWIFT_ICON_SRC, encoding="utf-8")
+
+        tmp_master = td_path / "icon_1024.png"
+        subprocess.run(["swift", str(swift_path), str(tmp_master)], check=True)
+        shutil.copy2(tmp_master, master_png)
+
+        # Build iconset strictly inside a clean temp directory so .DS_Store / AppleDouble / stale files
+        # on external volumes can NEVER trigger `iconutil: Invalid Iconset`.
+        iconset = td_path / "AppIcon.iconset"
+        iconset.mkdir(parents=True, exist_ok=True)
+
+        sizes = [
+            ("icon_16x16.png", 16),
+            ("icon_16x16@2x.png", 32),
+            ("icon_32x32.png", 32),
+            ("icon_32x32@2x.png", 64),
+            ("icon_128x128.png", 128),
+            ("icon_128x128@2x.png", 256),
+            ("icon_256x256.png", 256),
+            ("icon_256x256@2x.png", 512),
+            ("icon_512x512.png", 512),
+            ("icon_512x512@2x.png", 1024),
+        ]
+        for name, sz in sizes:
+            dest = iconset / name
+            subprocess.run(
+                ["sips", "-s", "format", "png", "-z", str(sz), str(sz), str(tmp_master), "--out", str(dest)],
+                check=True,
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.PIPE,
+            )
+            if not dest.is_file() or dest.stat().st_size == 0:
+                raise RuntimeError(f"Failed to generate icon PNG: {name}")
+
+        tmp_icns = td_path / "AppIcon.icns"
+        res = subprocess.run(
+            ["iconutil", "-c", "icns", str(iconset), "-o", str(tmp_icns)],
+            capture_output=True,
+            text=True,
+        )
+        if res.returncode != 0 or not tmp_icns.is_file() or tmp_icns.stat().st_size == 0:
+            raise RuntimeError(f"iconutil failed (code {res.returncode}): {res.stderr.strip() or res.stdout.strip()}")
+
+        shutil.copy2(tmp_icns, icns_out)
+        # Keep build/AppIcon.iconset cleanly refreshed if present
+        out_iconset = build_dir / "AppIcon.iconset"
+        if out_iconset.exists():
+            shutil.rmtree(out_iconset, ignore_errors=True)
+        shutil.copytree(iconset, out_iconset)
+
+    print(f"Generated {icns_out} ({icns_out.stat().st_size} bytes)")
 
 
 if __name__ == "__main__":

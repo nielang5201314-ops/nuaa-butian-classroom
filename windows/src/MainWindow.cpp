@@ -4,12 +4,17 @@
 #include "StorageManager.h"
 #include "WebViewHelpers.h"
 
+#include <dwmapi.h>
 #include <shellapi.h>
 #include <nlohmann/json.hpp>
 #include <algorithm>
 #include <atomic>
 #include <chrono>
 #include <condition_variable>
+
+#ifndef DWMWA_WINDOW_CORNER_PREFERENCE
+#define DWMWA_WINDOW_CORNER_PREFERENCE 33
+#endif
 
 using json = nlohmann::json;
 
@@ -99,10 +104,16 @@ bool MainWindow::createAndShow() {
 
     RECT work{};
     SystemParametersInfoW(SPI_GETWORKAREA, 0, &work, 0);
-    int w = std::min<int>(1440, std::max<int>(1024, work.right - work.left - 48));
-    int h = std::min<int>(900, std::max<int>(680, work.bottom - work.top - 48));
-    int x = work.left + (work.right - work.left - w) / 2;
-    int y = work.top + (work.bottom - work.top - h) / 2;
+    UINT sysDpi = GetDpiForSystem();
+    float sysScale = (sysDpi > 0) ? (static_cast<float>(sysDpi) / 96.0f) : 1.0f;
+    int workW = work.right - work.left;
+    int workH = work.bottom - work.top;
+    int desiredW = static_cast<int>(1360 * sysScale);
+    int desiredH = static_cast<int>(860 * sysScale);
+    int w = std::min(desiredW, std::max(640, workW - 48));
+    int h = std::min(desiredH, std::max(480, workH - 48));
+    int x = work.left + (workW - w) / 2;
+    int y = work.top + (workH - h) / 2;
 
     hwnd_ = CreateWindowExW(
         0,
@@ -118,6 +129,13 @@ bool MainWindow::createAndShow() {
     if (!hwnd_) return false;
 
     applyDwmDarkTitlebar(hwnd_, darkMode_);
+
+    // Frameless A1 custom chrome: keep WS_OVERLAPPEDWINDOW for Win11 rounded corners, shadow & Aero Snap
+    MARGINS dwmMargins{0, 0, 1, 0};
+    DwmExtendFrameIntoClientArea(hwnd_, &dwmMargins);
+    DWORD cornerPref = 2; // DWMWCP_ROUND (Win11 rounded corners; safe no-op on Win10)
+    DwmSetWindowAttribute(hwnd_, DWMWA_WINDOW_CORNER_PREFERENCE, &cornerPref, sizeof(cornerPref));
+    SetWindowPos(hwnd_, nullptr, 0, 0, 0, 0, SWP_FRAMECHANGED | SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOOWNERZORDER);
 
     StorageManager::shared().setUiHooks(
         hwnd_,
@@ -149,6 +167,7 @@ void MainWindow::applyThemeMode(const std::string& mode) {
     else darkMode_ = isSystemDarkMode();
 
     applyDwmDarkTitlebar(hwnd_, darkMode_);
+    if (hwnd_) InvalidateRect(hwnd_, nullptr, TRUE);
     if (loginWin_) loginWin_->setDarkMode(darkMode_);
 }
 
@@ -291,6 +310,15 @@ void MainWindow::initWebView() {
 
                                 std::wstring url = L"http://127.0.0.1:" + std::to_wstring(serverPort_) + L"/";
                                 if (!startQuery_.empty()) url += L"?" + startQuery_;
+                                webView_->add_NavigationCompleted(
+                                    makeCallback<ICoreWebView2NavigationCompletedEventHandler, ICoreWebView2*, ICoreWebView2NavigationCompletedEventArgs*>(
+                                        [this, alive](ICoreWebView2*, ICoreWebView2NavigationCompletedEventArgs*) -> HRESULT {
+                                            if (alive->load()) notifyWindowState();
+                                            return S_OK;
+                                        }
+                                    ).get(),
+                                    &tok
+                                );
                                 webView_->Navigate(url.c_str());
                             }
                             return S_OK;
@@ -321,7 +349,28 @@ void MainWindow::resizeWebView() {
     if (!controller_ || !hwnd_) return;
     RECT rc{};
     GetClientRect(hwnd_, &rc);
-    controller_->put_Bounds(rc);
+    int cw = rc.right - rc.left;
+    int ch = rc.bottom - rc.top;
+    if (isFullscreen_ || IsZoomed(hwnd_)) {
+        controller_->put_Bounds(RECT{0, 0, cw, ch});
+    } else {
+        // Leave a 2–3px invisible same-color perimeter so native WM_NCHITTEST edge resizing stays responsive
+        UINT dpi = GetDpiForWindow(hwnd_);
+        int edge = std::max(3, static_cast<int>(3 * ((dpi > 0) ? dpi : 96) / 96));
+        int topEdge = std::max(2, static_cast<int>(2 * ((dpi > 0) ? dpi : 96) / 96));
+        controller_->put_Bounds(RECT{edge, topEdge, std::max(edge, cw - edge), std::max(topEdge, ch - edge)});
+    }
+}
+
+void MainWindow::notifyWindowState() {
+    if (!hwnd_ || !webView_) return;
+    bool maximized = (!isFullscreen_ && IsZoomed(hwnd_) != FALSE);
+    std::wstring js = L"window.__feitianNativeEvent && window.__feitianNativeEvent({type:'windowStateChange',payload:{maximized:";
+    js += maximized ? L"true" : L"false";
+    js += L",fullscreen:";
+    js += isFullscreen_ ? L"true" : L"false";
+    js += L"}});";
+    execScript(js);
 }
 
 void MainWindow::execScript(const std::wstring& js) {
@@ -359,6 +408,17 @@ void MainWindow::handleWebMessage(const std::string& jsonMsg) {
             if (toLowerAscii(url).rfind("https://", 0) == 0) {
                 ShellExecuteW(nullptr, L"open", utf8ToWide(url).c_str(), nullptr, nullptr, SW_SHOWNORMAL);
             }
+        }
+    } else if (type == "winMinimize") {
+        if (hwnd_) ShowWindow(hwnd_, SW_MINIMIZE);
+    } else if (type == "winMaximize") {
+        if (hwnd_ && !isFullscreen_) ShowWindow(hwnd_, IsZoomed(hwnd_) ? SW_RESTORE : SW_MAXIMIZE);
+    } else if (type == "winClose") {
+        if (hwnd_) PostMessageW(hwnd_, WM_CLOSE, 0, 0);
+    } else if (type == "winStartDrag") {
+        if (hwnd_ && !isFullscreen_) {
+            ReleaseCapture();
+            SendMessageW(hwnd_, WM_NCLBUTTONDOWN, HTCAPTION, 0);
         }
     }
 }
@@ -439,6 +499,8 @@ void MainWindow::toggleFullscreen() {
                 SWP_NOOWNERZORDER | SWP_FRAMECHANGED
             );
             execScript(L"window.__feitianNativeEvent && window.__feitianNativeEvent({type:'fullscreenChange',payload:true});");
+            resizeWebView();
+            notifyWindowState();
         }
     } else {
         isFullscreen_ = false;
@@ -446,6 +508,8 @@ void MainWindow::toggleFullscreen() {
         SetWindowPlacement(hwnd_, &savedPlacement_);
         SetWindowPos(hwnd_, nullptr, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOOWNERZORDER | SWP_FRAMECHANGED);
         execScript(L"window.__feitianNativeEvent && window.__feitianNativeEvent({type:'fullscreenChange',payload:false});");
+        resizeWebView();
+        notifyWindowState();
     }
 }
 
@@ -606,16 +670,103 @@ LRESULT CALLBACK MainWindow::wndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) 
 
 LRESULT MainWindow::handleMessage(UINT msg, WPARAM wp, LPARAM lp) {
     switch (msg) {
+    case WM_NCCALCSIZE:
+        if (wp == TRUE) {
+            if (IsZoomed(hwnd_) && !isFullscreen_) {
+                auto* params = reinterpret_cast<NCCALCSIZE_PARAMS*>(lp);
+                UINT dpi = GetDpiForWindow(hwnd_);
+                int bx = GetSystemMetricsForDpi(SM_CXFRAME, dpi) + GetSystemMetricsForDpi(SM_CXPADDEDBORDER, dpi);
+                int by = GetSystemMetricsForDpi(SM_CYFRAME, dpi) + GetSystemMetricsForDpi(SM_CXPADDEDBORDER, dpi);
+                params->rgrc[0].left += bx;
+                params->rgrc[0].right -= bx;
+                params->rgrc[0].top += by;
+                params->rgrc[0].bottom -= by;
+            }
+            return 0;
+        }
+        return DefWindowProcW(hwnd_, msg, wp, lp);
+
+    case WM_NCHITTEST: {
+        if (!isFullscreen_ && !IsZoomed(hwnd_)) {
+            POINT pt{static_cast<short>(LOWORD(lp)), static_cast<short>(HIWORD(lp))};
+            RECT wr{};
+            GetWindowRect(hwnd_, &wr);
+            UINT dpi = GetDpiForWindow(hwnd_);
+            int border = std::max(4, static_cast<int>(5 * ((dpi > 0) ? dpi : 96) / 96));
+            bool left = pt.x >= wr.left && pt.x < wr.left + border;
+            bool right = pt.x < wr.right && pt.x >= wr.right - border;
+            bool top = pt.y >= wr.top && pt.y < wr.top + border;
+            bool bottom = pt.y < wr.bottom && pt.y >= wr.bottom - border;
+            if (top && left) return HTTOPLEFT;
+            if (top && right) return HTTOPRIGHT;
+            if (bottom && left) return HTBOTTOMLEFT;
+            if (bottom && right) return HTBOTTOMRIGHT;
+            if (left) return HTLEFT;
+            if (right) return HTRIGHT;
+            if (top) return HTTOP;
+            if (bottom) return HTBOTTOM;
+        }
+        return HTCLIENT;
+    }
+
+    case WM_ERASEBKGND: {
+        HDC hdc = reinterpret_cast<HDC>(wp);
+        RECT rc{};
+        GetClientRect(hwnd_, &rc);
+        HBRUSH br = CreateSolidBrush(darkMode_ ? RGB(13, 14, 18) : RGB(251, 248, 254));
+        FillRect(hdc, &rc, br);
+        DeleteObject(br);
+        return 1;
+    }
+
     case WM_SIZE:
         resizeWebView();
+        if (wp == SIZE_MAXIMIZED || wp == SIZE_RESTORED) {
+            notifyWindowState();
+        }
         return 0;
+
+    case WM_SYSCOMMAND:
+        if (isFullscreen_ && (wp & 0xFFF0) == SC_MAXIMIZE) {
+            return 0;
+        }
+        return DefWindowProcW(hwnd_, msg, wp, lp);
+
+    case WM_DPICHANGED: {
+        auto* suggested = reinterpret_cast<const RECT*>(lp);
+        if (suggested && !isFullscreen_) {
+            SetWindowPos(
+                hwnd_,
+                nullptr,
+                suggested->left,
+                suggested->top,
+                suggested->right - suggested->left,
+                suggested->bottom - suggested->top,
+                SWP_NOZORDER | SWP_NOACTIVATE
+            );
+        }
+        resizeWebView();
+        return 0;
+    }
 
     case WM_GETMINMAXINFO: {
         auto* mmi = reinterpret_cast<MINMAXINFO*>(lp);
         UINT dpi = GetDpiForWindow(hwnd_);
         float scale = (dpi > 0) ? (static_cast<float>(dpi) / 96.0f) : 1.0f;
-        mmi->ptMinTrackSize.x = static_cast<LONG>(1024 * scale);
-        mmi->ptMinTrackSize.y = static_cast<LONG>(680 * scale);
+        MONITORINFO mi{};
+        mi.cbSize = sizeof(mi);
+        RECT work{};
+        if (GetMonitorInfoW(MonitorFromWindow(hwnd_, MONITOR_DEFAULTTONEAREST), &mi)) {
+            work = mi.rcWork;
+            mmi->ptMaxPosition.x = mi.rcWork.left - mi.rcMonitor.left;
+            mmi->ptMaxPosition.y = mi.rcWork.top - mi.rcMonitor.top;
+            mmi->ptMaxSize.x = mi.rcWork.right - mi.rcWork.left;
+            mmi->ptMaxSize.y = mi.rcWork.bottom - mi.rcWork.top;
+        } else {
+            SystemParametersInfoW(SPI_GETWORKAREA, 0, &work, 0);
+        }
+        mmi->ptMinTrackSize.x = std::min<LONG>(static_cast<LONG>(860 * scale), std::max<LONG>(640, work.right - work.left));
+        mmi->ptMinTrackSize.y = std::min<LONG>(static_cast<LONG>(580 * scale), std::max<LONG>(480, work.bottom - work.top));
         return 0;
     }
 

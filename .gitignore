@@ -24,3 +24,7 @@ butian-classroom-*-macOS.zip
 *.log
 .env
 .env.*
+
+# Python cache
+__pycache__/
+*.pyc

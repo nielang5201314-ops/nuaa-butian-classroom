@@ -193,7 +193,7 @@ html.dark {
 /* Persistent PiP overlay */
 .ft-pip {
   position: absolute;
-  width: 224px;
+  width: clamp(156px, 24%, 240px);
   aspect-ratio: 16 / 9;
   border-radius: 12px;
   overflow: hidden;
@@ -582,7 +582,7 @@ html.ft-fullscreen .ft-player-sidebar {
   mask-image: linear-gradient(to bottom, transparent 0px, black 10px, black calc(100% - 14px), transparent 100%);
 }
 
-/* Windows native titlebar layout adjustments */
+/* Windows native titlebar layout adjustments (A1 unified frameless chrome) */
 html.platform-win .ft-mac-drag-strip {
   display: none !important;
 }
@@ -597,4 +597,111 @@ html.platform-win .ft-player-stage-wrap {
 }
 html.platform-win .ft-player-sidebar {
   margin-top: 8px !important;
+}
+
+.ft-win-controls {
+  display: inline-flex;
+  align-items: stretch;
+  height: 100%;
+  flex-shrink: 0;
+}
+.ft-win-controls-div {
+  margin-left: 6px;
+  border-left: 1px solid var(--outline-variant);
+}
+.ft-win-btn {
+  width: 42px;
+  height: 100%;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  color: var(--fg);
+  background: transparent;
+  border: none;
+  cursor: default;
+  transition: background-color 120ms ease, color 120ms ease;
+}
+.ft-win-btn:hover {
+  background: var(--surface-high);
+}
+.ft-win-btn:focus-visible {
+  outline: none;
+  background: var(--surface-high);
+}
+.ft-win-btn-close:hover {
+  background: #C42B1C !important;
+  color: #FFFFFF !important;
+}
+.ft-win-icon-restore {
+  display: none;
+}
+html.ft-win-maximized .ft-win-icon-max {
+  display: none;
+}
+html.ft-win-maximized .ft-win-icon-restore {
+  display: block;
+}
+html.ft-fullscreen .ft-win-controls {
+  display: none !important;
+}
+
+/* Container-aware responsive player header & transport bar */
+.ft-player-header {
+  container-type: inline-size;
+}
+.ft-player-stage {
+  container-type: inline-size;
+}
+
+@container (max-width: 1220px) {
+  .ft-player-header .ft-tool-label {
+    display: none !important;
+  }
+  .ft-player-header .ft-tool-pill {
+    padding-left: 8px !important;
+    padding-right: 8px !important;
+  }
+}
+@container (max-width: 960px) {
+  .ft-player-header #pStreamBadge {
+    display: none !important;
+  }
+  .ft-player-header #pMultiStreamControls button {
+    padding-left: 8px !important;
+    padding-right: 8px !important;
+  }
+}
+@container (max-width: 840px) {
+  .ft-player-header #pFsTitleWrap,
+  .ft-player-header #pLoadingTitleText {
+    display: none !important;
+  }
+}
+
+@container (max-width: 780px) {
+  .ft-player-stage #pResBadge,
+  .ft-player-stage #pVolSlider {
+    display: none !important;
+  }
+  .ft-player-stage .ft-audio-enh-label {
+    display: none !important;
+  }
+  .ft-player-stage #pAudioEnhBtn {
+    padding-left: 8px !important;
+    padding-right: 8px !important;
+  }
+  .ft-player-stage #pFitBtn,
+  .ft-player-stage #pEnhanceBtn {
+    min-width: 0 !important;
+  }
+}
+@container (max-width: 600px) {
+  .ft-player-stage #pBack5Btn,
+  .ft-player-stage #pFwd5Btn {
+    display: none !important;
+  }
+  .ft-player-stage #pControlsOverlay {
+    padding-left: 10px !important;
+    padding-right: 10px !important;
+  }
 }

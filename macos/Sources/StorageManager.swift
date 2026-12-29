@@ -3,6 +3,84 @@ import Cocoa
 import AVFoundation
 import CoreMedia
 import CoreVideo
+import Darwin
+
+enum StoragePathHelper {
+    static func resolveBaseDir() -> URL {
+        if let envPath = ProcessInfo.processInfo.environment["FEITIAN_DATA_DIR"]?.trimmingCharacters(in: .whitespacesAndNewlines),
+           !envPath.isEmpty {
+            return URL(fileURLWithPath: envPath, isDirectory: true)
+        }
+        let appSupport = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first!
+        return appSupport.appendingPathComponent("FeitianClassroom", isDirectory: true)
+    }
+
+    /// Reliable atomic file write using a unique temp file + fsync + rename.
+    /// Returns nil on success, or an Error describing the failure.
+    @discardableResult
+    static func writeDataAtomically(_ data: Data, to url: URL) -> Error? {
+        let fm = FileManager.default
+        let dir = url.deletingLastPathComponent()
+        do {
+            try fm.createDirectory(at: dir, withIntermediateDirectories: true)
+        } catch {
+            return error
+        }
+        let tmpName = ".\(url.lastPathComponent).tmp.\(UUID().uuidString)"
+        let tmpURL = dir.appendingPathComponent(tmpName)
+        do {
+            try data.write(to: tmpURL, options: [])
+            let fd = Darwin.open(tmpURL.path, O_RDONLY)
+            if fd >= 0 {
+                _ = Darwin.fsync(fd)
+                Darwin.close(fd)
+            }
+            if fm.fileExists(atPath: url.path) {
+                var resultURL: NSURL?
+                try fm.replaceItem(at: url, withItemAt: tmpURL, backupItemName: nil, options: [], resultingItemURL: &resultURL)
+            } else {
+                try fm.moveItem(at: tmpURL, to: url)
+            }
+            return nil
+        } catch {
+            try? fm.removeItem(at: tmpURL)
+            return error
+        }
+    }
+
+    static func sanitizeExportFilename(_ raw: String, fallback: String) -> String {
+        let illegal = CharacterSet(charactersIn: "\\/:*?\"<>|\u{0000}\r\n\t")
+        let cleaned = raw.unicodeScalars.map { illegal.contains($0) ? Character("_") : Character($0) }
+        var s = String(cleaned).trimmingCharacters(in: CharacterSet(charactersIn: " ."))
+        while s.contains("__") { s = s.replacingOccurrences(of: "__", with: "_") }
+        if s.count > 120 { s = String(s.prefix(120)) }
+        return s.isEmpty ? fallback : s
+    }
+
+    static func hasPngHeader(_ data: Data) -> Bool {
+        let magic: [UInt8] = [0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A]
+        guard data.count >= magic.count else { return false }
+        return data.prefix(magic.count).elementsEqual(magic)
+    }
+
+    static func isTextOrHtmlHeader(_ data: Data) -> Bool {
+        guard !data.isEmpty else { return false }
+        let sample = data.prefix(512)
+        guard let str = String(data: sample, encoding: .utf8)?
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+            .lowercased() else {
+            return false
+        }
+        return str.hasPrefix("<!doctype html") ||
+            str.hasPrefix("<html") ||
+            str.hasPrefix("<?xml") ||
+            str.hasPrefix("{") ||
+            str.hasPrefix("[{\"") ||
+            str.hasPrefix("<head") ||
+            str.hasPrefix("<body") ||
+            str.hasPrefix("#extm3u")
+    }
+}
 
 final class CookieStore {
     static let shared = CookieStore()
@@ -11,8 +89,7 @@ final class CookieStore {
     private let persistURL: URL
 
     private init() {
-        let appSupport = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first!
-        let dir = appSupport.appendingPathComponent("FeitianClassroom", isDirectory: true)
+        let dir = StoragePathHelper.resolveBaseDir()
         try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
         persistURL = dir.appendingPathComponent("session_cookies.json")
         loadFromDisk()
@@ -119,22 +196,59 @@ struct OfflineRecordModel: Codable {
     var qualityLabel: String? // "原画" | "720P" | "540P" | "480P"
     var actualResolution: String? // e.g. "960×540"
     var speedBytesPerSec: Double?
-    var stage: String? // "下载中" | "合成音轨中" | "压缩转码中" | "已完成"
+    var stage: String? // "下载中" | "已暂停" | "合成音轨中" | "压缩转码中" | "校验中" | "已完成" | "失败" | "缓存异常"
     var progress: Double
-    var status: String // "downloading" | "done" | "error"
+    var status: String // "downloading" | "paused" | "done" | "error"
     var totalBytes: Int64
     var receivedBytes: Int64
     var error: String?
     var createdAt: Double
+    // Extended metadata for offline playback & camera/audio selection (P1-03 / P1-04)
+    var courBeginTime: String?
+    var durationSec: Double?
+    var primaryRole: String? // "ppt" | "teacher" | "room"
+    var secondaryRole: String? // "teacher" | "ppt" | "room"
+    var primaryHasAudio: Bool?
+    var secondaryHasAudio: Bool?
+    // Persisted download context for resume/retry across restarts (P2-01 / P1-05)
+    var primaryUrl: String?
+    var secondaryUrl: String?
+    var audioUrl: String?
+    var primaryPartName: String?
+    var secondaryPartName: String?
+    var audioPartName: String?
+    var primaryDone: Bool?
+    var secondaryDone: Bool?
+    var audioDone: Bool?
+}
+
+struct StorageApiResult {
+    var ok: Bool
+    var statusCode: Int
+    var errorCode: String?
+    var errorMessage: String?
+    var body: [String: Any]
+}
+
+struct VideoValidationResult {
+    var valid: Bool
+    var durationSec: Double
+    var resolution: String
+    var label: String
+    var hasAudio: Bool
+    var error: String?
 }
 
 private struct OfflineJob {
     var courId: String
     var role: String // "primary" | "secondary" | "audio"
+    var generation: UInt64
 }
 
 private final class OfflineJobContext {
     let courId: String
+    let ownerUserId: String
+    let generation: UInt64
     let viewMode: String
     let quality: String
     let primaryUrlStr: String
@@ -143,10 +257,14 @@ private final class OfflineJobContext {
     let primaryTemp: URL
     var secondaryTemp: URL?
     var audioTemp: URL?
+    let primaryResumeURL: URL
+    let secondaryResumeURL: URL
+    let audioResumeURL: URL
     var needPrimary: Bool = true
     var needSecondary: Bool = false
     var needAudio: Bool = false
     var isPaused: Bool = false
+    var isCancelled: Bool = false
     var primaryDone = false
     var secondaryDone = false
     var audioDone = false
@@ -161,9 +279,17 @@ private final class OfflineJobContext {
     var smoothedSpeed: Double = 0
     let primaryDest: URL
     let secondaryDest: URL?
+    let offlineTmpDir: URL
+    let primaryStaging: URL
+    let secondaryStaging: URL?
+    let primaryRole: String
+    let secondaryRole: String?
+    var hadInvalidResponseError: String?
 
     init(
         courId: String,
+        ownerUserId: String,
+        generation: UInt64,
         viewMode: String,
         quality: String,
         primaryUrlStr: String,
@@ -171,9 +297,13 @@ private final class OfflineJobContext {
         audioUrlStr: String?,
         primaryTemp: URL,
         primaryDest: URL,
-        secondaryDest: URL?
+        secondaryDest: URL?,
+        offlineTmpDir: URL,
+        baseToken: String
     ) {
         self.courId = courId
+        self.ownerUserId = ownerUserId
+        self.generation = generation
         self.viewMode = viewMode
         self.quality = quality
         self.primaryUrlStr = primaryUrlStr
@@ -182,6 +312,20 @@ private final class OfflineJobContext {
         self.primaryTemp = primaryTemp
         self.primaryDest = primaryDest
         self.secondaryDest = secondaryDest
+        self.offlineTmpDir = offlineTmpDir
+        self.primaryResumeURL = offlineTmpDir.appendingPathComponent("\(baseToken)_primary.resume")
+        self.secondaryResumeURL = offlineTmpDir.appendingPathComponent("\(baseToken)_secondary.resume")
+        self.audioResumeURL = offlineTmpDir.appendingPathComponent("\(baseToken)_audio.resume")
+        self.primaryStaging = offlineTmpDir.appendingPathComponent("\(baseToken)_primary.staging.mp4")
+        self.secondaryStaging = secondaryDest != nil ? offlineTmpDir.appendingPathComponent("\(baseToken)_secondary.staging.mp4") : nil
+        self.primaryRole = (viewMode == "teacher") ? "teacher" : "ppt"
+        self.secondaryRole = (viewMode == "dual") ? "teacher" : nil
+    }
+
+    func resumeURL(for role: String) -> URL {
+        if role == "secondary" { return secondaryResumeURL }
+        if role == "audio" { return audioResumeURL }
+        return primaryResumeURL
     }
 
     var totalReceived: Int64 { primaryBytes + secondaryBytes + audioBytes }
@@ -214,16 +358,22 @@ private final class OfflineJobContext {
 final class StorageManager: NSObject, URLSessionDownloadDelegate {
     static let shared = StorageManager()
 
+    static let sharedPrefKeys: Set<String> = [
+        "theme", "defaultSpeed", "subtitleEnabled", "sidebarOpen",
+        "layoutMode", "videoFit", "enhanceLevel", "audioEnhance", "onboardingCompleted"
+    ]
+    static let learningPrefKeys: Set<String> = [
+        "favorites", "favoriteLectures", "courseRemarks", "watchProgress"
+    ]
+
     let baseDir: URL
     let prefsURL: URL
-    let notesDir: URL
-    let searchIndexDir: URL
-    let offlineRootDir: URL
-    let offlineDir: URL // Dedicated pure-MP4 folder: offline/videos/
-    let offlineTmpDir: URL
-    let offlineIndexURL: URL
+    let usersDir: URL
+    let legacyMigrationURL: URL
 
     private let ioLock = NSLock()
+    private var activeUserId: String? = nil
+    private var jobGenerationCounter: UInt64 = 0
     private var offlineRecords: [String: OfflineRecordModel] = [:]
     private var activeTasks: [Int: OfflineJob] = [:] // taskIdentifier -> job
     private var taskMap: [Int: URLSessionDownloadTask] = [:] // taskIdentifier -> live task
@@ -238,32 +388,86 @@ final class StorageManager: NSObject, URLSessionDownloadDelegate {
         return URLSession(configuration: cfg, delegate: self, delegateQueue: nil)
     }()
 
+    // Computed paths for the active user (or legacy root paths only for inspection/migration)
+    private func userDir(for userId: String) -> URL {
+        return usersDir.appendingPathComponent(Self.sanitizeToken(userId), isDirectory: true)
+    }
+
+    private func activeUserDir() -> URL? {
+        guard let uid = activeUserId, !uid.isEmpty else { return nil }
+        return userDir(for: uid)
+    }
+
+    var notesDir: URL {
+        if let udir = activeUserDir() { return udir.appendingPathComponent("notes", isDirectory: true) }
+        return baseDir.appendingPathComponent("notes", isDirectory: true)
+    }
+
+    var searchIndexDir: URL {
+        if let udir = activeUserDir() { return udir.appendingPathComponent("search_index", isDirectory: true) }
+        return baseDir.appendingPathComponent("search_index", isDirectory: true)
+    }
+
+    var offlineRootDir: URL {
+        if let udir = activeUserDir() { return udir.appendingPathComponent("offline", isDirectory: true) }
+        return baseDir.appendingPathComponent("offline", isDirectory: true)
+    }
+
+    var offlineDir: URL { offlineRootDir.appendingPathComponent("videos", isDirectory: true) }
+    var offlineTmpDir: URL { offlineRootDir.appendingPathComponent("tmp", isDirectory: true) }
+    var offlineIndexURL: URL { offlineRootDir.appendingPathComponent("index.json") }
+
+    private func offlineDirs(for userId: String) -> (root: URL, videos: URL, tmp: URL, index: URL) {
+        let root = userDir(for: userId).appendingPathComponent("offline", isDirectory: true)
+        return (
+            root,
+            root.appendingPathComponent("videos", isDirectory: true),
+            root.appendingPathComponent("tmp", isDirectory: true),
+            root.appendingPathComponent("index.json")
+        )
+    }
+
+    private func notesDir(for userId: String) -> URL {
+        return userDir(for: userId).appendingPathComponent("notes", isDirectory: true)
+    }
+
+    private func searchIndexDir(for userId: String) -> URL {
+        return userDir(for: userId).appendingPathComponent("search_index", isDirectory: true)
+    }
+
+    private func userPrefsURL(for userId: String) -> URL {
+        return userDir(for: userId).appendingPathComponent("user_prefs.json")
+    }
+
     override private init() {
-        let appSupport = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first!
-        baseDir = appSupport.appendingPathComponent("FeitianClassroom", isDirectory: true)
+        baseDir = StoragePathHelper.resolveBaseDir()
         prefsURL = baseDir.appendingPathComponent("prefs.json")
-        notesDir = baseDir.appendingPathComponent("notes", isDirectory: true)
-        searchIndexDir = baseDir.appendingPathComponent("search_index", isDirectory: true)
-        offlineRootDir = baseDir.appendingPathComponent("offline", isDirectory: true)
-        offlineDir = offlineRootDir.appendingPathComponent("videos", isDirectory: true)
-        offlineTmpDir = offlineRootDir.appendingPathComponent("tmp", isDirectory: true)
-        offlineIndexURL = offlineRootDir.appendingPathComponent("index.json")
+        usersDir = baseDir.appendingPathComponent("users", isDirectory: true)
+        legacyMigrationURL = baseDir.appendingPathComponent("legacy_migration.json")
         super.init()
 
         let fm = FileManager.default
-        try? fm.createDirectory(at: notesDir, withIntermediateDirectories: true)
-        try? fm.createDirectory(at: searchIndexDir, withIntermediateDirectories: true)
-        try? fm.createDirectory(at: offlineRootDir, withIntermediateDirectories: true)
-        try? fm.createDirectory(at: offlineDir, withIntermediateDirectories: true)
-        try? fm.createDirectory(at: offlineTmpDir, withIntermediateDirectories: true)
-        migrateLegacyOfflineVideos()
-        loadOfflineIndex()
+        try? fm.createDirectory(at: baseDir, withIntermediateDirectories: true)
+        try? fm.createDirectory(at: usersDir, withIntermediateDirectories: true)
+        // Do NOT auto-bind or delete legacy root data!
     }
 
-    private func migrateLegacyOfflineVideos() {
+    private func ensureUserDirectories(for userId: String) {
+        let fm = FileManager.default
+        let udir = userDir(for: userId)
+        let odirs = offlineDirs(for: userId)
+        try? fm.createDirectory(at: udir, withIntermediateDirectories: true)
+        try? fm.createDirectory(at: notesDir(for: userId), withIntermediateDirectories: true)
+        try? fm.createDirectory(at: searchIndexDir(for: userId), withIntermediateDirectories: true)
+        try? fm.createDirectory(at: odirs.root, withIntermediateDirectories: true)
+        try? fm.createDirectory(at: odirs.videos, withIntermediateDirectories: true)
+        try? fm.createDirectory(at: odirs.tmp, withIntermediateDirectories: true)
+    }
+
+    private func migrateLegacyOfflineVideos(in root: URL, to videos: URL) {
         let fm = FileManager.default
         guard let items = try? fm.contentsOfDirectory(
-            at: offlineRootDir,
+            at: root,
             includingPropertiesForKeys: [.isRegularFileKey],
             options: []
         ) else {
@@ -273,11 +477,325 @@ final class StorageManager: NSObject, URLSessionDownloadDelegate {
             let name = url.lastPathComponent
             if name.hasPrefix(".") { continue }
             guard url.pathExtension.lowercased() == "mp4" else { continue }
-            let dest = offlineDir.appendingPathComponent(name)
+            let dest = videos.appendingPathComponent(name)
             if !fm.fileExists(atPath: dest.path) {
                 try? fm.moveItem(at: url, to: dest)
             }
         }
+    }
+
+    // MARK: - Account Context & Legacy Data Migration (P1-01)
+    private func readSharedPrefsDictLocked() -> [String: Any] {
+        guard let data = try? Data(contentsOf: prefsURL),
+              !data.isEmpty,
+              let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else {
+            return [:]
+        }
+        return obj
+    }
+
+    private func writeSharedPrefsDictLocked(_ dict: [String: Any]) -> Error? {
+        guard let data = try? JSONSerialization.data(withJSONObject: dict) else {
+            return NSError(domain: "StorageManager", code: -1, userInfo: [NSLocalizedDescriptionKey: "JSON 序列化失败"])
+        }
+        return StoragePathHelper.writeDataAtomically(data, to: prefsURL)
+    }
+
+    private func legacyDataSummaryLocked() -> [String: Any] {
+        let fm = FileManager.default
+        // Check if already claimed or dismissed
+        if let migData = try? Data(contentsOf: legacyMigrationURL),
+           let migObj = try? JSONSerialization.jsonObject(with: migData) as? [String: Any] {
+            if let claimedBy = migObj["claimedBy"] as? String, !claimedBy.isEmpty {
+                return [
+                    "hasUnclaimed": false,
+                    "claimedBy": claimedBy,
+                    "notesCount": 0,
+                    "offlineCount": 0,
+                    "searchIndexCount": 0,
+                    "hasLearningPrefs": false,
+                ]
+            }
+            if (migObj["dismissed"] as? Bool) == true {
+                return [
+                    "hasUnclaimed": false,
+                    "dismissed": true,
+                    "notesCount": 0,
+                    "offlineCount": 0,
+                    "searchIndexCount": 0,
+                    "hasLearningPrefs": false,
+                ]
+            }
+        }
+
+        let rootNotes = baseDir.appendingPathComponent("notes", isDirectory: true)
+        let rootIdx = baseDir.appendingPathComponent("search_index", isDirectory: true)
+        let rootOff = baseDir.appendingPathComponent("offline", isDirectory: true)
+        let rootOffVideos = rootOff.appendingPathComponent("videos", isDirectory: true)
+
+        let notesCount = ((try? fm.contentsOfDirectory(at: rootNotes, includingPropertiesForKeys: nil)) ?? [])
+            .filter { $0.pathExtension.lowercased() == "json" }.count
+        let searchIndexCount = ((try? fm.contentsOfDirectory(at: rootIdx, includingPropertiesForKeys: nil)) ?? [])
+            .filter { $0.pathExtension.lowercased() == "json" }.count
+        var offlineCount = 0
+        if let d = try? Data(contentsOf: rootOff.appendingPathComponent("index.json")),
+           let arr = try? JSONSerialization.jsonObject(with: d) as? [[String: Any]] {
+            offlineCount = arr.count
+        }
+        if offlineCount == 0 {
+            let v1 = ((try? fm.contentsOfDirectory(at: rootOffVideos, includingPropertiesForKeys: nil)) ?? [])
+                .filter { $0.pathExtension.lowercased() == "mp4" }.count
+            let v2 = ((try? fm.contentsOfDirectory(at: rootOff, includingPropertiesForKeys: nil)) ?? [])
+                .filter { $0.pathExtension.lowercased() == "mp4" }.count
+            offlineCount = v1 + v2
+        }
+
+        let shared = readSharedPrefsDictLocked()
+        var hasLearningPrefs = false
+        for key in Self.learningPrefKeys {
+            if let arr = shared[key] as? [Any], !arr.isEmpty { hasLearningPrefs = true; break }
+            if let dict = shared[key] as? [String: Any], !dict.isEmpty { hasLearningPrefs = true; break }
+        }
+
+        let hasUnclaimed = notesCount > 0 || searchIndexCount > 0 || offlineCount > 0 || hasLearningPrefs
+        return [
+            "hasUnclaimed": hasUnclaimed,
+            "notesCount": notesCount,
+            "offlineCount": offlineCount,
+            "searchIndexCount": searchIndexCount,
+            "hasLearningPrefs": hasLearningPrefs,
+        ]
+    }
+
+    func getAccountState() -> [String: Any] {
+        ioLock.lock()
+        defer { ioLock.unlock() }
+        let shared = readSharedPrefsDictLocked()
+        let lastActive = shared["lastActiveAccount"] ?? NSNull()
+        let known = shared["knownAccounts"] ?? []
+        return [
+            "activeUserId": activeUserId ?? NSNull(),
+            "lastActiveAccount": lastActive,
+            "knownAccounts": known,
+            "legacyData": legacyDataSummaryLocked(),
+        ]
+    }
+
+    func setActiveAccount(userId: String?, userName: String?, orgaName: String?, persistLastActive: Bool, clearLastActive: Bool) -> [String: Any] {
+        let normalized = userId?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let targetUser = (normalized?.isEmpty == false) ? normalized : nil
+
+        var tasksToPause: [(courId: String, role: String, task: URLSessionDownloadTask, resumeURL: URL)] = []
+        ioLock.lock()
+        let oldUser = activeUserId
+        if oldUser != targetUser {
+            // Pause any active downloads belonging to the previous account before switching context
+            if let prevUid = oldUser {
+                let activeIds = Array(activeTasks.keys)
+                for id in activeIds {
+                    if let job = activeTasks.removeValue(forKey: id),
+                       let task = taskMap.removeValue(forKey: id) {
+                        let rURL = jobContexts[job.courId]?.resumeURL(for: job.role)
+                            ?? offlineDirs(for: prevUid).tmp.appendingPathComponent("\(Self.sanitizeToken(job.courId))_\(job.role).resume")
+                        tasksToPause.append((job.courId, job.role, task, rURL))
+                    }
+                }
+                for (cid, var rec) in offlineRecords where rec.status == "downloading" {
+                    rec.status = "paused"
+                    rec.stage = "已暂停"
+                    rec.speedBytesPerSec = 0
+                    offlineRecords[cid] = rec
+                    if let ctx = jobContexts[cid] {
+                        ctx.isPaused = true
+                    }
+                }
+                saveOfflineIndexLocked(for: prevUid)
+            }
+            offlineRecords.removeAll()
+            jobContexts.removeAll()
+            resumeDataMap.removeAll()
+            activeUserId = targetUser
+            if let uid = targetUser {
+                ensureUserDirectories(for: uid)
+                let odirs = offlineDirs(for: uid)
+                migrateLegacyOfflineVideos(in: odirs.root, to: odirs.videos)
+                loadOfflineIndexLocked(for: uid)
+            }
+        }
+
+        // Update shared lastActiveAccount & knownAccounts metadata
+        var shared = readSharedPrefsDictLocked()
+        if clearLastActive {
+            shared.removeValue(forKey: "lastActiveAccount")
+        } else if let uid = targetUser, persistLastActive {
+            let entry: [String: Any] = [
+                "id": uid,
+                "userName": (userName ?? ""),
+                "orgaName": (orgaName ?? ""),
+                "updatedAt": Date().timeIntervalSince1970 * 1000,
+            ]
+            shared["lastActiveAccount"] = entry
+            var known = (shared["knownAccounts"] as? [[String: Any]]) ?? []
+            known.removeAll { ($0["id"] as? String) == uid }
+            known.insert(entry, at: 0)
+            if known.count > 10 { known = Array(known.prefix(10)) }
+            shared["knownAccounts"] = known
+        }
+        _ = writeSharedPrefsDictLocked(shared)
+
+        let result: [String: Any] = [
+            "activeUserId": activeUserId ?? NSNull(),
+            "lastActiveAccount": shared["lastActiveAccount"] ?? NSNull(),
+            "knownAccounts": shared["knownAccounts"] ?? [],
+            "legacyData": legacyDataSummaryLocked(),
+        ]
+        ioLock.unlock()
+
+        for item in tasksToPause {
+            item.task.cancel { data in
+                if let d = data, !d.isEmpty {
+                    _ = StoragePathHelper.writeDataAtomically(d, to: item.resumeURL)
+                }
+            }
+        }
+        return result
+    }
+
+    func claimLegacyData() -> StorageApiResult {
+        ioLock.lock()
+        guard let uid = activeUserId else {
+            ioLock.unlock()
+            return StorageApiResult(ok: false, statusCode: 403, errorCode: "no_active_account", errorMessage: "未登录账号，无法导入旧版数据", body: [:])
+        }
+        let summary = legacyDataSummaryLocked()
+        if (summary["hasUnclaimed"] as? Bool) != true {
+            ioLock.unlock()
+            return StorageApiResult(ok: true, statusCode: 200, errorCode: nil, errorMessage: nil, body: ["claimed": false, "message": "没有待导入的旧版数据"])
+        }
+
+        let fm = FileManager.default
+        let ts = Int(Date().timeIntervalSince1970)
+        let backupDir = baseDir.appendingPathComponent("legacy_backup_\(ts)", isDirectory: true)
+        do {
+            try fm.createDirectory(at: backupDir, withIntermediateDirectories: true)
+            ensureUserDirectories(for: uid)
+
+            // 1. Backup root prefs.json & merge learning prefs into user_prefs.json
+            let rootShared = readSharedPrefsDictLocked()
+            if fm.fileExists(atPath: prefsURL.path) {
+                try? fm.copyItem(at: prefsURL, to: backupDir.appendingPathComponent("prefs.json"))
+            }
+            var userPrefs: [String: Any] = [:]
+            let upURL = userPrefsURL(for: uid)
+            if let d = try? Data(contentsOf: upURL),
+               let obj = try? JSONSerialization.jsonObject(with: d) as? [String: Any] {
+                userPrefs = obj
+            }
+            for key in Self.learningPrefKeys {
+                if let arr = rootShared[key] as? [Any], !arr.isEmpty, userPrefs[key] == nil {
+                    userPrefs[key] = arr
+                } else if let dict = rootShared[key] as? [String: Any], !dict.isEmpty {
+                    var existing = (userPrefs[key] as? [String: Any]) ?? [:]
+                    for (k, v) in dict where existing[k] == nil { existing[k] = v }
+                    userPrefs[key] = existing
+                }
+            }
+            if let upData = try? JSONSerialization.data(withJSONObject: userPrefs) {
+                if let err = StoragePathHelper.writeDataAtomically(upData, to: upURL) {
+                    throw err
+                }
+            }
+
+            // 2. Backup & copy notes/ (without overwriting existing user files)
+            let rootNotes = baseDir.appendingPathComponent("notes", isDirectory: true)
+            if fm.fileExists(atPath: rootNotes.path) {
+                let bakNotes = backupDir.appendingPathComponent("notes", isDirectory: true)
+                try fm.copyItem(at: rootNotes, to: bakNotes)
+                let dstNotes = notesDir(for: uid)
+                for item in (try? fm.contentsOfDirectory(at: rootNotes, includingPropertiesForKeys: nil)) ?? [] {
+                    let dst = dstNotes.appendingPathComponent(item.lastPathComponent)
+                    if !fm.fileExists(atPath: dst.path) {
+                        try? fm.copyItem(at: item, to: dst)
+                    }
+                }
+            }
+
+            // 3. Backup & copy search_index/
+            let rootIdx = baseDir.appendingPathComponent("search_index", isDirectory: true)
+            if fm.fileExists(atPath: rootIdx.path) {
+                let bakIdx = backupDir.appendingPathComponent("search_index", isDirectory: true)
+                try fm.copyItem(at: rootIdx, to: bakIdx)
+                let dstIdx = searchIndexDir(for: uid)
+                for item in (try? fm.contentsOfDirectory(at: rootIdx, includingPropertiesForKeys: nil)) ?? [] {
+                    let dst = dstIdx.appendingPathComponent(item.lastPathComponent)
+                    if !fm.fileExists(atPath: dst.path) {
+                        try? fm.copyItem(at: item, to: dst)
+                    }
+                }
+            }
+
+            // 4. Backup & copy offline/ (merge index.json records)
+            let rootOff = baseDir.appendingPathComponent("offline", isDirectory: true)
+            if fm.fileExists(atPath: rootOff.path) {
+                let bakOff = backupDir.appendingPathComponent("offline", isDirectory: true)
+                try fm.copyItem(at: rootOff, to: bakOff)
+                let dstDirs = offlineDirs(for: uid)
+                let rootVideos = rootOff.appendingPathComponent("videos", isDirectory: true)
+                for srcDir in [rootVideos, rootOff] where fm.fileExists(atPath: srcDir.path) {
+                    for item in (try? fm.contentsOfDirectory(at: srcDir, includingPropertiesForKeys: nil)) ?? [] {
+                        guard item.pathExtension.lowercased() == "mp4" else { continue }
+                        let dst = dstDirs.videos.appendingPathComponent(item.lastPathComponent)
+                        if !fm.fileExists(atPath: dst.path) {
+                            try? fm.copyItem(at: item, to: dst)
+                        }
+                    }
+                }
+                let rootIndexURL = rootOff.appendingPathComponent("index.json")
+                if let d = try? Data(contentsOf: rootIndexURL),
+                   let oldRecs = try? JSONDecoder().decode([OfflineRecordModel].self, from: d) {
+                    for var r in oldRecs {
+                        if offlineRecords[r.courId] == nil {
+                            if r.status == "downloading" {
+                                r.status = "paused"
+                                r.stage = "已暂停"
+                            }
+                            offlineRecords[r.courId] = r
+                        }
+                    }
+                    saveOfflineIndexLocked(for: uid)
+                }
+            }
+
+            let marker: [String: Any] = [
+                "claimedBy": uid,
+                "claimedAt": Date().timeIntervalSince1970 * 1000,
+                "backupDir": backupDir.lastPathComponent,
+            ]
+            let markerData = try JSONSerialization.data(withJSONObject: marker)
+            if let err = StoragePathHelper.writeDataAtomically(markerData, to: legacyMigrationURL) {
+                throw err
+            }
+            ioLock.unlock()
+            return StorageApiResult(ok: true, statusCode: 200, errorCode: nil, errorMessage: nil, body: [
+                "claimed": true,
+                "backupDir": backupDir.lastPathComponent,
+                "legacyData": ["hasUnclaimed": false, "claimedBy": uid, "notesCount": 0, "offlineCount": 0, "searchIndexCount": 0, "hasLearningPrefs": false],
+            ])
+        } catch {
+            ioLock.unlock()
+            return StorageApiResult(ok: false, statusCode: 500, errorCode: "migration_failed", errorMessage: "导入旧版数据失败：\(error.localizedDescription)", body: [:])
+        }
+    }
+
+    func dismissLegacyData() -> Bool {
+        ioLock.lock()
+        defer { ioLock.unlock() }
+        let marker: [String: Any] = [
+            "dismissed": true,
+            "dismissedAt": Date().timeIntervalSince1970 * 1000,
+        ]
+        guard let data = try? JSONSerialization.data(withJSONObject: marker) else { return false }
+        return StoragePathHelper.writeDataAtomically(data, to: legacyMigrationURL) == nil
     }
 
     static func sanitizeToken(_ raw: String) -> String {
@@ -293,38 +811,131 @@ final class StorageManager: NSObject, URLSessionDownloadDelegate {
         return host == "nuaa.edu.cn" || host.hasSuffix(".nuaa.edu.cn")
     }
 
-    // MARK: - Prefs
+    // MARK: - Prefs (Shared preferences + isolated per-user learning data)
     func readPrefs() -> Data {
         ioLock.lock()
         defer { ioLock.unlock() }
-        if let d = try? Data(contentsOf: prefsURL), !d.isEmpty {
-            return d
+        var shared = readSharedPrefsDictLocked()
+        // Never leak legacy root learning prefs into shared prefs response
+        for k in Self.learningPrefKeys { shared.removeValue(forKey: k) }
+        if let uid = activeUserId {
+            let upURL = userPrefsURL(for: uid)
+            if let d = try? Data(contentsOf: upURL),
+               let obj = try? JSONSerialization.jsonObject(with: d) as? [String: Any] {
+                for k in Self.learningPrefKeys {
+                    if let v = obj[k] { shared[k] = v }
+                }
+            }
         }
-        return Data("{}".utf8)
+        return (try? JSONSerialization.data(withJSONObject: shared)) ?? Data("{}".utf8)
     }
 
-    func writePrefs(_ data: Data) -> Bool {
-        guard (try? JSONSerialization.jsonObject(with: data)) != nil else { return false }
+    func writePrefs(_ data: Data) -> StorageApiResult {
+        guard let incoming = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any] else {
+            return StorageApiResult(ok: false, statusCode: 400, errorCode: "invalid_json", errorMessage: "偏好数据格式无效", body: [:])
+        }
         ioLock.lock()
         defer { ioLock.unlock() }
-        do {
-            try data.write(to: prefsURL, options: .atomic)
-            return true
-        } catch {
-            return false
+
+        var shared = readSharedPrefsDictLocked()
+        // Strip legacy learning keys from root prefs.json ONLY if not claiming; actually preserve them until migrated!
+        for k in Self.sharedPrefKeys {
+            if let v = incoming[k] { shared[k] = v }
         }
+        if let err = writeSharedPrefsDictLocked(shared) {
+            return StorageApiResult(ok: false, statusCode: 500, errorCode: "write_failed", errorMessage: "保存偏好失败：\(err.localizedDescription)", body: [:])
+        }
+
+        // Only write learning prefs when an account is active
+        let hasLearning = Self.learningPrefKeys.contains { incoming[$0] != nil }
+        if hasLearning {
+            guard let uid = activeUserId else {
+                return StorageApiResult(ok: true, statusCode: 200, errorCode: nil, errorMessage: nil, body: ["ok": true, "sharedOnly": true])
+            }
+            ensureUserDirectories(for: uid)
+            var userObj: [String: Any] = [:]
+            let upURL = userPrefsURL(for: uid)
+            if let d = try? Data(contentsOf: upURL),
+               let existing = try? JSONSerialization.jsonObject(with: d) as? [String: Any] {
+                userObj = existing
+            }
+            for k in Self.learningPrefKeys {
+                if let v = incoming[k] { userObj[k] = v }
+            }
+            guard let out = try? JSONSerialization.data(withJSONObject: userObj) else {
+                return StorageApiResult(ok: false, statusCode: 500, errorCode: "encode_failed", errorMessage: "序列化学习数据失败", body: [:])
+            }
+            if let err = StoragePathHelper.writeDataAtomically(out, to: upURL) {
+                return StorageApiResult(ok: false, statusCode: 500, errorCode: "write_failed", errorMessage: "保存学习数据失败：\(err.localizedDescription)", body: [:])
+            }
+        }
+        return StorageApiResult(ok: true, statusCode: 200, errorCode: nil, errorMessage: nil, body: ["ok": true])
     }
 
-    // MARK: - Knowledge Search Index
-    private func searchIndexFile(for teclId: String) -> URL {
-        return searchIndexDir.appendingPathComponent("\(Self.sanitizeToken(teclId)).json")
+    func readUserData() -> StorageApiResult {
+        ioLock.lock()
+        defer { ioLock.unlock() }
+        guard let uid = activeUserId else {
+            return StorageApiResult(ok: true, statusCode: 200, errorCode: nil, errorMessage: nil, body: [
+                "favorites": [],
+                "favoriteLectures": [],
+                "courseRemarks": [:],
+                "watchProgress": [:],
+            ])
+        }
+        let upURL = userPrefsURL(for: uid)
+        if !FileManager.default.fileExists(atPath: upURL.path) {
+            return StorageApiResult(ok: true, statusCode: 200, errorCode: nil, errorMessage: nil, body: [
+                "favorites": [],
+                "favoriteLectures": [],
+                "courseRemarks": [:],
+                "watchProgress": [:],
+            ])
+        }
+        guard let d = try? Data(contentsOf: upURL),
+              let obj = try? JSONSerialization.jsonObject(with: d) as? [String: Any] else {
+            return StorageApiResult(ok: false, statusCode: 500, errorCode: "read_failed", errorMessage: "读取用户学习数据失败", body: [:])
+        }
+        return StorageApiResult(ok: true, statusCode: 200, errorCode: nil, errorMessage: nil, body: obj)
+    }
+
+    func writeUserData(_ data: Data) -> StorageApiResult {
+        guard let incoming = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any] else {
+            return StorageApiResult(ok: false, statusCode: 400, errorCode: "invalid_json", errorMessage: "学习数据格式无效", body: [:])
+        }
+        ioLock.lock()
+        defer { ioLock.unlock() }
+        guard let uid = activeUserId else {
+            return StorageApiResult(ok: false, statusCode: 403, errorCode: "no_active_account", errorMessage: "未登录账号，禁止写入学习数据", body: [:])
+        }
+        ensureUserDirectories(for: uid)
+        var userObj: [String: Any] = [:]
+        for k in Self.learningPrefKeys {
+            if let v = incoming[k] { userObj[k] = v }
+        }
+        guard let out = try? JSONSerialization.data(withJSONObject: userObj) else {
+            return StorageApiResult(ok: false, statusCode: 500, errorCode: "encode_failed", errorMessage: "序列化学习数据失败", body: [:])
+        }
+        if let err = StoragePathHelper.writeDataAtomically(out, to: userPrefsURL(for: uid)) {
+            return StorageApiResult(ok: false, statusCode: 500, errorCode: "write_failed", errorMessage: "保存学习数据失败：\(err.localizedDescription)", body: [:])
+        }
+        return StorageApiResult(ok: true, statusCode: 200, errorCode: nil, errorMessage: nil, body: ["ok": true])
+    }
+
+    // MARK: - Knowledge Search Index (per-account isolated)
+    private func searchIndexFile(for teclId: String, userId: String) -> URL {
+        return searchIndexDir(for: userId).appendingPathComponent("\(Self.sanitizeToken(teclId)).json")
     }
 
     func readAllSearchIndices() -> Data {
         ioLock.lock()
         defer { ioLock.unlock() }
+        guard let uid = activeUserId else {
+            return Data("{\"courses\":{}}".utf8)
+        }
+        let dir = searchIndexDir(for: uid)
         let fm = FileManager.default
-        guard let files = try? fm.contentsOfDirectory(at: searchIndexDir, includingPropertiesForKeys: nil) else {
+        guard let files = try? fm.contentsOfDirectory(at: dir, includingPropertiesForKeys: nil) else {
             return Data("{\"courses\":{}}".utf8)
         }
         var courses: [String: Any] = [:]
@@ -341,69 +952,129 @@ final class StorageManager: NSObject, URLSessionDownloadDelegate {
         return (try? JSONSerialization.data(withJSONObject: payload)) ?? Data("{\"courses\":{}}".utf8)
     }
 
-    func writeSearchIndex(teclId: String, data: Data) -> Bool {
+    func writeSearchIndex(teclId: String, data: Data) -> StorageApiResult {
         let trimmed = teclId.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty,
               let parsed = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else {
-            return false
+            return StorageApiResult(ok: false, statusCode: 400, errorCode: "invalid_json", errorMessage: "索引数据格式无效", body: [:])
         }
+        ioLock.lock()
+        defer { ioLock.unlock() }
+        guard let uid = activeUserId else {
+            return StorageApiResult(ok: false, statusCode: 403, errorCode: "no_active_account", errorMessage: "未登录账号，禁止写入索引", body: [:])
+        }
+        ensureUserDirectories(for: uid)
         var obj = parsed
         obj["teclId"] = trimmed
-        guard let out = try? JSONSerialization.data(withJSONObject: obj) else { return false }
-        ioLock.lock()
-        defer { ioLock.unlock() }
-        do {
-            try fmEnsureSearchIndexDir()
-            try out.write(to: searchIndexFile(for: trimmed), options: .atomic)
-            return true
-        } catch {
-            return false
+        guard let out = try? JSONSerialization.data(withJSONObject: obj) else {
+            return StorageApiResult(ok: false, statusCode: 500, errorCode: "encode_failed", errorMessage: "索引序列化失败", body: [:])
         }
+        if let err = StoragePathHelper.writeDataAtomically(out, to: searchIndexFile(for: trimmed, userId: uid)) {
+            return StorageApiResult(ok: false, statusCode: 500, errorCode: "write_failed", errorMessage: "写入索引失败：\(err.localizedDescription)", body: [:])
+        }
+        return StorageApiResult(ok: true, statusCode: 200, errorCode: nil, errorMessage: nil, body: ["ok": true])
     }
 
-    private func fmEnsureSearchIndexDir() throws {
-        try FileManager.default.createDirectory(at: searchIndexDir, withIntermediateDirectories: true)
-    }
-
-    func clearAllSearchIndices() -> Bool {
+    func clearAllSearchIndices() -> StorageApiResult {
         ioLock.lock()
         defer { ioLock.unlock() }
+        guard let uid = activeUserId else {
+            return StorageApiResult(ok: false, statusCode: 403, errorCode: "no_active_account", errorMessage: "未登录账号，禁止清空索引", body: [:])
+        }
+        let dir = searchIndexDir(for: uid)
         let fm = FileManager.default
-        guard let files = try? fm.contentsOfDirectory(at: searchIndexDir, includingPropertiesForKeys: nil) else {
-            return true
+        guard let files = try? fm.contentsOfDirectory(at: dir, includingPropertiesForKeys: nil) else {
+            return StorageApiResult(ok: true, statusCode: 200, errorCode: nil, errorMessage: nil, body: ["ok": true])
         }
-        var ok = true
+        var firstErr: Error?
         for file in files where file.pathExtension.lowercased() == "json" {
             do {
                 try fm.removeItem(at: file)
             } catch {
-                ok = false
+                if firstErr == nil { firstErr = error }
             }
         }
-        return ok
+        if let err = firstErr {
+            return StorageApiResult(ok: false, statusCode: 500, errorCode: "delete_failed", errorMessage: "清空索引失败：\(err.localizedDescription)", body: [:])
+        }
+        return StorageApiResult(ok: true, statusCode: 200, errorCode: nil, errorMessage: nil, body: ["ok": true])
     }
 
-    // MARK: - Notes
-    private func notesFile(for courId: String) -> URL {
-        return notesDir.appendingPathComponent("\(Self.sanitizeToken(courId)).json")
+    // MARK: - Notes (P1-01 isolated + P1-02 strict error handling & corruption protection)
+    private func notesFile(for courId: String, userId: String) -> URL {
+        return notesDir(for: userId).appendingPathComponent("\(Self.sanitizeToken(courId)).json")
     }
 
-    func listNotes(courId: String) -> [[String: Any]] {
+    private enum ReadNotesOutcome {
+        case notFound
+        case ok([[String: Any]])
+        case readFailed(Error)
+        case corrupt(backupPath: String?)
+    }
+
+    private func backupCorruptNotesFileLocked(_ url: URL) -> String? {
+        let fm = FileManager.default
+        let ts = Int(Date().timeIntervalSince1970)
+        let backupURL = url.deletingLastPathComponent()
+            .appendingPathComponent("\(url.lastPathComponent).corrupt.\(ts).bak")
+        if fm.fileExists(atPath: backupURL.path) { return backupURL.lastPathComponent }
+        do {
+            try fm.copyItem(at: url, to: backupURL)
+            return backupURL.lastPathComponent
+        } catch {
+            return nil
+        }
+    }
+
+    private func readNotesFileStrictLocked(_ url: URL) -> ReadNotesOutcome {
+        let fm = FileManager.default
+        if !fm.fileExists(atPath: url.path) {
+            return .notFound
+        }
+        let data: Data
+        do {
+            data = try Data(contentsOf: url)
+        } catch {
+            return .readFailed(error)
+        }
+        if data.isEmpty {
+            let bak = backupCorruptNotesFileLocked(url)
+            return .corrupt(backupPath: bak)
+        }
+        guard let parsed = try? JSONSerialization.jsonObject(with: data),
+              let arr = parsed as? [[String: Any]] else {
+            let bak = backupCorruptNotesFileLocked(url)
+            return .corrupt(backupPath: bak)
+        }
+        return .ok(arr)
+    }
+
+    func listNotes(courId: String) -> StorageApiResult {
         ioLock.lock()
         defer { ioLock.unlock() }
-        let url = notesFile(for: courId)
-        guard let data = try? Data(contentsOf: url),
-              let arr = try? JSONSerialization.jsonObject(with: data) as? [[String: Any]] else {
-            return []
+        guard let uid = activeUserId else {
+            return StorageApiResult(ok: true, statusCode: 200, errorCode: nil, errorMessage: nil, body: ["notes": []])
         }
-        return arr
+        let url = notesFile(for: courId, userId: uid)
+        switch readNotesFileStrictLocked(url) {
+        case .notFound:
+            return StorageApiResult(ok: true, statusCode: 200, errorCode: nil, errorMessage: nil, body: ["notes": []])
+        case .ok(let arr):
+            return StorageApiResult(ok: true, statusCode: 200, errorCode: nil, errorMessage: nil, body: ["notes": arr])
+        case .readFailed(let err):
+            return StorageApiResult(ok: false, statusCode: 500, errorCode: "read_failed", errorMessage: "读取笔记文件失败：\(err.localizedDescription)", body: [:])
+        case .corrupt(let bak):
+            return StorageApiResult(ok: false, statusCode: 409, errorCode: "corrupt_notes_file", errorMessage: "笔记文件已损坏，已保留原文件\(bak != nil ? "并备份为 \(bak!)" : "")", body: [:])
+        }
     }
 
     func listAllNotes() -> [[String: Any]] {
         ioLock.lock()
         defer { ioLock.unlock() }
+        guard let uid = activeUserId else { return [] }
+        let dir = notesDir(for: uid)
         let fm = FileManager.default
-        guard let files = try? fm.contentsOfDirectory(at: notesDir, includingPropertiesForKeys: nil) else {
+        guard let files = try? fm.contentsOfDirectory(at: dir, includingPropertiesForKeys: nil) else {
             return []
         }
         var all: [[String: Any]] = []
@@ -428,7 +1099,16 @@ final class StorageManager: NSObject, URLSessionDownloadDelegate {
         return all
     }
 
-    func createNote(courId: String, payload: [String: Any]) -> [String: Any] {
+    func createNote(courId: String, payload: [String: Any]) -> StorageApiResult {
+        ioLock.lock()
+        guard let uid = activeUserId else {
+            ioLock.unlock()
+            return StorageApiResult(ok: false, statusCode: 403, errorCode: "no_active_account", errorMessage: "未登录账号，禁止保存笔记", body: [:])
+        }
+        let uNotesDir = notesDir(for: uid)
+        let file = notesFile(for: courId, userId: uid)
+        ioLock.unlock()
+
         let noteId = "note-\(Int(Date().timeIntervalSince1970 * 1000))-\(Int.random(in: 100...999))"
         let timeSec = (payload["timeSec"] as? Double) ?? Double((payload["timeSec"] as? Int) ?? 0)
         let text = (payload["text"] as? String) ?? ""
@@ -439,17 +1119,25 @@ final class StorageManager: NSObject, URLSessionDownloadDelegate {
 
         var imageName: String?
         var imageUrl: String?
+        var writtenImageURL: URL?
 
-        if let dataUrl = payload["imageDataUrl"] as? String,
-           dataUrl.hasPrefix("data:image/png;base64,") {
-            let b64 = String(dataUrl.dropFirst("data:image/png;base64,".count))
-            if let pngData = Data(base64Encoded: b64) {
-                let fname = "\(Self.sanitizeToken(courId))_\(noteId).png"
-                let imgPath = notesDir.appendingPathComponent(fname)
-                try? pngData.write(to: imgPath, options: .atomic)
-                imageName = fname
-                imageUrl = "/local/note-image/\(fname)"
+        if let dataUrl = payload["imageDataUrl"] as? String, !dataUrl.isEmpty {
+            let prefix = "data:image/png;base64,"
+            guard dataUrl.hasPrefix(prefix) else {
+                return StorageApiResult(ok: false, statusCode: 400, errorCode: "invalid_image", errorMessage: "截图格式无效（仅支持 PNG）", body: [:])
             }
+            let b64 = String(dataUrl.dropFirst(prefix.count))
+            guard let pngData = Data(base64Encoded: b64), StoragePathHelper.hasPngHeader(pngData) else {
+                return StorageApiResult(ok: false, statusCode: 400, errorCode: "invalid_image", errorMessage: "截图数据损坏，无法保存", body: [:])
+            }
+            let fname = "\(Self.sanitizeToken(courId))_\(noteId).png"
+            let imgPath = uNotesDir.appendingPathComponent(fname)
+            if let err = StoragePathHelper.writeDataAtomically(pngData, to: imgPath) {
+                return StorageApiResult(ok: false, statusCode: 500, errorCode: "image_write_failed", errorMessage: "保存截图失败：\(err.localizedDescription)", body: [:])
+            }
+            imageName = fname
+            imageUrl = "/local/note-image/\(fname)"
+            writtenImageURL = imgPath
         }
 
         var note: [String: Any] = [
@@ -466,136 +1154,221 @@ final class StorageManager: NSObject, URLSessionDownloadDelegate {
         if let inm = imageName { note["imageName"] = inm }
         if let iurl = imageUrl { note["imageUrl"] = iurl }
 
-        ioLock.lock()
-        var existing: [[String: Any]] = []
-        let file = notesFile(for: courId)
-        if let d = try? Data(contentsOf: file),
-           let arr = try? JSONSerialization.jsonObject(with: d) as? [[String: Any]] {
-            existing = arr
+        let rollbackImage: () -> Void = {
+            if let imgURL = writtenImageURL {
+                try? FileManager.default.removeItem(at: imgURL)
+            }
         }
-        existing.insert(note, at: 0)
-        if let out = try? JSONSerialization.data(withJSONObject: existing) {
-            try? out.write(to: file, options: .atomic)
-        }
-        ioLock.unlock()
-        return note
-    }
 
-    func updateNote(courId: String, noteId: String, text: String) -> [String: Any]? {
         ioLock.lock()
         defer { ioLock.unlock() }
-        let file = notesFile(for: courId)
-        guard let d = try? Data(contentsOf: file),
-              var arr = try? JSONSerialization.jsonObject(with: d) as? [[String: Any]] else {
-            return nil
+        // Re-check account hasn't switched mid-flight
+        guard activeUserId == uid else {
+            rollbackImage()
+            return StorageApiResult(ok: false, statusCode: 409, errorCode: "account_changed", errorMessage: "账号已切换，已取消保存笔记", body: [:])
+        }
+
+        var existing: [[String: Any]] = []
+        switch readNotesFileStrictLocked(file) {
+        case .notFound:
+            existing = []
+        case .ok(let arr):
+            existing = arr
+        case .readFailed(let err):
+            rollbackImage()
+            return StorageApiResult(ok: false, statusCode: 500, errorCode: "read_failed", errorMessage: "读取现有笔记失败：\(err.localizedDescription)", body: [:])
+        case .corrupt(let bak):
+            rollbackImage()
+            return StorageApiResult(ok: false, statusCode: 409, errorCode: "corrupt_notes_file", errorMessage: "现有笔记文件已损坏，已保护原文件未被覆盖\(bak != nil ? "（备份：\(bak!)）" : "")", body: [:])
+        }
+
+        existing.insert(note, at: 0)
+        guard let out = try? JSONSerialization.data(withJSONObject: existing) else {
+            rollbackImage()
+            return StorageApiResult(ok: false, statusCode: 500, errorCode: "encode_failed", errorMessage: "笔记序列化失败", body: [:])
+        }
+        if let err = StoragePathHelper.writeDataAtomically(out, to: file) {
+            rollbackImage()
+            return StorageApiResult(ok: false, statusCode: 500, errorCode: "write_failed", errorMessage: "写入笔记文件失败：\(err.localizedDescription)", body: [:])
+        }
+        return StorageApiResult(ok: true, statusCode: 200, errorCode: nil, errorMessage: nil, body: ["note": note])
+    }
+
+    func updateNote(courId: String, noteId: String, text: String) -> StorageApiResult {
+        ioLock.lock()
+        defer { ioLock.unlock() }
+        guard let uid = activeUserId else {
+            return StorageApiResult(ok: false, statusCode: 403, errorCode: "no_active_account", errorMessage: "未登录账号，禁止编辑笔记", body: [:])
+        }
+        let file = notesFile(for: courId, userId: uid)
+        var arr: [[String: Any]]
+        switch readNotesFileStrictLocked(file) {
+        case .notFound:
+            return StorageApiResult(ok: false, statusCode: 404, errorCode: "not_found", errorMessage: "笔记文件不存在", body: [:])
+        case .readFailed(let err):
+            return StorageApiResult(ok: false, statusCode: 500, errorCode: "read_failed", errorMessage: "读取笔记失败：\(err.localizedDescription)", body: [:])
+        case .corrupt(let bak):
+            return StorageApiResult(ok: false, statusCode: 409, errorCode: "corrupt_notes_file", errorMessage: "笔记文件已损坏，已保留原文件\(bak != nil ? "（备份：\(bak!)）" : "")", body: [:])
+        case .ok(let list):
+            arr = list
         }
         guard let idx = arr.firstIndex(where: { ($0["id"] as? String) == noteId }) else {
-            return nil
+            return StorageApiResult(ok: false, statusCode: 404, errorCode: "not_found", errorMessage: "未找到该条笔记", body: [:])
         }
         arr[idx]["text"] = text
         arr[idx]["updatedAt"] = Date().timeIntervalSince1970 * 1000
         let updated = arr[idx]
-        if let out = try? JSONSerialization.data(withJSONObject: arr) {
-            try? out.write(to: file, options: .atomic)
+        guard let out = try? JSONSerialization.data(withJSONObject: arr) else {
+            return StorageApiResult(ok: false, statusCode: 500, errorCode: "encode_failed", errorMessage: "笔记序列化失败", body: [:])
         }
-        return updated
+        if let err = StoragePathHelper.writeDataAtomically(out, to: file) {
+            return StorageApiResult(ok: false, statusCode: 500, errorCode: "write_failed", errorMessage: "保存笔记修改失败：\(err.localizedDescription)", body: [:])
+        }
+        return StorageApiResult(ok: true, statusCode: 200, errorCode: nil, errorMessage: nil, body: ["note": updated])
     }
 
-    func deleteNote(courId: String, noteId: String) {
+    func deleteNote(courId: String, noteId: String) -> StorageApiResult {
         ioLock.lock()
         defer { ioLock.unlock() }
-        let file = notesFile(for: courId)
-        guard let d = try? Data(contentsOf: file),
-              let arr = try? JSONSerialization.jsonObject(with: d) as? [[String: Any]] else {
-            return
+        guard let uid = activeUserId else {
+            return StorageApiResult(ok: false, statusCode: 403, errorCode: "no_active_account", errorMessage: "未登录账号，禁止删除笔记", body: [:])
+        }
+        let uNotesDir = notesDir(for: uid)
+        let file = notesFile(for: courId, userId: uid)
+        let arr: [[String: Any]]
+        switch readNotesFileStrictLocked(file) {
+        case .notFound:
+            return StorageApiResult(ok: false, statusCode: 404, errorCode: "not_found", errorMessage: "未找到该条笔记", body: [:])
+        case .readFailed(let err):
+            return StorageApiResult(ok: false, statusCode: 500, errorCode: "read_failed", errorMessage: "读取笔记失败：\(err.localizedDescription)", body: [:])
+        case .corrupt(let bak):
+            return StorageApiResult(ok: false, statusCode: 409, errorCode: "corrupt_notes_file", errorMessage: "笔记文件已损坏，已保留原文件\(bak != nil ? "（备份：\(bak!)）" : "")", body: [:])
+        case .ok(let list):
+            arr = list
         }
         var kept: [[String: Any]] = []
+        var imagesToRemove: [String] = []
+        var found = false
         for item in arr {
             if (item["id"] as? String) == noteId {
-                if let img = item["imageName"] as? String {
-                    let safe = URL(fileURLWithPath: img).lastPathComponent
-                    try? FileManager.default.removeItem(at: notesDir.appendingPathComponent(safe))
+                found = true
+                if let img = item["imageName"] as? String, !img.isEmpty {
+                    imagesToRemove.append(URL(fileURLWithPath: img).lastPathComponent)
                 }
             } else {
                 kept.append(item)
             }
         }
-        if let out = try? JSONSerialization.data(withJSONObject: kept) {
-            try? out.write(to: file, options: .atomic)
+        if !found {
+            return StorageApiResult(ok: false, statusCode: 404, errorCode: "not_found", errorMessage: "未找到该条笔记", body: [:])
         }
+        guard let out = try? JSONSerialization.data(withJSONObject: kept) else {
+            return StorageApiResult(ok: false, statusCode: 500, errorCode: "encode_failed", errorMessage: "笔记序列化失败", body: [:])
+        }
+        // Write updated JSON BEFORE removing image files so write failure never orphans/loses screenshots
+        if let err = StoragePathHelper.writeDataAtomically(out, to: file) {
+            return StorageApiResult(ok: false, statusCode: 500, errorCode: "write_failed", errorMessage: "删除笔记失败：\(err.localizedDescription)", body: [:])
+        }
+        for safe in imagesToRemove {
+            try? FileManager.default.removeItem(at: uNotesDir.appendingPathComponent(safe))
+        }
+        return StorageApiResult(ok: true, statusCode: 200, errorCode: nil, errorMessage: nil, body: ["ok": true])
     }
 
     func noteImageURL(fileName: String) -> URL? {
+        ioLock.lock()
+        let uid = activeUserId
+        ioLock.unlock()
+        guard let uid = uid else { return nil }
         let safe = URL(fileURLWithPath: fileName).lastPathComponent
         guard !safe.isEmpty, safe.hasSuffix(".png") else { return nil }
-        let url = notesDir.appendingPathComponent(safe)
+        let url = notesDir(for: uid).appendingPathComponent(safe)
         return FileManager.default.fileExists(atPath: url.path) ? url : nil
     }
 
-    // MARK: - Save Panels
-    func saveMarkdownBundleWithPanel(defaultName: String, content: String, imageNames: [String]) -> Bool {
+    // MARK: - Save Panels (P3-01 Markdown export with images/ + cancellation & error distinction)
+    func saveMarkdownBundleWithPanel(defaultName: String, content: String, imageNames: [String]) -> [String: Any] {
         let validImages: [(safeName: String, url: URL)] = imageNames.compactMap { raw in
             let safe = URL(fileURLWithPath: raw).lastPathComponent
             guard let url = noteImageURL(fileName: safe) else { return nil }
             return (safe, url)
         }
 
+        let rawBase = defaultName.lowercased().hasSuffix(".md")
+            ? String(defaultName.dropLast(3))
+            : defaultName
+        let cleanBase = StoragePathHelper.sanitizeExportFilename(rawBase, fallback: "补天笔记导出")
+
         if validImages.isEmpty {
-            var saved = false
+            var res: [String: Any] = ["saved": false, "cancelled": true]
             let run = {
                 let panel = NSSavePanel()
-                panel.nameFieldStringValue = defaultName
+                panel.nameFieldStringValue = "\(cleanBase).md"
                 panel.canCreateDirectories = true
                 panel.title = "导出 Markdown 笔记"
                 if panel.runModal() == .OK, let dest = panel.url {
-                    do {
-                        try Data(content.utf8).write(to: dest, options: .atomic)
-                        saved = true
-                    } catch {
-                        saved = false
+                    if let err = StoragePathHelper.writeDataAtomically(Data(content.utf8), to: dest) {
+                        res = ["saved": false, "cancelled": false, "error": "写入 Markdown 失败：\(err.localizedDescription)"]
+                    } else {
+                        res = ["saved": true, "cancelled": false]
+                        DispatchQueue.main.async {
+                            NSWorkspace.shared.activateFileViewerSelecting([dest])
+                        }
                     }
                 }
             }
             if Thread.isMainThread { run() } else { DispatchQueue.main.sync(execute: run) }
-            return saved
+            return res
         }
 
-        // Strip .md extension so user chooses a clean bundle folder name
-        let baseName = defaultName.lowercased().hasSuffix(".md")
-            ? String(defaultName.dropLast(3))
-            : defaultName
-        let folderName = baseName.isEmpty ? "补天笔记导出" : baseName
-
-        var saved = false
+        var res: [String: Any] = ["saved": false, "cancelled": true]
         let run = {
             let panel = NSSavePanel()
-            panel.nameFieldStringValue = folderName
+            panel.nameFieldStringValue = cleanBase
             panel.canCreateDirectories = true
-            panel.title = "导出笔记文件夹（含截图）"
-            panel.message = "将创建同名文件夹，内含 笔记.md 和 images/ 截图目录"
-            if panel.runModal() == .OK, let dest = panel.url {
+            panel.title = "导出笔记文件夹（含 images 截图）"
+            panel.message = "将创建文件夹，内含 \(cleanBase).md 和 images/ 截图目录"
+            if panel.runModal() == .OK, let rawDest = panel.url {
                 let fm = FileManager.default
+                var dest = rawDest
+                // Avoid silently overwriting an unrelated existing folder unless it matches
+                if fm.fileExists(atPath: dest.path) {
+                    var idx = 2
+                    let parent = dest.deletingLastPathComponent()
+                    let name = dest.lastPathComponent
+                    while fm.fileExists(atPath: parent.appendingPathComponent("\(name)_\(idx)").path) {
+                        idx += 1
+                    }
+                    dest = parent.appendingPathComponent("\(name)_\(idx)", isDirectory: true)
+                }
                 let imagesDir = dest.appendingPathComponent("images", isDirectory: true)
                 do {
                     try fm.createDirectory(at: imagesDir, withIntermediateDirectories: true)
-                    let mdURL = dest.appendingPathComponent("笔记.md")
-                    try Data(content.utf8).write(to: mdURL, options: .atomic)
+                    let mdName = "\(StoragePathHelper.sanitizeExportFilename(dest.lastPathComponent, fallback: "笔记")).md"
+                    let mdURL = dest.appendingPathComponent(mdName)
+                    if let err = StoragePathHelper.writeDataAtomically(Data(content.utf8), to: mdURL) {
+                        throw err
+                    }
+                    var copiedCount = 0
                     for item in validImages {
                         let target = imagesDir.appendingPathComponent(item.safeName)
-                        try? fm.removeItem(at: target)
-                        try? fm.copyItem(at: item.url, to: target)
+                        if fm.fileExists(atPath: target.path) {
+                            try fm.removeItem(at: target)
+                        }
+                        try fm.copyItem(at: item.url, to: target)
+                        copiedCount += 1
                     }
-                    saved = true
+                    res = ["saved": true, "cancelled": false, "imagesCopied": copiedCount]
                     DispatchQueue.main.async {
                         NSWorkspace.shared.activateFileViewerSelecting([mdURL])
                     }
                 } catch {
-                    saved = false
+                    res = ["saved": false, "cancelled": false, "error": "导出 Markdown 失败：\(error.localizedDescription)"]
                 }
             }
         }
         if Thread.isMainThread { run() } else { DispatchQueue.main.sync(execute: run) }
-        return saved
+        return res
     }
 
     private static func formatClock(_ seconds: Double) -> String {
@@ -1110,27 +1883,124 @@ final class StorageManager: NSObject, URLSessionDownloadDelegate {
         return saved
     }
 
-    // MARK: - Offline Video Downloads
-    private func loadOfflineIndex() {
-        guard let data = try? Data(contentsOf: offlineIndexURL),
+    // MARK: - Offline Video Downloads (P1-01 isolated, P1-04 track probe, P1-05 validation & atomic replace, P2-01 resume across restarts)
+    private func loadOfflineIndexLocked(for userId: String) {
+        let odirs = offlineDirs(for: userId)
+        guard let data = try? Data(contentsOf: odirs.index),
               let arr = try? JSONDecoder().decode([OfflineRecordModel].self, from: data) else {
             return
         }
-        for rec in arr {
+        var dirty = false
+        let fm = FileManager.default
+        for var rec in arr {
+            if rec.status == "downloading" {
+                if let pUrl = rec.primaryUrl, !pUrl.isEmpty {
+                    rec.status = "paused"
+                    rec.stage = "已暂停"
+                } else {
+                    rec.status = "error"
+                    rec.stage = "需重新下载"
+                    rec.error = "上次下载已中断且缺少续传信息，请重新下载"
+                }
+                rec.speedBytesPerSec = 0
+                dirty = true
+            } else if rec.status == "done" {
+                // Validate existing done records without breaking valid legacy caches
+                let pURL = odirs.videos.appendingPathComponent(URL(fileURLWithPath: rec.fileName).lastPathComponent)
+                let pLegacy = odirs.root.appendingPathComponent(URL(fileURLWithPath: rec.fileName).lastPathComponent)
+                let actualPrimary = fm.fileExists(atPath: pURL.path) ? pURL : (fm.fileExists(atPath: pLegacy.path) ? pLegacy : nil)
+                guard let validP = actualPrimary else {
+                    rec.status = "error"
+                    rec.stage = "缓存异常"
+                    rec.error = "缓存视频文件缺失，请重新下载"
+                    dirty = true
+                    offlineRecords[rec.courId] = rec
+                    continue
+                }
+                // Check if we need to validate or backfill legacy metadata (durationSec / hasAudio / role)
+                let needsProbe = rec.durationSec == nil || rec.primaryHasAudio == nil || rec.primaryRole == nil
+                let fSize = ((try? fm.attributesOfItem(atPath: validP.path)[.size]) as? Int64) ?? 0
+                let peekHeadIsText: () -> Bool = {
+                    guard let handle = try? FileHandle(forReadingFrom: validP) else { return false }
+                    defer { try? handle.close() }
+                    let headData = (try? handle.read(upToCount: 512)) ?? Data()
+                    return StoragePathHelper.isTextOrHtmlHeader(headData)
+                }
+                if fSize < 4096 {
+                    rec.status = "error"
+                    rec.stage = "缓存异常"
+                    rec.error = "缓存文件无效或已损坏（文件过小），请重新下载"
+                    dirty = true
+                } else if peekHeadIsText() {
+                    rec.status = "error"
+                    rec.stage = "缓存异常"
+                    rec.error = "缓存文件不是有效视频（检测到网页/错误内容），请重新下载"
+                    dirty = true
+                } else if needsProbe {
+                    let vInfo = validatePlayableVideoFile(validP)
+                    if !vInfo.valid {
+                        rec.status = "error"
+                        rec.stage = "缓存异常"
+                        rec.error = vInfo.error ?? "缓存视频无法读取，请重新下载"
+                        dirty = true
+                    } else {
+                        rec.durationSec = vInfo.durationSec
+                        rec.primaryHasAudio = vInfo.hasAudio
+                        if rec.primaryRole == nil {
+                            rec.primaryRole = (rec.viewMode == "teacher") ? "teacher" : "ppt"
+                        }
+                        if !vInfo.resolution.isEmpty {
+                            rec.actualResolution = vInfo.resolution
+                        }
+                        dirty = true
+                    }
+                }
+                // Also probe/verify secondary file if dual mode
+                if rec.status == "done", let secName = rec.secondaryFileName, !secName.isEmpty {
+                    let sURL = odirs.videos.appendingPathComponent(URL(fileURLWithPath: secName).lastPathComponent)
+                    let sLegacy = odirs.root.appendingPathComponent(URL(fileURLWithPath: secName).lastPathComponent)
+                    let actualSec = fm.fileExists(atPath: sURL.path) ? sURL : (fm.fileExists(atPath: sLegacy.path) ? sLegacy : nil)
+                    if let validS = actualSec {
+                        if rec.secondaryHasAudio == nil || rec.secondaryRole == nil {
+                            let sInfo = validatePlayableVideoFile(validS)
+                            if !sInfo.valid {
+                                rec.status = "error"
+                                rec.stage = "缓存异常"
+                                rec.error = "双屏副视频损坏或无效，请重新下载"
+                                dirty = true
+                            } else {
+                                rec.secondaryHasAudio = sInfo.hasAudio
+                                rec.secondaryRole = "teacher"
+                                dirty = true
+                            }
+                        }
+                    } else {
+                        rec.status = "error"
+                        rec.stage = "缓存异常"
+                        rec.error = "双屏副视频文件缺失，请重新下载"
+                        dirty = true
+                    }
+                }
+            }
             offlineRecords[rec.courId] = rec
+        }
+        if dirty {
+            saveOfflineIndexLocked(for: userId)
         }
     }
 
-    private func saveOfflineIndex() {
+    private func saveOfflineIndexLocked(for userId: String) {
+        let odirs = offlineDirs(for: userId)
         let list = Array(offlineRecords.values).sorted { $0.createdAt > $1.createdAt }
         if let data = try? JSONEncoder().encode(list) {
-            try? data.write(to: offlineIndexURL, options: .atomic)
+            _ = StoragePathHelper.writeDataAtomically(data, to: odirs.index)
         }
     }
 
     func listOffline() -> [OfflineRecordModel] {
         ioLock.lock()
         defer { ioLock.unlock() }
+        guard activeUserId != nil else { return [] }
         return Array(offlineRecords.values).sorted { $0.createdAt > $1.createdAt }
     }
 
@@ -1143,11 +2013,75 @@ final class StorageManager: NSObject, URLSessionDownloadDelegate {
         return req
     }
 
-    func startOfflineDownload(payload: [String: Any]) -> OfflineRecordModel? {
-        guard let courId = payload["courId"] as? String else { return nil }
+    private func buildJobContext(
+        from record: OfflineRecordModel,
+        userId: String,
+        generation: UInt64
+    ) -> OfflineJobContext? {
+        guard let pUrlStr = record.primaryUrl, !pUrlStr.isEmpty else { return nil }
+        let odirs = offlineDirs(for: userId)
+        let baseToken = Self.sanitizeToken(record.courId)
+        let viewMode = record.viewMode ?? "ppt"
+        let quality = record.quality ?? "original"
+        let pPartName = record.primaryPartName ?? "\(baseToken)_primary.part"
+        let sPartName = record.secondaryPartName ?? "\(baseToken)_secondary.part"
+        let aPartName = record.audioPartName ?? "\(baseToken)_audio.part"
+        let pDest = odirs.videos.appendingPathComponent(URL(fileURLWithPath: record.fileName).lastPathComponent)
+        let sDest = record.secondaryFileName.map { odirs.videos.appendingPathComponent(URL(fileURLWithPath: $0).lastPathComponent) }
+
+        let ctx = OfflineJobContext(
+            courId: record.courId,
+            ownerUserId: userId,
+            generation: generation,
+            viewMode: viewMode,
+            quality: quality,
+            primaryUrlStr: pUrlStr,
+            secondaryUrlStr: record.secondaryUrl,
+            audioUrlStr: record.audioUrl,
+            primaryTemp: odirs.tmp.appendingPathComponent(pPartName),
+            primaryDest: pDest,
+            secondaryDest: sDest,
+            offlineTmpDir: odirs.tmp,
+            baseToken: baseToken
+        )
+        let fm = FileManager.default
+        ctx.primaryDone = (record.primaryDone == true) && fm.fileExists(atPath: ctx.primaryTemp.path)
+        if let sUrl = record.secondaryUrl, !sUrl.isEmpty, sDest != nil {
+            ctx.needSecondary = true
+            ctx.secondaryTemp = odirs.tmp.appendingPathComponent(sPartName)
+            ctx.secondaryDone = (record.secondaryDone == true) && fm.fileExists(atPath: ctx.secondaryTemp!.path)
+        }
+        if let aUrl = record.audioUrl, !aUrl.isEmpty {
+            ctx.needAudio = true
+            ctx.audioTemp = odirs.tmp.appendingPathComponent(aPartName)
+            ctx.audioDone = (record.audioDone == true) && fm.fileExists(atPath: ctx.audioTemp!.path)
+        }
+        return ctx
+    }
+
+    private func enqueueTaskLocked(ctx: OfflineJobContext, role: String, urlStr: String?, savedResume: [String: Data]) -> URLSessionDownloadTask? {
+        let task: URLSessionDownloadTask
+        let diskResumeURL = ctx.resumeURL(for: role)
+        if let rData = savedResume[role] ?? (try? Data(contentsOf: diskResumeURL)), !rData.isEmpty {
+            try? FileManager.default.removeItem(at: diskResumeURL)
+            task = downloadSession.downloadTask(withResumeData: rData)
+        } else if let s = urlStr, let u = URL(string: s), Self.isAllowedNuaaURL(u) {
+            task = downloadSession.downloadTask(with: makeDownloadRequest(u))
+        } else {
+            return nil
+        }
+        activeTasks[task.taskIdentifier] = OfflineJob(courId: ctx.courId, role: role, generation: ctx.generation)
+        taskMap[task.taskIdentifier] = task
+        return task
+    }
+
+    func startOfflineDownload(payload: [String: Any]) -> StorageApiResult {
+        guard let courId = payload["courId"] as? String, !courId.isEmpty else {
+            return StorageApiResult(ok: false, statusCode: 400, errorCode: "invalid_payload", errorMessage: "缺少课次 ID", body: [:])
+        }
         let primaryUrlStr = (payload["primaryUrl"] as? String) ?? (payload["rawUrl"] as? String) ?? ""
         guard let primaryURL = URL(string: primaryUrlStr), Self.isAllowedNuaaURL(primaryURL) else {
-            return nil
+            return StorageApiResult(ok: false, statusCode: 400, errorCode: "invalid_url", errorMessage: "无效或不受支持的视频地址", body: [:])
         }
 
         let viewMode = (payload["viewMode"] as? String) ?? "ppt"
@@ -1164,12 +2098,10 @@ final class StorageManager: NSObject, URLSessionDownloadDelegate {
         let baseToken = Self.sanitizeToken(courId)
         let suffix = viewMode == "dual" ? "dual_ppt" : (viewMode == "teacher" ? "teacher" : "ppt")
         let fileName = "\(baseToken)_\(suffix)_\(quality).mp4"
-        let primaryDest = offlineDir.appendingPathComponent(fileName)
 
         var secondaryFileName: String?
         var secondaryLocalUrl: String?
         var secondaryURL: URL?
-        var secondaryDest: URL?
         if viewMode == "dual",
            let secStr = payload["secondaryUrl"] as? String,
            let sURL = URL(string: secStr),
@@ -1178,7 +2110,6 @@ final class StorageManager: NSObject, URLSessionDownloadDelegate {
             secondaryFileName = sName
             secondaryLocalUrl = "/local/offline-video/\(sName)"
             secondaryURL = sURL
-            secondaryDest = offlineDir.appendingPathComponent(sName)
         }
 
         var audioURL: URL?
@@ -1189,6 +2120,44 @@ final class StorageManager: NSObject, URLSessionDownloadDelegate {
            Self.isAllowedNuaaURL(aURL) {
             audioURL = aURL
         }
+
+        var toCancel: [URLSessionDownloadTask] = []
+        var toStart: [URLSessionDownloadTask] = []
+
+        ioLock.lock()
+        guard let uid = activeUserId else {
+            ioLock.unlock()
+            return StorageApiResult(ok: false, statusCode: 403, errorCode: "no_active_account", errorMessage: "未登录账号，无法开始下载", body: [:])
+        }
+        ensureUserDirectories(for: uid)
+        let odirs = offlineDirs(for: uid)
+
+        // Cancel any previous in-flight tasks for this courId
+        let oldIds = activeTasks.compactMap { id, job in job.courId == courId ? id : nil }
+        for id in oldIds {
+            activeTasks.removeValue(forKey: id)
+            if let oldTask = taskMap.removeValue(forKey: id) { toCancel.append(oldTask) }
+        }
+        if let oldCtx = jobContexts.removeValue(forKey: courId) {
+            oldCtx.isCancelled = true
+        }
+        resumeDataMap.removeValue(forKey: courId)
+
+        jobGenerationCounter += 1
+        let gen = jobGenerationCounter
+
+        let pPartName = "\(baseToken)_primary.part"
+        let sPartName = secondaryURL != nil ? "\(baseToken)_secondary.part" : nil
+        let aPartName = audioURL != nil ? "\(baseToken)_audio.part" : nil
+
+        // Clean stale temp/resume files for a fresh download (do NOT touch existing final videos!)
+        let fm = FileManager.default
+        try? fm.removeItem(at: odirs.tmp.appendingPathComponent(pPartName))
+        if let sp = sPartName { try? fm.removeItem(at: odirs.tmp.appendingPathComponent(sp)) }
+        if let ap = aPartName { try? fm.removeItem(at: odirs.tmp.appendingPathComponent(ap)) }
+        try? fm.removeItem(at: odirs.tmp.appendingPathComponent("\(baseToken)_primary.resume"))
+        try? fm.removeItem(at: odirs.tmp.appendingPathComponent("\(baseToken)_secondary.resume"))
+        try? fm.removeItem(at: odirs.tmp.appendingPathComponent("\(baseToken)_audio.resume"))
 
         let record = OfflineRecordModel(
             courId: courId,
@@ -1210,73 +2179,79 @@ final class StorageManager: NSObject, URLSessionDownloadDelegate {
             totalBytes: 0,
             receivedBytes: 0,
             error: nil,
-            createdAt: Date().timeIntervalSince1970 * 1000
+            createdAt: Date().timeIntervalSince1970 * 1000,
+            courBeginTime: payload["courBeginTime"] as? String,
+            durationSec: (payload["durationSec"] as? Double),
+            primaryRole: (viewMode == "teacher") ? "teacher" : "ppt",
+            secondaryRole: (secondaryURL != nil) ? "teacher" : nil,
+            primaryHasAudio: nil,
+            secondaryHasAudio: nil,
+            primaryUrl: primaryURL.absoluteString,
+            secondaryUrl: secondaryURL?.absoluteString,
+            audioUrl: audioURL?.absoluteString,
+            primaryPartName: pPartName,
+            secondaryPartName: sPartName,
+            audioPartName: aPartName,
+            primaryDone: false,
+            secondaryDone: false,
+            audioDone: false
         )
 
-        let tmpBase = offlineTmpDir.appendingPathComponent("tmp_\(baseToken)_\(Int(Date().timeIntervalSince1970))")
-        let ctx = OfflineJobContext(
-            courId: courId,
-            viewMode: viewMode,
-            quality: quality,
-            primaryUrlStr: primaryURL.absoluteString,
-            secondaryUrlStr: secondaryURL?.absoluteString,
-            audioUrlStr: audioURL?.absoluteString,
-            primaryTemp: URL(fileURLWithPath: tmpBase.path + "_primary.mp4"),
-            primaryDest: primaryDest,
-            secondaryDest: secondaryDest
-        )
-        if secondaryURL != nil {
-            ctx.needSecondary = true
-            ctx.secondaryTemp = URL(fileURLWithPath: tmpBase.path + "_secondary.mp4")
-        }
-        if audioURL != nil {
-            ctx.needAudio = true
-            ctx.audioTemp = URL(fileURLWithPath: tmpBase.path + "_audio_src.mp4")
+        guard let ctx = buildJobContext(from: record, userId: uid, generation: gen) else {
+            ioLock.unlock()
+            return StorageApiResult(ok: false, statusCode: 500, errorCode: "context_failed", errorMessage: "创建下载任务失败", body: [:])
         }
 
-        let pTask = downloadSession.downloadTask(with: makeDownloadRequest(primaryURL))
-        ioLock.lock()
         offlineRecords[courId] = record
         jobContexts[courId] = ctx
-        resumeDataMap.removeValue(forKey: courId)
-        activeTasks[pTask.taskIdentifier] = OfflineJob(courId: courId, role: "primary")
-        taskMap[pTask.taskIdentifier] = pTask
-        saveOfflineIndex()
+
+        let isPrimaryHls = primaryURL.path.lowercased().hasSuffix(".m3u8")
+        if !isPrimaryHls {
+            if let t = enqueueTaskLocked(ctx: ctx, role: "primary", urlStr: ctx.primaryUrlStr, savedResume: [:]) {
+                toStart.append(t)
+            }
+            if ctx.needSecondary, let sUrl = ctx.secondaryUrlStr, !sUrl.lowercased().contains(".m3u8") {
+                if let t = enqueueTaskLocked(ctx: ctx, role: "secondary", urlStr: sUrl, savedResume: [:]) {
+                    toStart.append(t)
+                }
+            }
+            if ctx.needAudio, let aUrl = ctx.audioUrlStr, !aUrl.lowercased().contains(".m3u8") {
+                if let t = enqueueTaskLocked(ctx: ctx, role: "audio", urlStr: aUrl, savedResume: [:]) {
+                    toStart.append(t)
+                }
+            }
+        }
+        saveOfflineIndexLocked(for: uid)
         ioLock.unlock()
-        pTask.resume()
 
-        if let sURL = secondaryURL {
-            let sTask = downloadSession.downloadTask(with: makeDownloadRequest(sURL))
-            ioLock.lock()
-            activeTasks[sTask.taskIdentifier] = OfflineJob(courId: courId, role: "secondary")
-            taskMap[sTask.taskIdentifier] = sTask
-            ioLock.unlock()
-            sTask.resume()
-        }
-        if let aURL = audioURL {
-            let aTask = downloadSession.downloadTask(with: makeDownloadRequest(aURL))
-            ioLock.lock()
-            activeTasks[aTask.taskIdentifier] = OfflineJob(courId: courId, role: "audio")
-            taskMap[aTask.taskIdentifier] = aTask
-            ioLock.unlock()
-            aTask.resume()
+        for t in toCancel { t.cancel() }
+        if isPrimaryHls {
+            processQueue.async { [weak self] in
+                self?.runHlsDownloadAndFinalize(ctx)
+            }
+        } else {
+            for t in toStart { t.resume() }
         }
 
-        return record
+        let recObj = (try? JSONSerialization.jsonObject(with: JSONEncoder().encode(record))) ?? [:]
+        return StorageApiResult(ok: true, statusCode: 200, errorCode: nil, errorMessage: nil, body: ["record": recObj])
     }
 
-    func pauseOffline(courId: String) -> OfflineRecordModel? {
-        var tasksToCancel: [(role: String, task: URLSessionDownloadTask)] = []
+    func pauseOffline(courId: String) -> StorageApiResult {
+        var tasksToCancel: [(role: String, task: URLSessionDownloadTask, resumeURL: URL)] = []
         var updatedRecord: OfflineRecordModel?
 
         ioLock.lock()
-        guard let ctx = jobContexts[courId],
-              var rec = offlineRecords[courId],
-              rec.status == "downloading" else {
+        guard let uid = activeUserId else {
             ioLock.unlock()
-            return nil
+            return StorageApiResult(ok: false, statusCode: 403, errorCode: "no_active_account", errorMessage: "未登录账号", body: [:])
         }
-        ctx.isPaused = true
+        guard var rec = offlineRecords[courId], rec.status == "downloading" else {
+            ioLock.unlock()
+            return StorageApiResult(ok: false, statusCode: 404, errorCode: "not_downloading", errorMessage: "该任务当前未在下载中", body: [:])
+        }
+        let ctx = jobContexts[courId]
+        ctx?.isPaused = true
         rec.status = "paused"
         rec.stage = "已暂停"
         rec.speedBytesPerSec = 0
@@ -1287,17 +2262,20 @@ final class StorageManager: NSObject, URLSessionDownloadDelegate {
         for id in matchingIds {
             if let job = activeTasks.removeValue(forKey: id),
                let task = taskMap.removeValue(forKey: id) {
-                tasksToCancel.append((job.role, task))
+                let rURL = ctx?.resumeURL(for: job.role)
+                    ?? offlineDirs(for: uid).tmp.appendingPathComponent("\(Self.sanitizeToken(courId))_\(job.role).resume")
+                tasksToCancel.append((job.role, task, rURL))
             }
         }
-        saveOfflineIndex()
+        saveOfflineIndexLocked(for: uid)
         ioLock.unlock()
 
         for item in tasksToCancel {
             item.task.cancel { [weak self] data in
-                guard let self = self, let d = data else { return }
+                guard let self = self, let d = data, !d.isEmpty else { return }
+                _ = StoragePathHelper.writeDataAtomically(d, to: item.resumeURL)
                 self.ioLock.lock()
-                if self.jobContexts[courId]?.isPaused == true {
+                if self.activeUserId == uid, self.jobContexts[courId]?.isPaused == true {
                     var roleMap = self.resumeDataMap[courId] ?? [:]
                     roleMap[item.role] = d
                     self.resumeDataMap[courId] = roleMap
@@ -1305,68 +2283,162 @@ final class StorageManager: NSObject, URLSessionDownloadDelegate {
                 self.ioLock.unlock()
             }
         }
-        return updatedRecord
+        let recObj = updatedRecord.flatMap { try? JSONSerialization.jsonObject(with: JSONEncoder().encode($0)) } ?? [:]
+        return StorageApiResult(ok: true, statusCode: 200, errorCode: nil, errorMessage: nil, body: ["record": recObj])
     }
 
-    func resumeOffline(courId: String) -> OfflineRecordModel? {
+    func resumeOffline(courId: String) -> StorageApiResult {
         var tasksToStart: [URLSessionDownloadTask] = []
         var updatedRecord: OfflineRecordModel?
+        var runHls = false
+        var activeCtx: OfflineJobContext?
 
         ioLock.lock()
-        guard let ctx = jobContexts[courId],
-              var rec = offlineRecords[courId],
-              rec.status == "paused" else {
+        guard let uid = activeUserId else {
             ioLock.unlock()
-            return nil
+            return StorageApiResult(ok: false, statusCode: 403, errorCode: "no_active_account", errorMessage: "未登录账号", body: [:])
         }
+        guard var rec = offlineRecords[courId], rec.status == "paused" else {
+            ioLock.unlock()
+            return StorageApiResult(ok: false, statusCode: 404, errorCode: "not_paused", errorMessage: "没有可恢复的暂停任务", body: [:])
+        }
+
+        jobGenerationCounter += 1
+        let gen = jobGenerationCounter
+        let ctx: OfflineJobContext
+        if let existing = jobContexts[courId], !existing.isCancelled {
+            ctx = OfflineJobContext(
+                courId: existing.courId,
+                ownerUserId: uid,
+                generation: gen,
+                viewMode: existing.viewMode,
+                quality: existing.quality,
+                primaryUrlStr: existing.primaryUrlStr,
+                secondaryUrlStr: existing.secondaryUrlStr,
+                audioUrlStr: existing.audioUrlStr,
+                primaryTemp: existing.primaryTemp,
+                primaryDest: existing.primaryDest,
+                secondaryDest: existing.secondaryDest,
+                offlineTmpDir: existing.offlineTmpDir,
+                baseToken: Self.sanitizeToken(courId)
+            )
+            ctx.needSecondary = existing.needSecondary
+            ctx.secondaryTemp = existing.secondaryTemp
+            ctx.needAudio = existing.needAudio
+            ctx.audioTemp = existing.audioTemp
+            let fm = FileManager.default
+            ctx.primaryDone = existing.primaryDone && fm.fileExists(atPath: existing.primaryTemp.path)
+            ctx.secondaryDone = existing.secondaryDone && (existing.secondaryTemp.map { fm.fileExists(atPath: $0.path) } ?? false)
+            ctx.audioDone = existing.audioDone && (existing.audioTemp.map { fm.fileExists(atPath: $0.path) } ?? false)
+            ctx.primaryBytes = existing.primaryBytes
+            ctx.secondaryBytes = existing.secondaryBytes
+            ctx.audioBytes = existing.audioBytes
+            ctx.primaryTotal = existing.primaryTotal
+            ctx.secondaryTotal = existing.secondaryTotal
+            ctx.audioTotal = existing.audioTotal
+        } else if let rebuilt = buildJobContext(from: rec, userId: uid, generation: gen) {
+            ctx = rebuilt
+        } else {
+            rec.status = "error"
+            rec.stage = "需重新下载"
+            rec.error = "缺少续传地址，请重新下载"
+            offlineRecords[courId] = rec
+            saveOfflineIndexLocked(for: uid)
+            ioLock.unlock()
+            return StorageApiResult(ok: false, statusCode: 409, errorCode: "cannot_resume", errorMessage: "缺少续传地址，请重新下载", body: [:])
+        }
+
         ctx.isPaused = false
         ctx.lastSpeedSampleTime = CFAbsoluteTimeGetCurrent()
         ctx.lastSpeedSampleBytes = ctx.totalReceived
         ctx.smoothedSpeed = 0
+        jobContexts[courId] = ctx
 
         rec.status = "downloading"
         rec.stage = "下载中"
         rec.speedBytesPerSec = 0
+        rec.error = nil
         offlineRecords[courId] = rec
         updatedRecord = rec
 
         let savedResume = resumeDataMap.removeValue(forKey: courId) ?? [:]
-
-        func enqueue(role: String, urlStr: String?) {
-            let task: URLSessionDownloadTask
-            if let rData = savedResume[role] {
-                task = downloadSession.downloadTask(withResumeData: rData)
-            } else if let s = urlStr, let u = URL(string: s), Self.isAllowedNuaaURL(u) {
-                task = downloadSession.downloadTask(with: makeDownloadRequest(u))
-            } else {
-                return
+        if ctx.primaryUrlStr.lowercased().contains(".m3u8") {
+            runHls = true
+            activeCtx = ctx
+        } else {
+            if ctx.needPrimary && !ctx.primaryDone {
+                if let t = enqueueTaskLocked(ctx: ctx, role: "primary", urlStr: ctx.primaryUrlStr, savedResume: savedResume) {
+                    tasksToStart.append(t)
+                }
             }
-            activeTasks[task.taskIdentifier] = OfflineJob(courId: courId, role: role)
-            taskMap[task.taskIdentifier] = task
-            tasksToStart.append(task)
+            if ctx.needSecondary && !ctx.secondaryDone {
+                if let t = enqueueTaskLocked(ctx: ctx, role: "secondary", urlStr: ctx.secondaryUrlStr, savedResume: savedResume) {
+                    tasksToStart.append(t)
+                }
+            }
+            if ctx.needAudio && !ctx.audioDone {
+                if let t = enqueueTaskLocked(ctx: ctx, role: "audio", urlStr: ctx.audioUrlStr, savedResume: savedResume) {
+                    tasksToStart.append(t)
+                }
+            }
         }
-
-        if ctx.needPrimary && !ctx.primaryDone {
-            enqueue(role: "primary", urlStr: ctx.primaryUrlStr)
-        }
-        if ctx.needSecondary && !ctx.secondaryDone {
-            enqueue(role: "secondary", urlStr: ctx.secondaryUrlStr)
-        }
-        if ctx.needAudio && !ctx.audioDone {
-            enqueue(role: "audio", urlStr: ctx.audioUrlStr)
-        }
-        saveOfflineIndex()
+        saveOfflineIndexLocked(for: uid)
         ioLock.unlock()
 
-        for t in tasksToStart { t.resume() }
-        return updatedRecord
+        if runHls, let hlsCtx = activeCtx {
+            processQueue.async { [weak self] in
+                self?.runHlsDownloadAndFinalize(hlsCtx)
+            }
+        } else {
+            for t in tasksToStart { t.resume() }
+        }
+        let recObj = updatedRecord.flatMap { try? JSONSerialization.jsonObject(with: JSONEncoder().encode($0)) } ?? [:]
+        return StorageApiResult(ok: true, statusCode: 200, errorCode: nil, errorMessage: nil, body: ["record": recObj])
     }
 
-    func deleteOffline(courId: String) {
+    func retryOffline(courId: String) -> StorageApiResult {
+        ioLock.lock()
+        guard let uid = activeUserId else {
+            ioLock.unlock()
+            return StorageApiResult(ok: false, statusCode: 403, errorCode: "no_active_account", errorMessage: "未登录账号", body: [:])
+        }
+        guard let rec = offlineRecords[courId] else {
+            ioLock.unlock()
+            return StorageApiResult(ok: false, statusCode: 404, errorCode: "not_found", errorMessage: "未找到该离线任务", body: [:])
+        }
+        guard let pUrl = rec.primaryUrl, !pUrl.isEmpty else {
+            ioLock.unlock()
+            return StorageApiResult(ok: false, statusCode: 409, errorCode: "missing_url", errorMessage: "缺少原始下载地址，请从课程页面重新下载", body: [:])
+        }
+        _ = uid
+        var payload: [String: Any] = [
+            "courId": rec.courId,
+            "teclId": rec.teclId,
+            "courseName": rec.courseName,
+            "lectureTitle": rec.lectureTitle,
+            "teacherName": rec.teacherName,
+            "primaryUrl": pUrl,
+            "viewMode": rec.viewMode ?? "ppt",
+            "quality": rec.quality ?? "original",
+        ]
+        if let s = rec.secondaryUrl, !s.isEmpty { payload["secondaryUrl"] = s }
+        if let a = rec.audioUrl, !a.isEmpty { payload["teacherAudioUrl"] = a }
+        if let b = rec.courBeginTime, !b.isEmpty { payload["courBeginTime"] = b }
+        if let d = rec.durationSec { payload["durationSec"] = d }
+        ioLock.unlock()
+        return startOfflineDownload(payload: payload)
+    }
+
+    func deleteOffline(courId: String) -> StorageApiResult {
         var toCancel: [URLSessionDownloadTask] = []
         var tempFiles: [URL] = []
 
         ioLock.lock()
+        guard let uid = activeUserId else {
+            ioLock.unlock()
+            return StorageApiResult(ok: false, statusCode: 403, errorCode: "no_active_account", errorMessage: "未登录账号", body: [:])
+        }
+        let odirs = offlineDirs(for: uid)
         let matchingIds = activeTasks.compactMap { id, job in job.courId == courId ? id : nil }
         for id in matchingIds {
             activeTasks.removeValue(forKey: id)
@@ -1376,73 +2448,202 @@ final class StorageManager: NSObject, URLSessionDownloadDelegate {
         }
         resumeDataMap.removeValue(forKey: courId)
         if let ctx = jobContexts.removeValue(forKey: courId) {
+            ctx.isCancelled = true
             tempFiles.append(ctx.primaryTemp)
             if let st = ctx.secondaryTemp { tempFiles.append(st) }
             if let at = ctx.audioTemp { tempFiles.append(at) }
+            tempFiles.append(ctx.primaryResumeURL)
+            tempFiles.append(ctx.secondaryResumeURL)
+            tempFiles.append(ctx.audioResumeURL)
+            tempFiles.append(ctx.primaryStaging)
+            if let ss = ctx.secondaryStaging { tempFiles.append(ss) }
         }
         if let rec = offlineRecords.removeValue(forKey: courId) {
             let primaryName = URL(fileURLWithPath: rec.fileName).lastPathComponent
-            try? FileManager.default.removeItem(at: offlineDir.appendingPathComponent(primaryName))
-            try? FileManager.default.removeItem(at: offlineRootDir.appendingPathComponent(primaryName))
+            try? FileManager.default.removeItem(at: odirs.videos.appendingPathComponent(primaryName))
+            try? FileManager.default.removeItem(at: odirs.root.appendingPathComponent(primaryName))
             if let sec = rec.secondaryFileName {
                 let secName = URL(fileURLWithPath: sec).lastPathComponent
-                try? FileManager.default.removeItem(at: offlineDir.appendingPathComponent(secName))
-                try? FileManager.default.removeItem(at: offlineRootDir.appendingPathComponent(secName))
+                try? FileManager.default.removeItem(at: odirs.videos.appendingPathComponent(secName))
+                try? FileManager.default.removeItem(at: odirs.root.appendingPathComponent(secName))
             }
-            saveOfflineIndex()
+            saveOfflineIndexLocked(for: uid)
         }
         ioLock.unlock()
 
         for t in toCancel { t.cancel() }
         for u in tempFiles { try? FileManager.default.removeItem(at: u) }
+        return StorageApiResult(ok: true, statusCode: 200, errorCode: nil, errorMessage: nil, body: ["ok": true])
     }
 
     func offlineVideoURL(fileName: String) -> URL? {
+        ioLock.lock()
+        let uid = activeUserId
+        ioLock.unlock()
+        guard let uid = uid else { return nil }
         let safe = URL(fileURLWithPath: fileName).lastPathComponent
         guard !safe.isEmpty, safe.hasSuffix(".mp4") else { return nil }
-        let url = offlineDir.appendingPathComponent(safe)
+        let odirs = offlineDirs(for: uid)
+        let url = odirs.videos.appendingPathComponent(safe)
         if FileManager.default.fileExists(atPath: url.path) {
             return url
         }
-        let legacyURL = offlineRootDir.appendingPathComponent(safe)
+        let legacyURL = odirs.root.appendingPathComponent(safe)
         return FileManager.default.fileExists(atPath: legacyURL.path) ? legacyURL : nil
+    }
+
+    // Helper: validate HTTP response metadata (status + Content-Type + auth redirect)
+    static func validateDownloadHTTPResponse(_ response: URLResponse?) -> String? {
+        guard let http = response as? HTTPURLResponse else {
+            return "未收到有效的 HTTP 响应"
+        }
+        if http.statusCode == 401 || http.statusCode == 403 {
+            return "登录已失效或无权限访问，请重新登录后重试"
+        }
+        if let finalUrl = http.url?.absoluteString.lowercased(),
+           (finalUrl.contains("authserver") || finalUrl.contains("/login")) {
+            return "登录已失效，服务器跳转到登录页面"
+        }
+        if http.statusCode != 200 && http.statusCode != 206 {
+            return "下载失败：服务器返回 HTTP \(http.statusCode)"
+        }
+        let ct = (http.value(forHTTPHeaderField: "Content-Type") ?? "").lowercased()
+        if ct.contains("text/html") || ct.contains("application/json") || ct.contains("text/plain") || ct.contains("application/xml") || ct.contains("text/xml") {
+            return "下载内容不是有效视频（Content-Type: \(ct)），可能登录已失效或地址异常"
+        }
+        return nil
+    }
+
+    // Helper: validate downloaded raw file before muxing/transcoding
+    static func validateDownloadedRawFile(_ url: URL, expectedBytes: Int64) -> String? {
+        let fm = FileManager.default
+        guard let attrs = try? fm.attributesOfItem(atPath: url.path),
+              let size = attrs[.size] as? Int64 else {
+            return "下载文件不存在或无法读取"
+        }
+        if size < 1024 {
+            return "下载文件过小（\(size) 字节），不是有效视频"
+        }
+        if expectedBytes > 0 && size != expectedBytes {
+            return "文件下载不完整（已收到 \(size)/\(expectedBytes) 字节）"
+        }
+        if let handle = try? FileHandle(forReadingFrom: url) {
+            let head = (try? handle.read(upToCount: 512)) ?? Data()
+            try? handle.close()
+            if StoragePathHelper.isTextOrHtmlHeader(head) {
+                return "下载内容为网页或错误文本，而非有效视频"
+            }
+        }
+        return nil
+    }
+
+    // Helper: verify final MP4 actually contains a readable video track (+ duration, res, hasAudio)
+    func validatePlayableVideoFile(_ fileURL: URL) -> VideoValidationResult {
+        let fm = FileManager.default
+        guard let attrs = try? fm.attributesOfItem(atPath: fileURL.path),
+              let fileSize = attrs[.size] as? Int64, fileSize >= 4096 else {
+            return VideoValidationResult(valid: false, durationSec: 0, resolution: "", label: "", hasAudio: false, error: "视频文件为空或过小，无法播放")
+        }
+        if let handle = try? FileHandle(forReadingFrom: fileURL) {
+            let head = (try? handle.read(upToCount: 512)) ?? Data()
+            try? handle.close()
+            if StoragePathHelper.isTextOrHtmlHeader(head) {
+                return VideoValidationResult(valid: false, durationSec: 0, resolution: "", label: "", hasAudio: false, error: "文件内容为网页或错误响应，不是有效视频")
+            }
+        }
+
+        let asset = AVURLAsset(url: fileURL)
+        guard let videoTrack = asset.tracks(withMediaType: .video).first else {
+            return VideoValidationResult(valid: false, durationSec: 0, resolution: "", label: "", hasAudio: false, error: "视频文件中未检测到有效视频轨道")
+        }
+        let durationSec = CMTimeGetSeconds(asset.duration)
+        if !durationSec.isFinite || durationSec <= 0.5 {
+            return VideoValidationResult(valid: false, durationSec: 0, resolution: "", label: "", hasAudio: false, error: "视频时长异常（\(String(format: "%.2f", durationSec))s）")
+        }
+        let transformed = videoTrack.naturalSize.applying(videoTrack.preferredTransform)
+        let w = Int(abs(transformed.width).rounded())
+        let h = Int(abs(transformed.height).rounded())
+        if w <= 0 || h <= 0 {
+            return VideoValidationResult(valid: false, durationSec: 0, resolution: "", label: "", hasAudio: false, error: "视频分辨率元数据异常")
+        }
+        // Actually read at least 1 video sample to confirm the file is readable/decodable
+        do {
+            let reader = try AVAssetReader(asset: asset)
+            let out = AVAssetReaderTrackOutput(track: videoTrack, outputSettings: [
+                kCVPixelBufferPixelFormatTypeKey as String: Int(kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange)
+            ])
+            guard reader.canAdd(out) else {
+                return VideoValidationResult(valid: false, durationSec: 0, resolution: "", label: "", hasAudio: false, error: "无法创建视频轨道读取器")
+            }
+            reader.add(out)
+            guard reader.startReading() else {
+                return VideoValidationResult(valid: false, durationSec: 0, resolution: "", label: "", hasAudio: false, error: "视频文件损坏，无法开始读取")
+            }
+            let sample = out.copyNextSampleBuffer()
+            reader.cancelReading()
+            if sample == nil {
+                return VideoValidationResult(valid: false, durationSec: 0, resolution: "", label: "", hasAudio: false, error: "未能读取到有效视频帧")
+            }
+        } catch {
+            return VideoValidationResult(valid: false, durationSec: 0, resolution: "", label: "", hasAudio: false, error: "视频校验失败：\(error.localizedDescription)")
+        }
+
+        let hasAudio = !asset.tracks(withMediaType: .audio).isEmpty
+        let shortSide = min(w, h)
+        let label = shortSide >= 1000 ? "1080P" : shortSide >= 700 ? "720P" : shortSide >= 500 ? "540P" : "\(shortSide)P"
+        return VideoValidationResult(valid: true, durationSec: durationSec, resolution: "\(w)×\(h)", label: label, hasAudio: hasAudio, error: nil)
     }
 
     // URLSessionDownloadDelegate
     func urlSession(_ session: URLSession, downloadTask: URLSessionDownloadTask, didWriteData bytesWritten: Int64, totalBytesWritten: Int64, totalBytesExpectedToWrite: Int64) {
         ioLock.lock()
-        if let job = activeTasks[downloadTask.taskIdentifier],
-           let ctx = jobContexts[job.courId],
-           var rec = offlineRecords[job.courId] {
-            if job.role == "primary" {
-                ctx.primaryBytes = totalBytesWritten
-                ctx.primaryTotal = max(0, totalBytesExpectedToWrite)
-            } else if job.role == "secondary" {
-                ctx.secondaryBytes = totalBytesWritten
-                ctx.secondaryTotal = max(0, totalBytesExpectedToWrite)
-            } else {
-                ctx.audioBytes = totalBytesWritten
-                ctx.audioTotal = max(0, totalBytesExpectedToWrite)
-            }
-            rec.receivedBytes = ctx.totalReceived
-            rec.totalBytes = ctx.totalExpected
-            rec.stage = "下载中"
-            let now = CFAbsoluteTimeGetCurrent()
-            let dt = now - ctx.lastSpeedSampleTime
-            if dt >= 0.4 {
-                let dBytes = max(0, ctx.totalReceived - ctx.lastSpeedSampleBytes)
-                let instantSpeed = Double(dBytes) / dt
-                ctx.smoothedSpeed = ctx.smoothedSpeed > 0 ? (ctx.smoothedSpeed * 0.65 + instantSpeed * 0.35) : instantSpeed
-                ctx.lastSpeedSampleTime = now
-                ctx.lastSpeedSampleBytes = ctx.totalReceived
-            }
-            rec.speedBytesPerSec = ctx.smoothedSpeed
-            let rawProg = ctx.averageDownloadRatio
-            let scaled = ctx.quality == "original" ? rawProg * 0.92 : rawProg * 0.65
-            // Monotonic progress guard: NEVER allow progress percentage to jump backwards!
-            rec.progress = max(rec.progress, min(0.99, scaled))
-            offlineRecords[job.courId] = rec
+        guard let job = activeTasks[downloadTask.taskIdentifier],
+              let ctx = jobContexts[job.courId],
+              ctx.generation == job.generation,
+              !ctx.isPaused && !ctx.isCancelled,
+              var rec = offlineRecords[job.courId] else {
+            ioLock.unlock()
+            return
         }
+        if let httpErr = Self.validateDownloadHTTPResponse(downloadTask.response) {
+            ctx.hadInvalidResponseError = httpErr
+            activeTasks.removeValue(forKey: downloadTask.taskIdentifier)
+            taskMap.removeValue(forKey: downloadTask.taskIdentifier)
+            jobContexts.removeValue(forKey: job.courId)
+            ctx.isCancelled = true
+            ioLock.unlock()
+            downloadTask.cancel()
+            markOfflineError(courId: job.courId, ownerUserId: ctx.ownerUserId, message: httpErr)
+            return
+        }
+
+        if job.role == "primary" {
+            ctx.primaryBytes = totalBytesWritten
+            ctx.primaryTotal = max(0, totalBytesExpectedToWrite)
+        } else if job.role == "secondary" {
+            ctx.secondaryBytes = totalBytesWritten
+            ctx.secondaryTotal = max(0, totalBytesExpectedToWrite)
+        } else {
+            ctx.audioBytes = totalBytesWritten
+            ctx.audioTotal = max(0, totalBytesExpectedToWrite)
+        }
+        rec.receivedBytes = ctx.totalReceived
+        rec.totalBytes = ctx.totalExpected
+        rec.stage = "下载中"
+        let now = CFAbsoluteTimeGetCurrent()
+        let dt = now - ctx.lastSpeedSampleTime
+        if dt >= 0.4 {
+            let dBytes = max(0, ctx.totalReceived - ctx.lastSpeedSampleBytes)
+            let instantSpeed = Double(dBytes) / dt
+            ctx.smoothedSpeed = ctx.smoothedSpeed > 0 ? (ctx.smoothedSpeed * 0.65 + instantSpeed * 0.35) : instantSpeed
+            ctx.lastSpeedSampleTime = now
+            ctx.lastSpeedSampleBytes = ctx.totalReceived
+        }
+        rec.speedBytesPerSec = ctx.smoothedSpeed
+        let rawProg = ctx.averageDownloadRatio
+        let scaled = ctx.quality == "original" ? rawProg * 0.90 : rawProg * 0.65
+        rec.progress = max(rec.progress, min(0.99, scaled))
+        offlineRecords[job.courId] = rec
         ioLock.unlock()
     }
 
@@ -1451,30 +2652,66 @@ final class StorageManager: NSObject, URLSessionDownloadDelegate {
         taskMap.removeValue(forKey: downloadTask.taskIdentifier)
         guard let job = activeTasks.removeValue(forKey: downloadTask.taskIdentifier),
               let ctx = jobContexts[job.courId],
-              !ctx.isPaused else {
+              ctx.generation == job.generation,
+              !ctx.isPaused && !ctx.isCancelled else {
             ioLock.unlock()
             return
         }
         let tempDest: URL
-        if job.role == "primary" { tempDest = ctx.primaryTemp }
-        else if job.role == "secondary", let st = ctx.secondaryTemp { tempDest = st }
-        else if job.role == "audio", let at = ctx.audioTemp { tempDest = at }
-        else { ioLock.unlock(); return }
+        let expectedLen: Int64
+        if job.role == "primary" {
+            tempDest = ctx.primaryTemp
+            expectedLen = ctx.primaryTotal
+        } else if job.role == "secondary", let st = ctx.secondaryTemp {
+            tempDest = st
+            expectedLen = ctx.secondaryTotal
+        } else if job.role == "audio", let at = ctx.audioTemp {
+            tempDest = at
+            expectedLen = ctx.audioTotal
+        } else {
+            ioLock.unlock()
+            return
+        }
         ioLock.unlock()
 
+        if let httpErr = Self.validateDownloadHTTPResponse(downloadTask.response) {
+            failJob(ctx, message: httpErr)
+            return
+        }
+
         let fm = FileManager.default
+        try? fm.createDirectory(at: tempDest.deletingLastPathComponent(), withIntermediateDirectories: true)
         try? fm.removeItem(at: tempDest)
         do {
             try fm.moveItem(at: location, to: tempDest)
         } catch {
-            markOfflineError(courId: job.courId, message: error.localizedDescription)
+            failJob(ctx, message: "保存临时视频失败：\(error.localizedDescription)")
+            return
+        }
+
+        if let fileErr = Self.validateDownloadedRawFile(tempDest, expectedBytes: expectedLen) {
+            try? fm.removeItem(at: tempDest)
+            failJob(ctx, message: fileErr)
             return
         }
 
         ioLock.lock()
+        guard ctx.generation == job.generation, !ctx.isPaused && !ctx.isCancelled else {
+            ioLock.unlock()
+            return
+        }
         if job.role == "primary" { ctx.primaryDone = true }
         else if job.role == "secondary" { ctx.secondaryDone = true }
         else if job.role == "audio" { ctx.audioDone = true }
+
+        if activeUserId == ctx.ownerUserId, var rec = offlineRecords[ctx.courId] {
+            rec.primaryDone = ctx.primaryDone
+            rec.secondaryDone = ctx.secondaryDone
+            rec.audioDone = ctx.audioDone
+            offlineRecords[ctx.courId] = rec
+            saveOfflineIndexLocked(for: ctx.ownerUserId)
+        }
+
         let ready = ctx.allDownloadsFinished
         if ready {
             jobContexts.removeValue(forKey: job.courId)
@@ -1494,40 +2731,66 @@ final class StorageManager: NSObject, URLSessionDownloadDelegate {
         ioLock.lock()
         taskMap.removeValue(forKey: task.taskIdentifier)
         if let job = activeTasks.removeValue(forKey: task.taskIdentifier) {
-            let paused = jobContexts[job.courId]?.isPaused == true
-            if isCancelled || paused {
+            let ctx = jobContexts[job.courId]
+            let pausedOrStale = ctx == nil || ctx!.generation != job.generation || ctx!.isPaused || ctx!.isCancelled
+            if isCancelled || pausedOrStale {
                 ioLock.unlock()
                 return
             }
+            let ownerUid = ctx!.ownerUserId
+            ctx!.isCancelled = true
             jobContexts.removeValue(forKey: job.courId)
             ioLock.unlock()
-            markOfflineError(courId: job.courId, message: error.localizedDescription)
+            markOfflineError(courId: job.courId, ownerUserId: ownerUid, message: error.localizedDescription)
             return
         }
         ioLock.unlock()
     }
 
-    private func markOfflineError(courId: String, message: String) {
+    private func failJob(_ ctx: OfflineJobContext, message: String) {
+        var toCancel: [URLSessionDownloadTask] = []
         ioLock.lock()
-        if var rec = offlineRecords[courId] {
+        ctx.isCancelled = true
+        let matchingIds = activeTasks.compactMap { id, job in job.courId == ctx.courId && job.generation == ctx.generation ? id : nil }
+        for id in matchingIds {
+            activeTasks.removeValue(forKey: id)
+            if let t = taskMap.removeValue(forKey: id) { toCancel.append(t) }
+        }
+        if jobContexts[ctx.courId]?.generation == ctx.generation {
+            jobContexts.removeValue(forKey: ctx.courId)
+        }
+        ioLock.unlock()
+        for t in toCancel { t.cancel() }
+        markOfflineError(courId: ctx.courId, ownerUserId: ctx.ownerUserId, message: message)
+    }
+
+    private func markOfflineError(courId: String, ownerUserId: String, message: String) {
+        ioLock.lock()
+        if activeUserId == ownerUserId, var rec = offlineRecords[courId] {
             rec.status = "error"
             rec.error = message
             rec.stage = "失败"
+            rec.speedBytesPerSec = 0
             offlineRecords[courId] = rec
-            saveOfflineIndex()
+            saveOfflineIndexLocked(for: ownerUserId)
         }
         ioLock.unlock()
     }
 
-    private func updateOfflineStage(courId: String, stage: String, progress: Double) {
+    private func updateOfflineStage(courId: String, ownerUserId: String, stage: String, progress: Double) {
         ioLock.lock()
-        if var rec = offlineRecords[courId] {
+        if activeUserId == ownerUserId, var rec = offlineRecords[courId] {
             rec.stage = stage
             rec.speedBytesPerSec = 0
             rec.progress = max(rec.progress, min(0.99, progress))
             offlineRecords[courId] = rec
         }
         ioLock.unlock()
+    }
+
+    private func runHlsDownloadAndFinalize(_ ctx: OfflineJobContext) {
+        // Explicit honest handling for HLS playlists (never save raw .m3u8 text as .mp4!)
+        failJob(ctx, message: "暂不支持直接离线缓存该 HLS 播放列表（.m3u8），请使用 MP4 回放流")
     }
 
     private func targetShortSide(for quality: String) -> Int? {
@@ -1559,103 +2822,193 @@ final class StorageManager: NSObject, URLSessionDownloadDelegate {
         return n % 2 == 0 ? n : n - 1
     }
 
-    private func inspectVideoResolution(_ fileURL: URL) -> (res: String, label: String)? {
-        let asset = AVURLAsset(url: fileURL)
-        guard let track = asset.tracks(withMediaType: .video).first else { return nil }
-        let transformed = track.naturalSize.applying(track.preferredTransform)
-        let w = Int(abs(transformed.width).rounded())
-        let h = Int(abs(transformed.height).rounded())
-        guard w > 0, h > 0 else { return nil }
-        let shortSide = min(w, h)
-        let label = shortSide >= 1000 ? "1080P" : shortSide >= 700 ? "720P" : shortSide >= 500 ? "540P" : "\(shortSide)P"
-        return ("\(w)×\(h)", label)
-    }
-
     private func finalizeOfflineJob(_ ctx: OfflineJobContext) {
         let fm = FileManager.default
-        defer {
+        let cleanupStaging = {
+            try? fm.removeItem(at: ctx.primaryStaging)
+            if let ss = ctx.secondaryStaging { try? fm.removeItem(at: ss) }
+        }
+        let cleanupAllTemps = {
+            cleanupStaging()
             try? fm.removeItem(at: ctx.primaryTemp)
             if let s = ctx.secondaryTemp { try? fm.removeItem(at: s) }
             if let a = ctx.audioTemp { try? fm.removeItem(at: a) }
+            try? fm.removeItem(at: ctx.primaryResumeURL)
+            try? fm.removeItem(at: ctx.secondaryResumeURL)
+            try? fm.removeItem(at: ctx.audioResumeURL)
+        }
+
+        if ctx.isCancelled || ctx.isPaused {
+            cleanupStaging()
+            return
         }
 
         let wantsTranscode = targetShortSide(for: ctx.quality) != nil
 
-        // 1. Export primary (with auto audio muxing if PPT lacks audio track)
-        let primaryOK: Bool
-        if let audioTmp = ctx.audioTemp, fm.fileExists(atPath: audioTmp.path) {
-            let pAsset = AVURLAsset(url: ctx.primaryTemp)
-            let pAudioTracks = pAsset.tracks(withMediaType: .audio)
-            if pAudioTracks.isEmpty {
-                updateOfflineStage(courId: ctx.courId, stage: "合成人声音轨", progress: 0.68)
-                primaryOK = exportWithMuxedAudio(
-                    videoURL: ctx.primaryTemp,
-                    audioSourceURL: audioTmp,
-                    destURL: ctx.primaryDest,
-                    quality: ctx.quality,
-                    courId: ctx.courId,
-                    baseProgress: 0.68,
-                    progressSpan: ctx.needSecondary ? 0.16 : 0.30
-                )
-            } else if wantsTranscode {
-                updateOfflineStage(courId: ctx.courId, stage: "压缩转码中", progress: 0.66)
-                primaryOK = exportAsset(sourceURL: ctx.primaryTemp, destURL: ctx.primaryDest, quality: ctx.quality, courId: ctx.courId, baseProgress: 0.66, progressSpan: ctx.needSecondary ? 0.17 : 0.32)
-            } else {
-                primaryOK = moveReplace(from: ctx.primaryTemp, to: ctx.primaryDest)
-            }
-        } else if wantsTranscode {
-            updateOfflineStage(courId: ctx.courId, stage: "压缩转码中", progress: 0.66)
-            primaryOK = exportAsset(sourceURL: ctx.primaryTemp, destURL: ctx.primaryDest, quality: ctx.quality, courId: ctx.courId, baseProgress: 0.66, progressSpan: ctx.needSecondary ? 0.17 : 0.32)
-        } else {
-            primaryOK = moveReplace(from: ctx.primaryTemp, to: ctx.primaryDest)
-        }
-
-        if !primaryOK {
-            markOfflineError(courId: ctx.courId, message: "视频导出失败")
+        // 1. Validate raw primary source before processing
+        let rawPrimaryInfo = validatePlayableVideoFile(ctx.primaryTemp)
+        if !rawPrimaryInfo.valid {
+            cleanupAllTemps()
+            markOfflineError(courId: ctx.courId, ownerUserId: ctx.ownerUserId, message: "主视频无效：\(rawPrimaryInfo.error ?? "无法读取视频轨道")")
             return
         }
 
-        // 2. Export secondary if dual mode
-        var secondarySize: Int64 = 0
-        if ctx.needSecondary, let sTmp = ctx.secondaryTemp, let sDest = ctx.secondaryDest {
+        // 2. Build primary staging file (never touch ctx.primaryDest until BOTH streams pass validation!)
+        let primaryOK: Bool
+        var expectedMuxedAudio = rawPrimaryInfo.hasAudio
+        if let audioTmp = ctx.audioTemp, fm.fileExists(atPath: audioTmp.path), !rawPrimaryInfo.hasAudio {
+            let aAsset = AVURLAsset(url: audioTmp)
+            let hasTeacherAudio = !aAsset.tracks(withMediaType: .audio).isEmpty
+            if hasTeacherAudio {
+                expectedMuxedAudio = true
+                updateOfflineStage(courId: ctx.courId, ownerUserId: ctx.ownerUserId, stage: "合成人声音轨", progress: 0.68)
+                primaryOK = exportWithMuxedAudio(
+                    videoURL: ctx.primaryTemp,
+                    audioSourceURL: audioTmp,
+                    destURL: ctx.primaryStaging,
+                    quality: ctx.quality,
+                    courId: ctx.courId,
+                    ownerUserId: ctx.ownerUserId,
+                    baseProgress: 0.68,
+                    progressSpan: ctx.needSecondary ? 0.16 : 0.28
+                )
+                if !primaryOK {
+                    cleanupAllTemps()
+                    markOfflineError(courId: ctx.courId, ownerUserId: ctx.ownerUserId, message: "人声音轨合成失败，已取消覆盖原有缓存")
+                    return
+                }
+            } else if wantsTranscode {
+                updateOfflineStage(courId: ctx.courId, ownerUserId: ctx.ownerUserId, stage: "压缩转码中", progress: 0.66)
+                primaryOK = exportAsset(sourceURL: ctx.primaryTemp, destURL: ctx.primaryStaging, quality: ctx.quality, courId: ctx.courId, ownerUserId: ctx.ownerUserId, baseProgress: 0.66, progressSpan: ctx.needSecondary ? 0.17 : 0.30)
+            } else {
+                primaryOK = moveReplace(from: ctx.primaryTemp, to: ctx.primaryStaging)
+            }
+        } else if wantsTranscode {
+            updateOfflineStage(courId: ctx.courId, ownerUserId: ctx.ownerUserId, stage: "压缩转码中", progress: 0.66)
+            primaryOK = exportAsset(sourceURL: ctx.primaryTemp, destURL: ctx.primaryStaging, quality: ctx.quality, courId: ctx.courId, ownerUserId: ctx.ownerUserId, baseProgress: 0.66, progressSpan: ctx.needSecondary ? 0.17 : 0.30)
+        } else {
+            primaryOK = moveReplace(from: ctx.primaryTemp, to: ctx.primaryStaging)
+        }
+
+        if !primaryOK {
+            cleanupAllTemps()
+            markOfflineError(courId: ctx.courId, ownerUserId: ctx.ownerUserId, message: wantsTranscode ? "主视频压缩转码失败" : "主视频导出失败")
+            return
+        }
+
+        updateOfflineStage(courId: ctx.courId, ownerUserId: ctx.ownerUserId, stage: "校验中", progress: ctx.needSecondary ? 0.82 : 0.96)
+        let primaryFinalInfo = validatePlayableVideoFile(ctx.primaryStaging)
+        if !primaryFinalInfo.valid {
+            cleanupAllTemps()
+            markOfflineError(courId: ctx.courId, ownerUserId: ctx.ownerUserId, message: "主视频校验失败：\(primaryFinalInfo.error ?? "无有效视频轨道")")
+            return
+        }
+        if expectedMuxedAudio && !primaryFinalInfo.hasAudio {
+            cleanupAllTemps()
+            markOfflineError(courId: ctx.courId, ownerUserId: ctx.ownerUserId, message: "合成后的视频缺少音轨，请重试")
+            return
+        }
+
+        // 3. Validate and build secondary staging file if dual mode (MUST succeed for job to finish!)
+        var secondaryFinalInfo: VideoValidationResult?
+        if ctx.needSecondary {
+            guard let sTmp = ctx.secondaryTemp, let sStaging = ctx.secondaryStaging, fm.fileExists(atPath: sTmp.path) else {
+                cleanupAllTemps()
+                markOfflineError(courId: ctx.courId, ownerUserId: ctx.ownerUserId, message: "双屏副视频下载缺失，请重新下载")
+                return
+            }
+            let rawSecInfo = validatePlayableVideoFile(sTmp)
+            if !rawSecInfo.valid {
+                cleanupAllTemps()
+                markOfflineError(courId: ctx.courId, ownerUserId: ctx.ownerUserId, message: "双屏副视频无效：\(rawSecInfo.error ?? "无法读取视频轨道")")
+                return
+            }
             let secOK: Bool
             if wantsTranscode {
-                updateOfflineStage(courId: ctx.courId, stage: "压缩教师画面", progress: 0.84)
-                secOK = exportAsset(sourceURL: sTmp, destURL: sDest, quality: ctx.quality, courId: ctx.courId, baseProgress: 0.84, progressSpan: 0.14)
+                updateOfflineStage(courId: ctx.courId, ownerUserId: ctx.ownerUserId, stage: "压缩教师画面", progress: 0.84)
+                secOK = exportAsset(sourceURL: sTmp, destURL: sStaging, quality: ctx.quality, courId: ctx.courId, ownerUserId: ctx.ownerUserId, baseProgress: 0.84, progressSpan: 0.12)
             } else {
-                secOK = moveReplace(from: sTmp, to: sDest)
+                secOK = moveReplace(from: sTmp, to: sStaging)
             }
-            if secOK {
-                secondarySize = ((try? fm.attributesOfItem(atPath: sDest.path)[.size]) as? Int64) ?? 0
+            if !secOK {
+                cleanupAllTemps()
+                markOfflineError(courId: ctx.courId, ownerUserId: ctx.ownerUserId, message: "双屏副视频处理失败，已保留原有缓存")
+                return
             }
+            let sInfo = validatePlayableVideoFile(sStaging)
+            if !sInfo.valid {
+                cleanupAllTemps()
+                markOfflineError(courId: ctx.courId, ownerUserId: ctx.ownerUserId, message: "双屏副视频校验失败：\(sInfo.error ?? "无有效视频轨道")")
+                return
+            }
+            secondaryFinalInfo = sInfo
         }
+
+        // 4. Atomically replace final destination files ONLY after all validations pass!
+        try? fm.createDirectory(at: ctx.primaryDest.deletingLastPathComponent(), withIntermediateDirectories: true)
+        guard moveReplace(from: ctx.primaryStaging, to: ctx.primaryDest) else {
+            cleanupAllTemps()
+            markOfflineError(courId: ctx.courId, ownerUserId: ctx.ownerUserId, message: "替换正式主视频文件失败")
+            return
+        }
+        var secondarySize: Int64 = 0
+        if ctx.needSecondary, let sStaging = ctx.secondaryStaging, let sDest = ctx.secondaryDest {
+            guard moveReplace(from: sStaging, to: sDest) else {
+                cleanupAllTemps()
+                markOfflineError(courId: ctx.courId, ownerUserId: ctx.ownerUserId, message: "替换正式副视频文件失败")
+                return
+            }
+            secondarySize = ((try? fm.attributesOfItem(atPath: sDest.path)[.size]) as? Int64) ?? 0
+        }
+
+        cleanupAllTemps()
 
         let primarySize = ((try? fm.attributesOfItem(atPath: ctx.primaryDest.path)[.size]) as? Int64) ?? 0
         let totalSize = primarySize + secondarySize
-        let actualInfo = inspectVideoResolution(ctx.primaryDest)
 
         ioLock.lock()
-        if var rec = offlineRecords[ctx.courId] {
+        if activeUserId == ctx.ownerUserId, var rec = offlineRecords[ctx.courId] {
             rec.status = "done"
             rec.stage = "已完成"
+            rec.error = nil
             rec.speedBytesPerSec = 0
             rec.progress = 1.0
             rec.receivedBytes = totalSize
             rec.totalBytes = totalSize
-            if let info = actualInfo {
-                rec.actualResolution = info.res
-                rec.qualityLabel = info.label
+            rec.durationSec = primaryFinalInfo.durationSec
+            rec.primaryRole = ctx.primaryRole
+            rec.primaryHasAudio = primaryFinalInfo.hasAudio
+            if let sInfo = secondaryFinalInfo {
+                rec.secondaryRole = ctx.secondaryRole ?? "teacher"
+                rec.secondaryHasAudio = sInfo.hasAudio
             }
+            if !primaryFinalInfo.resolution.isEmpty {
+                rec.actualResolution = primaryFinalInfo.resolution
+                rec.qualityLabel = primaryFinalInfo.label
+            }
+            rec.primaryDone = true
+            rec.secondaryDone = ctx.needSecondary
+            rec.audioDone = ctx.needAudio
             offlineRecords[ctx.courId] = rec
-            saveOfflineIndex()
+            saveOfflineIndexLocked(for: ctx.ownerUserId)
         }
         ioLock.unlock()
     }
 
     private func moveReplace(from: URL, to: URL) -> Bool {
         let fm = FileManager.default
-        try? fm.removeItem(at: to)
-        return (try? fm.moveItem(at: from, to: to)) != nil
+        do {
+            try fm.createDirectory(at: to.deletingLastPathComponent(), withIntermediateDirectories: true)
+            if fm.fileExists(atPath: to.path) {
+                var resultURL: NSURL?
+                try fm.replaceItem(at: to, withItemAt: from, backupItemName: nil, options: [], resultingItemURL: &resultURL)
+            } else {
+                try fm.moveItem(at: from, to: to)
+            }
+            return true
+        } catch {
+            return false
+        }
     }
 
     private func exportWithMuxedAudio(
@@ -1664,6 +3017,7 @@ final class StorageManager: NSObject, URLSessionDownloadDelegate {
         destURL: URL,
         quality: String,
         courId: String,
+        ownerUserId: String,
         baseProgress: Double,
         progressSpan: Double
     ) -> Bool {
@@ -1672,42 +3026,37 @@ final class StorageManager: NSObject, URLSessionDownloadDelegate {
         let aAsset = AVURLAsset(url: audioSourceURL)
 
         guard let srcVideo = vAsset.tracks(withMediaType: .video).first,
-              let compVideo = composition.addMutableTrack(withMediaType: .video, preferredTrackID: kCMPersistentTrackID_Invalid) else {
-            return moveReplace(from: videoURL, to: destURL)
+              let srcAudio = aAsset.tracks(withMediaType: .audio).first,
+              let compVideo = composition.addMutableTrack(withMediaType: .video, preferredTrackID: kCMPersistentTrackID_Invalid),
+              let compAudio = composition.addMutableTrack(withMediaType: .audio, preferredTrackID: kCMPersistentTrackID_Invalid) else {
+            return false
         }
         let duration = vAsset.duration
         do {
             try compVideo.insertTimeRange(CMTimeRange(start: .zero, duration: duration), of: srcVideo, at: .zero)
             compVideo.preferredTransform = srcVideo.preferredTransform
-            if let srcAudio = aAsset.tracks(withMediaType: .audio).first,
-               let compAudio = composition.addMutableTrack(withMediaType: .audio, preferredTrackID: kCMPersistentTrackID_Invalid) {
-                let aDur = CMTimeMinimum(duration, aAsset.duration)
-                try compAudio.insertTimeRange(CMTimeRange(start: .zero, duration: aDur), of: srcAudio, at: .zero)
-            }
+            let aDur = CMTimeMinimum(duration, aAsset.duration)
+            try compAudio.insertTimeRange(CMTimeRange(start: .zero, duration: aDur), of: srcAudio, at: .zero)
         } catch {
-            return moveReplace(from: videoURL, to: destURL)
+            return false
         }
 
-        return runExportSession(asset: composition, destURL: destURL, quality: quality, courId: courId, baseProgress: baseProgress, progressSpan: progressSpan)
+        return runExportSession(asset: composition, destURL: destURL, quality: quality, courId: courId, ownerUserId: ownerUserId, baseProgress: baseProgress, progressSpan: progressSpan)
     }
 
-    private func exportAsset(sourceURL: URL, destURL: URL, quality: String, courId: String, baseProgress: Double, progressSpan: Double) -> Bool {
+    private func exportAsset(sourceURL: URL, destURL: URL, quality: String, courId: String, ownerUserId: String, baseProgress: Double, progressSpan: Double) -> Bool {
         let asset = AVURLAsset(url: sourceURL)
-        return runExportSession(asset: asset, destURL: destURL, quality: quality, courId: courId, baseProgress: baseProgress, progressSpan: progressSpan)
+        return runExportSession(asset: asset, destURL: destURL, quality: quality, courId: courId, ownerUserId: ownerUserId, baseProgress: baseProgress, progressSpan: progressSpan)
     }
 
-    private func runExportSession(asset: AVAsset, destURL: URL, quality: String, courId: String, baseProgress: Double, progressSpan: Double) -> Bool {
+    private func runExportSession(asset: AVAsset, destURL: URL, quality: String, courId: String, ownerUserId: String, baseProgress: Double, progressSpan: Double) -> Bool {
         if quality == "original" || targetShortSide(for: quality) == nil {
-            return runPassthroughExport(asset: asset, destURL: destURL, courId: courId, baseProgress: baseProgress, progressSpan: progressSpan)
+            return runPassthroughExport(asset: asset, destURL: destURL, courId: courId, ownerUserId: ownerUserId, baseProgress: baseProgress, progressSpan: progressSpan)
         }
-        if transcodeWithAssetWriter(asset: asset, destURL: destURL, quality: quality, courId: courId, baseProgress: baseProgress, progressSpan: progressSpan) {
-            return true
-        }
-        // Safe fallback: passthrough (never inflate with AVAssetExportPreset1280x720!)
-        return runPassthroughExport(asset: asset, destURL: destURL, courId: courId, baseProgress: baseProgress, progressSpan: progressSpan)
+        return transcodeWithAssetWriter(asset: asset, destURL: destURL, quality: quality, courId: courId, ownerUserId: ownerUserId, baseProgress: baseProgress, progressSpan: progressSpan)
     }
 
-    private func runPassthroughExport(asset: AVAsset, destURL: URL, courId: String, baseProgress: Double, progressSpan: Double) -> Bool {
+    private func runPassthroughExport(asset: AVAsset, destURL: URL, courId: String, ownerUserId: String, baseProgress: Double, progressSpan: Double) -> Bool {
         guard let session = AVAssetExportSession(asset: asset, presetName: AVAssetExportPresetPassthrough) else {
             return false
         }
@@ -1721,7 +3070,7 @@ final class StorageManager: NSObject, URLSessionDownloadDelegate {
             sem.signal()
         }
         while sem.wait(timeout: .now() + 0.4) == .timedOut {
-            updateOfflineStage(courId: courId, stage: "封装保存中", progress: baseProgress + Double(session.progress) * progressSpan)
+            updateOfflineStage(courId: courId, ownerUserId: ownerUserId, stage: "封装保存中", progress: baseProgress + Double(session.progress) * progressSpan)
         }
         return session.status == .completed
     }
@@ -1733,6 +3082,7 @@ final class StorageManager: NSObject, URLSessionDownloadDelegate {
         destURL: URL,
         quality: String,
         courId: String,
+        ownerUserId: String,
         baseProgress: Double,
         progressSpan: Double
     ) -> Bool {
@@ -1747,10 +3097,8 @@ final class StorageManager: NSObject, URLSessionDownloadDelegate {
         let dispH = Double(abs(transformed.height))
         guard dispW > 0, dispH > 0 else { return false }
 
-        // Compute aspect-preserving target dimensions (never upscale!)
         let curShort = min(dispW, dispH)
         let scale = curShort > Double(maxShort) ? Double(maxShort) / curShort : 1.0
-        // Note: AVAssetWriter videoSettings expect natural (unrotated) dimensions when `transform` is set
         let outW = evenInt(Double(abs(natural.width)) * scale)
         let outH = evenInt(Double(abs(natural.height)) * scale)
         let bitrate = targetVideoBitrate(for: quality, sourceBitrate: srcVideo.estimatedDataRate)
@@ -1763,7 +3111,6 @@ final class StorageManager: NSObject, URLSessionDownloadDelegate {
         }
         writer.shouldOptimizeForNetworkUse = true
 
-        // Video reader output + H.264 writer input
         let videoReadSettings: [String: Any] = [
             kCVPixelBufferPixelFormatTypeKey as String: Int(kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange),
         ]
@@ -1789,7 +3136,6 @@ final class StorageManager: NSObject, URLSessionDownloadDelegate {
         guard writer.canAdd(videoInput) else { return false }
         writer.add(videoInput)
 
-        // Optional audio reader output + AAC writer input
         var audioOutput: AVAssetReaderTrackOutput?
         var audioInput: AVAssetWriterInput?
         if let srcAudio = asset.tracks(withMediaType: .audio).first {
@@ -1862,7 +3208,7 @@ final class StorageManager: NSObject, URLSessionDownloadDelegate {
                         let pts = CMTimeGetSeconds(CMSampleBufferGetPresentationTimeStamp(sample))
                         if pts.isFinite && pts >= 0 {
                             let ratio = min(1.0, pts / durationSec)
-                            self?.updateOfflineStage(courId: courId, stage: "压缩转码中", progress: baseProgress + ratio * progressSpan)
+                            self?.updateOfflineStage(courId: courId, ownerUserId: ownerUserId, stage: "压缩转码中", progress: baseProgress + ratio * progressSpan)
                         }
                     }
                 } else {

@@ -2,6 +2,7 @@ import type {
   CourseItem,
   FavoriteLectureEntry,
   LectureNote,
+  LegacyDataSummary,
   NavSection,
   OfflineRecord,
   ResolvedTheme,
@@ -17,6 +18,7 @@ import {
   type KnowledgeIndexingState,
   type KnowledgeMatchHit,
 } from '../services/knowledgeSearch.ts';
+import { isWindowsPlatform, renderWinControlsHtml } from '../services/theme.ts';
 import { renderCourseCover } from './covers.ts';
 import { icons } from './icons.ts';
 
@@ -40,6 +42,8 @@ export interface HomeViewProps {
   indexingState: KnowledgeIndexingState;
   resolvedTheme: ResolvedTheme;
   isDemo: boolean;
+  isOfflineMode?: boolean;
+  legacyData?: LegacyDataSummary | null;
   loading: boolean;
   onSelectTerm: (termId: string) => void;
   onSearchChange: (q: string) => void;
@@ -57,6 +61,7 @@ export interface HomeViewProps {
   onOpenOfflineFolder: (fileName?: string) => void;
   onPauseOffline: (courId: string) => void;
   onResumeOffline: (courId: string) => void;
+  onRetryOffline: (courId: string) => void;
   onDeleteOffline: (courId: string) => void;
   onNotesGroupModeChange: (mode: 'course' | 'time') => void;
   onNotesCourseFilterChange: (courseName: string) => void;
@@ -64,6 +69,9 @@ export interface HomeViewProps {
   onDeleteGlobalNote: (courId: string, noteId: string) => void;
   onJumpToNote: (note: LectureNote) => void;
   onExportCourseNotesPdf: (courseName: string, notes: LectureNote[]) => void;
+  onExportCourseNotesMarkdown: (courseName: string, notes: LectureNote[]) => void;
+  onClaimLegacyData?: () => void;
+  onDismissLegacyData?: () => void;
   onBuildAllKnowledgeIndex: () => void;
   onJumpToKnowledgeHit: (hit: KnowledgeMatchHit) => void;
   onOpenLogin: () => void;
@@ -101,23 +109,27 @@ export function renderHomeView(container: HTMLElement, props: HomeViewProps): vo
       <!-- Dedicated 28px macOS window drag strip (keeps controls below completely clickable!) -->
       <div class="ft-mac-drag-strip h-[26px] shrink-0 mac-drag"></div>
 
-      <!-- Interactive Top Bar (no mac-drag class, 100% clickable!) -->
-      <header class="h-[52px] shrink-0 px-6 flex items-center justify-between gap-4 relative z-20">
-        <div class="flex items-center gap-2.5 min-w-[132px]">
+      <!-- Interactive Top Bar (A1 single-row frameless header on Windows) -->
+      <header class="${isWindowsPlatform() ? 'h-[48px] pl-6 pr-0' : 'h-[52px] px-6'} shrink-0 flex items-center justify-between gap-4 relative z-20 win-drag">
+        <div class="flex items-center gap-2.5 shrink-0">
           <h1 class="text-[16px] font-semibold text-fg whitespace-nowrap">${sectionTitle}</h1>
           ${
             props.isDemo
-              ? `<button id="homeDemoLoginBtn" type="button" class="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-[12px] font-medium bg-surface-container text-primary hover:bg-surface-high transition-colors whitespace-nowrap">
+              ? `<button id="homeDemoLoginBtn" type="button" class="win-no-drag inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-[12px] font-medium bg-surface-container text-primary hover:bg-surface-high transition-colors whitespace-nowrap">
                   演示 · 登录
                 </button>`
-              : ''
+              : props.isOfflineMode
+                ? `<button id="homeDemoLoginBtn" type="button" class="win-no-drag inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-[12px] font-medium bg-surface-container text-warning hover:bg-surface-high transition-colors whitespace-nowrap">
+                    离线模式 · 重连校园网
+                  </button>`
+                : ''
           }
         </div>
 
         ${
           showSearch
             ? `
-          <div class="relative flex-1 max-w-[440px]">
+          <div class="win-no-drag relative flex-1 max-w-[440px]">
             <span class="absolute left-3.5 top-1/2 -translate-y-1/2 text-fg-subtle pointer-events-none">${icons.search(16)}</span>
             <input
               id="homeSearchInput"
@@ -130,10 +142,11 @@ export function renderHomeView(container: HTMLElement, props: HomeViewProps): vo
             : `<div class="flex-1"></div>`
         }
 
+        <div class="flex items-center gap-2 shrink-0 h-full">
         ${
           showTermSelector
             ? `
-          <div class="relative shrink-0" id="homeTermWrap">
+          <div class="win-no-drag relative shrink-0" id="homeTermWrap">
             <button
               id="homeTermBtn"
               type="button"
@@ -171,8 +184,10 @@ export function renderHomeView(container: HTMLElement, props: HomeViewProps): vo
                 .join('')}
             </div>
           </div>`
-            : `<div class="min-w-[100px]"></div>`
+            : isWindowsPlatform() ? '' : `<div class="min-w-[100px]"></div>`
         }
+        ${renderWinControlsHtml(showTermSelector)}
+        </div>
       </header>
 
       <!-- Scrollable Main Content (updated independently without touching search input!) -->
@@ -292,8 +307,25 @@ export function updateHomeMain(container: HTMLElement, props: HomeViewProps, ani
         })
       : [];
 
+  const legacyBanner =
+    !props.isDemo && props.legacyData?.hasUnclaimed
+      ? `<div class="rounded-2xl bg-surface-container border border-hairline px-4 py-3 flex flex-wrap items-center justify-between gap-3">
+          <div class="min-w-0 space-y-0.5">
+            <div class="text-[13px] font-semibold text-fg">检测到旧版本本地学习数据</div>
+            <div class="text-[12px] text-fg-muted">
+              包含 ${props.legacyData.notesCount} 份笔记、${props.legacyData.offlineCount} 条缓存记录、${props.legacyData.searchIndexCount} 份索引${props.legacyData.hasLearningPrefs ? '及收藏/观看进度' : ''}。导入前会自动创建完整备份，确认后归属到当前账号。
+            </div>
+          </div>
+          <div class="flex items-center gap-2 shrink-0">
+            <button type="button" data-legacy-dismiss class="ft-press px-3 py-1.5 rounded-full text-[12px] text-fg-muted hover:text-fg hover:bg-surface-high">暂不导入</button>
+            <button type="button" data-legacy-claim class="ft-press px-3.5 py-1.5 rounded-full bg-primary text-primary-fg text-[12px] font-semibold hover:opacity-90">导入到当前账号</button>
+          </div>
+        </div>`
+      : '';
+
   mainEl.innerHTML =
-    props.nav === 'offline'
+    legacyBanner +
+    (props.nav === 'offline'
       ? renderOfflineSection(props.offlineRecords)
       : props.nav === 'notes'
         ? renderNotesSection(props)
@@ -327,7 +359,7 @@ export function updateHomeMain(container: HTMLElement, props: HomeViewProps, ani
                         ? `<div class="text-[12px] font-medium text-fg-subtle pt-1">匹配课程（${filtered.length}）</div>`
                         : ''
                     }
-                    <section class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-x-5 gap-y-6">
+                    <section class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 2xl:grid-cols-4 gap-x-5 gap-y-6">
                       ${filtered
                         .map((course, idx) =>
                           renderCard(
@@ -344,7 +376,15 @@ export function updateHomeMain(container: HTMLElement, props: HomeViewProps, ani
                     </section>
                   `
             }
-          `;
+          `);
+
+  // Wire legacy data migration banner
+  mainEl.querySelector('[data-legacy-claim]')?.addEventListener('click', () => {
+    props.onClaimLegacyData?.();
+  });
+  mainEl.querySelector('[data-legacy-dismiss]')?.addEventListener('click', () => {
+    props.onDismissLegacyData?.();
+  });
 
   // Wire dynamic main events
   mainEl.querySelectorAll<HTMLButtonElement>('[data-build-knowledge]').forEach((btn) => {
@@ -458,6 +498,12 @@ export function updateHomeMain(container: HTMLElement, props: HomeViewProps, ani
     });
   });
 
+  mainEl.querySelectorAll<HTMLButtonElement>('[data-offline-retry]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      props.onRetryOffline(btn.dataset.offlineRetry || '');
+    });
+  });
+
   mainEl.querySelectorAll<HTMLButtonElement>('[data-offline-open-dir]').forEach((btn) => {
     btn.addEventListener('click', () => props.onOpenOfflineFolder());
   });
@@ -498,12 +544,34 @@ export function updateHomeMain(container: HTMLElement, props: HomeViewProps, ani
       if (id && courId) props.onDeleteGlobalNote(courId, id);
     });
   });
+  mainEl.querySelectorAll<HTMLButtonElement>('[data-notes-export-toggle]').forEach((btn) => {
+    btn.addEventListener('click', (e) => {
+      e.stopPropagation();
+      const menu = btn.parentElement?.querySelector<HTMLElement>('[data-notes-export-menu]');
+      mainEl.querySelectorAll<HTMLElement>('[data-notes-export-menu]').forEach((m) => {
+        if (m !== menu) m.classList.add('hidden');
+      });
+      menu?.classList.toggle('hidden');
+    });
+  });
   mainEl.querySelectorAll<HTMLButtonElement>('[data-notes-export-pdf]').forEach((btn) => {
     btn.addEventListener('click', () => {
+      btn.closest<HTMLElement>('[data-notes-export-menu]')?.classList.add('hidden');
       const courseName = btn.dataset.notesExportPdf || '课堂笔记';
       const subset = props.allNotes.filter((n) => (n.courseName || '未分类课程') === courseName);
       if (subset.length) props.onExportCourseNotesPdf(courseName, subset);
     });
+  });
+  mainEl.querySelectorAll<HTMLButtonElement>('[data-notes-export-md]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      btn.closest<HTMLElement>('[data-notes-export-menu]')?.classList.add('hidden');
+      const courseName = btn.dataset.notesExportMd || '课堂笔记';
+      const subset = props.allNotes.filter((n) => (n.courseName || '未分类课程') === courseName);
+      if (subset.length) props.onExportCourseNotesMarkdown(courseName, subset);
+    });
+  });
+  mainEl.addEventListener('click', () => {
+    mainEl.querySelectorAll<HTMLElement>('[data-notes-export-menu]').forEach((m) => m.classList.add('hidden'));
   });
   mainEl.querySelectorAll<HTMLImageElement>('[data-notes-preview-img]').forEach((img) => {
     img.addEventListener('click', () => {
@@ -742,7 +810,7 @@ function renderFavoritesSection(
           ? `
         <section class="space-y-3">
           <div class="text-[13px] font-semibold text-fg">置顶的课程（${pinnedCourses.length}）</div>
-          <div class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-x-5 gap-y-6">
+          <div class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 2xl:grid-cols-4 gap-x-5 gap-y-6">
             ${pinnedCourses
               .map((course) =>
                 renderCard(
@@ -800,7 +868,7 @@ function renderKnowledgeSearchSection(
               ? `<span class="px-2 py-0.5 rounded-full text-[12px] bg-secondary-container text-primary font-medium tabular-nums">${hits.length} 处匹配</span>`
               : ''
           }
-          <span class="text-[12px] text-fg-subtle tabular-nums">已索引 ${stats.indexedLectures}/${stats.totalLectures} 节</span>
+          <span class="text-[12px] text-fg-subtle tabular-nums">已索引 ${stats.indexedLectures}/${stats.totalLectures} 节${stats.failedLectures + stats.partialLectures > 0 ? ` · <span class="text-warning">${stats.failedLectures + stats.partialLectures} 节待重试</span>` : ''}</span>
         </div>
 
         ${
@@ -1226,10 +1294,17 @@ function renderNotesSection(props: HomeViewProps): string {
                           ${teacher ? `<span class="text-[12px] text-fg-muted">${escapeHtml(teacher)}</span>` : ''}
                           <span class="px-2 py-0.5 rounded-full text-[12px] bg-surface-high text-fg-muted tabular-nums">${sorted.length} 条</span>
                         </div>
-                        <button type="button" data-notes-export-pdf="${escapeHtml(courseName)}" class="ft-press inline-flex items-center gap-1 px-3 py-1 rounded-full text-[12px] font-medium bg-surface-high text-primary hover:bg-surface-highest">
-                          ${icons.download(12)}
-                          <span>导出本课 PDF</span>
-                        </button>
+                        <div class="relative">
+                          <button type="button" data-notes-export-toggle class="ft-press inline-flex items-center gap-1 px-3 py-1 rounded-full text-[12px] font-medium bg-surface-high text-primary hover:bg-surface-highest">
+                            ${icons.download(12)}
+                            <span>导出笔记</span>
+                            ${icons.chevronDown(12)}
+                          </button>
+                          <div data-notes-export-menu class="hidden ft-popover absolute right-0 top-9 w-[208px] rounded-2xl bg-surface-high border border-hairline shadow-xl p-1.5 z-40 space-y-0.5">
+                            <button type="button" data-notes-export-pdf="${escapeHtml(courseName)}" class="w-full px-3 py-2 rounded-xl text-left hover:bg-surface-highest text-[12px] text-fg">导出 PDF（图文一体）</button>
+                            <button type="button" data-notes-export-md="${escapeHtml(courseName)}" class="w-full px-3 py-2 rounded-xl text-left hover:bg-surface-highest text-[12px] font-medium text-primary">导出 Markdown（含 images/）</button>
+                          </div>
+                        </div>
                       </div>
                       <div class="space-y-2.5">
                         ${sorted.map((n) => renderNotesRow(n, false)).join('')}
@@ -1316,7 +1391,9 @@ function renderOfflineSection(records: OfflineRecord[]): string {
                         ? `<button type="button" data-offline-pause="${escapeHtml(r.courId)}" class="ft-press inline-flex items-center gap-1 px-3 py-1.5 rounded-full bg-surface-high text-fg text-[12px] font-medium hover:bg-surface-highest">${icons.pause(12)}<span>暂停</span></button>`
                         : r.status === 'paused'
                           ? `<button type="button" data-offline-resume="${escapeHtml(r.courId)}" class="ft-press inline-flex items-center gap-1 px-3 py-1.5 rounded-full bg-primary text-primary-fg text-[12px] font-medium hover:opacity-90">${icons.play(12)}<span>继续</span></button>`
-                          : ''
+                          : r.status === 'error'
+                            ? `<button type="button" data-offline-retry="${escapeHtml(r.courId)}" class="ft-press inline-flex items-center gap-1 px-3 py-1.5 rounded-full bg-primary text-primary-fg text-[12px] font-medium hover:opacity-90">${icons.refresh(12)}<span>重试</span></button>`
+                            : ''
                   }
                   <button type="button" data-offline-del="${escapeHtml(r.courId)}" class="p-2 rounded-full text-fg-muted hover:text-danger hover:bg-surface-high transition-colors" title="删除缓存">
                     ${icons.trash(15)}
@@ -1333,7 +1410,7 @@ function renderOfflineSection(records: OfflineRecord[]): string {
 
 function renderSkeletonGrid(): string {
   return `
-    <section class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-x-5 gap-y-6">
+    <section class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 2xl:grid-cols-4 gap-x-5 gap-y-6">
       ${Array.from({ length: 6 })
         .map(
           () => `

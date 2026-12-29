@@ -127,6 +127,87 @@ VideoResolutionInfo inspectVideoResolution(const std::wstring& filePath) {
     return info;
 }
 
+VideoResolutionInfo validateVideoFile(const std::wstring& filePath) {
+    VideoResolutionInfo info;
+    int64_t fSize = getFileSize(filePath);
+    if (fSize < 4096) {
+        info.error = "视频文件为空或过小，无法播放";
+        return info;
+    }
+    if (isTextOrHtmlFileHeader(filePath)) {
+        info.error = "文件内容为网页或错误响应，不是有效视频";
+        return info;
+    }
+
+    ComMfScope scope;
+    if (!scope.mfOwned) {
+        info.error = "Media Foundation 初始化失败";
+        return info;
+    }
+
+    IMFSourceReader* reader = nullptr;
+    if (FAILED(MFCreateSourceReaderFromURL(filePath.c_str(), nullptr, &reader)) || !reader) {
+        info.error = "无法解析视频容器，文件可能已损坏";
+        return info;
+    }
+
+    IMFMediaType* vType = nullptr;
+    if (FAILED(reader->GetNativeMediaType(MF_SOURCE_READER_FIRST_VIDEO_STREAM, 0, &vType)) || !vType) {
+        safeRelease(reader);
+        info.error = "未检测到有效视频轨道";
+        return info;
+    }
+
+    UINT32 w = 0, h = 0;
+    if (FAILED(MFGetAttributeSize(vType, MF_MT_FRAME_SIZE, &w, &h)) || w == 0 || h == 0) {
+        safeRelease(vType);
+        safeRelease(reader);
+        info.error = "视频分辨率元数据异常";
+        return info;
+    }
+
+    double durationSec = getDurationSeconds(reader);
+    if (!(durationSec > 0.5)) {
+        safeRelease(vType);
+        safeRelease(reader);
+        info.error = "视频时长异常";
+        return info;
+    }
+
+    // Actually read at least 1 compressed video sample to verify stream readability
+    reader->SetStreamSelection(MF_SOURCE_READER_ALL_STREAMS, FALSE);
+    reader->SetStreamSelection(MF_SOURCE_READER_FIRST_VIDEO_STREAM, TRUE);
+    DWORD streamIdx = 0, flags = 0;
+    LONGLONG ts = 0;
+    IMFSample* sample = nullptr;
+    HRESULT rhr = reader->ReadSample(MF_SOURCE_READER_FIRST_VIDEO_STREAM, 0, &streamIdx, &flags, &ts, &sample);
+    bool gotSample = SUCCEEDED(rhr) && sample != nullptr;
+    safeRelease(sample);
+    if (!gotSample) {
+        safeRelease(vType);
+        safeRelease(reader);
+        info.error = "未能读取到有效视频帧";
+        return info;
+    }
+
+    IMFMediaType* aType = nullptr;
+    info.hasAudio = SUCCEEDED(reader->GetNativeMediaType(MF_SOURCE_READER_FIRST_AUDIO_STREAM, 0, &aType)) && aType != nullptr;
+    safeRelease(aType);
+
+    UINT32 shortSide = std::min(w, h);
+    info.valid = true;
+    info.durationSec = durationSec;
+    info.resolution = std::to_string(w) + "\xC3\x97" + std::to_string(h);
+    if (shortSide >= 1000) info.label = "1080P";
+    else if (shortSide >= 700) info.label = "720P";
+    else if (shortSide >= 500) info.label = "540P";
+    else info.label = std::to_string(shortSide) + "P";
+
+    safeRelease(vType);
+    safeRelease(reader);
+    return info;
+}
+
 bool hasAudioTrack(const std::wstring& filePath) {
     ComMfScope scope;
     if (!scope.mfOwned) return false;
@@ -146,7 +227,8 @@ bool muxVideoWithAudio(
     const std::wstring& videoPath,
     const std::wstring& audioSourcePath,
     const std::wstring& destPath,
-    TranscodeProgressFn onProgress
+    TranscodeProgressFn onProgress,
+    TranscodeCancelFn isCancelled
 ) {
     ComMfScope scope;
     if (!scope.mfOwned) return false;
@@ -160,20 +242,20 @@ bool muxVideoWithAudio(
     bool ok = false;
 
     do {
+        if (isCancelled && isCancelled()) break;
         if (FAILED(MFCreateSourceReaderFromURL(videoPath.c_str(), nullptr, &vReader))) break;
         if (FAILED(MFCreateSourceReaderFromURL(audioSourcePath.c_str(), nullptr, &aReader))) break;
         if (FAILED(vReader->GetNativeMediaType(MF_SOURCE_READER_FIRST_VIDEO_STREAM, 0, &vNative))) break;
         bool hasSrcAudio = SUCCEEDED(aReader->GetNativeMediaType(MF_SOURCE_READER_FIRST_AUDIO_STREAM, 0, &aNative));
+        if (!hasSrcAudio || !aNative) break; // Caller requested audio muxing; fail honestly if missing
 
         vReader->SetStreamSelection(MF_SOURCE_READER_ALL_STREAMS, FALSE);
         vReader->SetStreamSelection(MF_SOURCE_READER_FIRST_VIDEO_STREAM, TRUE);
         vReader->SetCurrentMediaType(MF_SOURCE_READER_FIRST_VIDEO_STREAM, nullptr, vNative);
 
-        if (hasSrcAudio) {
-            aReader->SetStreamSelection(MF_SOURCE_READER_ALL_STREAMS, FALSE);
-            aReader->SetStreamSelection(MF_SOURCE_READER_FIRST_AUDIO_STREAM, TRUE);
-            aReader->SetCurrentMediaType(MF_SOURCE_READER_FIRST_AUDIO_STREAM, nullptr, aNative);
-        }
+        aReader->SetStreamSelection(MF_SOURCE_READER_ALL_STREAMS, FALSE);
+        aReader->SetStreamSelection(MF_SOURCE_READER_FIRST_AUDIO_STREAM, TRUE);
+        aReader->SetCurrentMediaType(MF_SOURCE_READER_FIRST_AUDIO_STREAM, nullptr, aNative);
 
         DeleteFileW(destPath.c_str());
         MFCreateAttributes(&writerAttrs, 2);
@@ -188,12 +270,9 @@ bool muxVideoWithAudio(
         if (FAILED(writer->SetInputMediaType(vOutIdx, vNative, nullptr))) break;
 
         DWORD aOutIdx = 0;
-        bool writeAudio = false;
-        if (hasSrcAudio && aNative) {
-            if (SUCCEEDED(writer->AddStream(aNative, &aOutIdx)) &&
-                SUCCEEDED(writer->SetInputMediaType(aOutIdx, aNative, nullptr))) {
-                writeAudio = true;
-            }
+        if (FAILED(writer->AddStream(aNative, &aOutIdx)) ||
+            FAILED(writer->SetInputMediaType(aOutIdx, aNative, nullptr))) {
+            break;
         }
 
         if (FAILED(writer->BeginWriting())) break;
@@ -204,6 +283,7 @@ bool muxVideoWithAudio(
 
         bool vEof = false;
         while (!vEof) {
+            if (isCancelled && isCancelled()) break;
             DWORD streamIdx = 0, flags = 0;
             LONGLONG ts = 0;
             IMFSample* sample = nullptr;
@@ -214,7 +294,10 @@ bool muxVideoWithAudio(
                 break;
             }
             if (sample) {
-                writer->WriteSample(vOutIdx, sample);
+                if (FAILED(writer->WriteSample(vOutIdx, sample))) {
+                    safeRelease(sample);
+                    break;
+                }
                 safeRelease(sample);
                 if (onProgress && ts - lastReported > 5000000LL) {
                     lastReported = ts;
@@ -224,28 +307,35 @@ bool muxVideoWithAudio(
             }
         }
 
-        if (writeAudio) {
-            bool aEof = false;
-            while (!aEof) {
-                DWORD streamIdx = 0, flags = 0;
-                LONGLONG ts = 0;
-                IMFSample* sample = nullptr;
-                HRESULT hr = aReader->ReadSample(MF_SOURCE_READER_FIRST_AUDIO_STREAM, 0, &streamIdx, &flags, &ts, &sample);
-                if (FAILED(hr) || (flags & MF_SOURCE_READERF_ENDOFSTREAM)) {
-                    aEof = true;
+        if (!vEof || (isCancelled && isCancelled())) break;
+
+        bool aEof = false;
+        while (!aEof) {
+            if (isCancelled && isCancelled()) break;
+            DWORD streamIdx = 0, flags = 0;
+            LONGLONG ts = 0;
+            IMFSample* sample = nullptr;
+            HRESULT hr = aReader->ReadSample(MF_SOURCE_READER_FIRST_AUDIO_STREAM, 0, &streamIdx, &flags, &ts, &sample);
+            if (FAILED(hr) || (flags & MF_SOURCE_READERF_ENDOFSTREAM)) {
+                aEof = true;
+                safeRelease(sample);
+                break;
+            }
+            if (ts > duration100ns + 20000000LL) {
+                aEof = true;
+                safeRelease(sample);
+                break;
+            }
+            if (sample) {
+                if (FAILED(writer->WriteSample(aOutIdx, sample))) {
                     safeRelease(sample);
                     break;
                 }
-                if (ts > duration100ns + 20000000LL) {
-                    safeRelease(sample);
-                    break;
-                }
-                if (sample) {
-                    writer->WriteSample(aOutIdx, sample);
-                    safeRelease(sample);
-                }
+                safeRelease(sample);
             }
         }
+
+        if (!aEof || (isCancelled && isCancelled())) break;
 
         if (SUCCEEDED(writer->Finalize())) {
             ok = true;
@@ -268,16 +358,16 @@ bool transcodeVideo(
     const std::wstring& optionalAudioPath,
     const std::wstring& destPath,
     const std::string& quality,
-    TranscodeProgressFn onProgress
+    TranscodeProgressFn onProgress,
+    TranscodeCancelFn isCancelled
 ) {
     int maxShort = targetShortSide(quality);
-    bool useSeparateAudio = !optionalAudioPath.empty() && fileExists(optionalAudioPath) && !hasAudioTrack(videoPath);
+    bool useSeparateAudio = !optionalAudioPath.empty() && fileExists(optionalAudioPath) && !hasAudioTrack(videoPath) && hasAudioTrack(optionalAudioPath);
 
     if (maxShort <= 0) {
+        if (isCancelled && isCancelled()) return false;
         if (useSeparateAudio) {
-            if (muxVideoWithAudio(videoPath, optionalAudioPath, destPath, onProgress)) {
-                return true;
-            }
+            return muxVideoWithAudio(videoPath, optionalAudioPath, destPath, onProgress, isCancelled);
         }
         DeleteFileW(destPath.c_str());
         return MoveFileExW(videoPath.c_str(), destPath.c_str(), MOVEFILE_REPLACE_EXISTING) != FALSE;
@@ -458,6 +548,7 @@ bool transcodeVideo(
         bool vEof = false;
         bool aEof = !useAnyStream;
         while (!vEof || !aEof) {
+            if (isCancelled && isCancelled()) break;
             DWORD streamIdx = 0, flags = 0;
             LONGLONG ts = 0;
             IMFSample* sample = nullptr;
@@ -502,9 +593,10 @@ bool transcodeVideo(
             safeRelease(sample);
         }
 
-        if (writeAudio && useSeparateAudio && aReader) {
+        if (writeAudio && useSeparateAudio && aReader && !(isCancelled && isCancelled())) {
             bool done = false;
             while (!done) {
+                if (isCancelled && isCancelled()) break;
                 DWORD streamIdx = 0, flags = 0;
                 LONGLONG ts = 0;
                 IMFSample* sample = nullptr;
@@ -525,7 +617,7 @@ bool transcodeVideo(
             }
         }
 
-        if (SUCCEEDED(writer->Finalize())) {
+        if (!(isCancelled && isCancelled()) && SUCCEEDED(writer->Finalize())) {
             ok = true;
             if (onProgress) onProgress(1.0);
         }
@@ -545,11 +637,7 @@ bool transcodeVideo(
 
     if (!ok) {
         DeleteFileW(destPath.c_str());
-        // Safe fallback matching macOS AVAssetExportPresetPassthrough
-        if (useSeparateAudio && muxVideoWithAudio(videoPath, optionalAudioPath, destPath, onProgress)) {
-            return true;
-        }
-        return MoveFileExW(videoPath.c_str(), destPath.c_str(), MOVEFILE_REPLACE_EXISTING) != FALSE;
+        return false;
     }
     return true;
 }

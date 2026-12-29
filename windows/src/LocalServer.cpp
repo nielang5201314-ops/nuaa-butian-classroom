@@ -361,10 +361,67 @@ void LocalServer::handleMediaStream(SOCKET s, const HttpRequest& req, const std:
 }
 
 // MARK: - /local/*
+static void sendStorageResult(SOCKET s, const StorageApiResult& res, std::function<void(SOCKET, int, const std::string&, bool)> sendJsonFn) {
+    if (res.ok) {
+        sendJsonFn(s, res.statusCode, res.body.dump(), false);
+    } else {
+        json err = {{"error", res.errorMessage.empty() ? "操作失败" : res.errorMessage}};
+        if (!res.errorCode.empty()) err["errorCode"] = res.errorCode;
+        sendJsonFn(s, res.statusCode, err.dump(), false);
+    }
+}
+
 void LocalServer::handleLocalApi(SOCKET s, const HttpRequest& req, const std::string& path, const std::string& query) {
     auto& store = StorageManager::shared();
     const std::string& method = req.method;
     bool isHead = (method == "HEAD");
+    auto replyResult = [&](const StorageApiResult& r) {
+        sendStorageResult(s, r, [this](SOCKET sock, int st, const std::string& js, bool ih) {
+            sendJson(sock, st, js, ih);
+        });
+    };
+
+    if (path == "/local/account") {
+        if (method == "GET") {
+            sendJson(s, 200, store.getAccountState().dump());
+            return;
+        }
+        if (method == "POST") {
+            try {
+                json obj = json::parse(req.body);
+                std::string userId = (obj.contains("userId") && obj["userId"].is_string()) ? obj["userId"].get<std::string>() : "";
+                std::string userName = obj.value("userName", "");
+                std::string orgaName = obj.value("orgaName", "");
+                bool persistLastActive = obj.value("persistLastActive", !userId.empty());
+                bool clearLastActive = obj.value("clearLastActive", false);
+                sendJson(s, 200, store.setActiveAccount(userId, userName, orgaName, persistLastActive, clearLastActive).dump());
+            } catch (...) {
+                sendJson(s, 400, R"({"error":"invalid json"})");
+            }
+            return;
+        }
+    }
+
+    if (path == "/local/legacy-data/claim" && method == "POST") {
+        replyResult(store.claimLegacyData());
+        return;
+    }
+    if (path == "/local/legacy-data/dismiss" && method == "POST") {
+        bool ok = store.dismissLegacyData();
+        sendJson(s, ok ? 200 : 500, json({{"ok", ok}}).dump());
+        return;
+    }
+
+    if (path == "/local/user-data") {
+        if (method == "GET") {
+            replyResult(store.readUserData());
+            return;
+        }
+        if (method == "PUT" || method == "POST") {
+            replyResult(store.writeUserData(req.body));
+            return;
+        }
+    }
 
     if (path == "/local/prefs") {
         if (method == "GET") {
@@ -372,8 +429,7 @@ void LocalServer::handleLocalApi(SOCKET s, const HttpRequest& req, const std::st
             return;
         }
         if (method == "PUT" || method == "POST") {
-            bool ok = store.writePrefs(req.body);
-            sendJson(s, ok ? 200 : 400, json({{"ok", ok}}).dump());
+            replyResult(store.writePrefs(req.body));
             return;
         }
     }
@@ -383,14 +439,12 @@ void LocalServer::handleLocalApi(SOCKET s, const HttpRequest& req, const std::st
         return;
     }
     if (path == "/local/search-index" && method == "DELETE") {
-        bool ok = store.clearAllSearchIndices();
-        sendJson(s, ok ? 200 : 500, json({{"ok", ok}}).dump());
+        replyResult(store.clearAllSearchIndices());
         return;
     }
     if (path.rfind("/local/search-index/", 0) == 0 && (method == "PUT" || method == "POST")) {
         std::string teclId = urlDecode(path.substr(std::string("/local/search-index/").size()));
-        bool ok = store.writeSearchIndex(teclId, req.body);
-        sendJson(s, ok ? 200 : 400, json({{"ok", ok}}).dump());
+        replyResult(store.writeSearchIndex(teclId, req.body));
         return;
     }
 
@@ -402,13 +456,13 @@ void LocalServer::handleLocalApi(SOCKET s, const HttpRequest& req, const std::st
     if (path.rfind("/local/notes/", 0) == 0) {
         std::string courId = urlDecode(path.substr(std::string("/local/notes/").size()));
         if (method == "GET") {
-            sendJson(s, 200, json({{"notes", store.listNotes(courId)}}).dump());
+            replyResult(store.listNotes(courId));
             return;
         }
         if (method == "POST") {
             try {
                 json payload = json::parse(req.body);
-                sendJson(s, 200, json({{"note", store.createNote(courId, payload)}}).dump());
+                replyResult(store.createNote(courId, payload));
             } catch (...) {
                 sendJson(s, 400, R"({"error":"invalid json"})");
             }
@@ -419,9 +473,7 @@ void LocalServer::handleLocalApi(SOCKET s, const HttpRequest& req, const std::st
                 json payload = json::parse(req.body);
                 std::string noteId = payload.value("id", "");
                 std::string text = payload.value("text", "");
-                json updated = store.updateNote(courId, noteId, text);
-                if (updated.is_null()) sendJson(s, 404, R"({"error":"note not found"})");
-                else sendJson(s, 200, json({{"note", updated}}).dump());
+                replyResult(store.updateNote(courId, noteId, text));
             } catch (...) {
                 sendJson(s, 400, R"({"error":"invalid json"})");
             }
@@ -429,8 +481,7 @@ void LocalServer::handleLocalApi(SOCKET s, const HttpRequest& req, const std::st
         }
         if (method == "DELETE") {
             std::string noteId = urlDecode(queryParam(query, "id"));
-            store.deleteNote(courId, noteId);
-            sendJson(s, 200, R"({"ok":true})");
+            replyResult(store.deleteNote(courId, noteId));
             return;
         }
     }
@@ -503,8 +554,9 @@ void LocalServer::handleLocalApi(SOCKET s, const HttpRequest& req, const std::st
                     if (x.is_string()) images.push_back(x.get<std::string>());
                 }
             }
-            bool saved = store.saveMarkdownBundleWithDialog(obj.at("filename"), obj.at("content"), images);
-            sendJson(s, 200, json({{"saved", saved}}).dump());
+            json result = store.saveMarkdownBundleWithDialog(obj.at("filename"), obj.at("content"), images);
+            bool ok = result.value("saved", false) || result.value("cancelled", false);
+            sendJson(s, ok ? 200 : 500, result.dump());
         } catch (...) {
             sendJson(s, 400, R"({"error":"invalid payload"})");
         }
@@ -566,12 +618,7 @@ void LocalServer::handleLocalApi(SOCKET s, const HttpRequest& req, const std::st
     if (path == "/local/offline/download" && method == "POST") {
         try {
             json payload = json::parse(req.body);
-            OfflineRecord rec;
-            if (!store.startOfflineDownload(payload, rec)) {
-                sendJson(s, 400, R"({"error":"invalid offline request"})");
-                return;
-            }
-            sendJson(s, 200, json({{"record", rec.toJson()}}).dump());
+            replyResult(store.startOfflineDownload(payload));
         } catch (...) {
             sendJson(s, 400, R"({"error":"invalid json"})");
         }
@@ -581,12 +628,7 @@ void LocalServer::handleLocalApi(SOCKET s, const HttpRequest& req, const std::st
     if (path == "/local/offline/pause" && method == "POST") {
         try {
             json payload = json::parse(req.body);
-            OfflineRecord rec;
-            if (!store.pauseOffline(payload.at("courId"), rec)) {
-                sendJson(s, 404, R"({"error":"no active download"})");
-                return;
-            }
-            sendJson(s, 200, json({{"record", rec.toJson()}}).dump());
+            replyResult(store.pauseOffline(payload.at("courId")));
         } catch (...) {
             sendJson(s, 400, R"({"error":"invalid payload"})");
         }
@@ -596,12 +638,17 @@ void LocalServer::handleLocalApi(SOCKET s, const HttpRequest& req, const std::st
     if (path == "/local/offline/resume" && method == "POST") {
         try {
             json payload = json::parse(req.body);
-            OfflineRecord rec;
-            if (!store.resumeOffline(payload.at("courId"), rec)) {
-                sendJson(s, 404, R"({"error":"no paused download"})");
-                return;
-            }
-            sendJson(s, 200, json({{"record", rec.toJson()}}).dump());
+            replyResult(store.resumeOffline(payload.at("courId")));
+        } catch (...) {
+            sendJson(s, 400, R"({"error":"invalid payload"})");
+        }
+        return;
+    }
+
+    if (path == "/local/offline/retry" && method == "POST") {
+        try {
+            json payload = json::parse(req.body);
+            replyResult(store.retryOffline(payload.at("courId")));
         } catch (...) {
             sendJson(s, 400, R"({"error":"invalid payload"})");
         }
@@ -610,8 +657,7 @@ void LocalServer::handleLocalApi(SOCKET s, const HttpRequest& req, const std::st
 
     if (path.rfind("/local/offline/", 0) == 0 && method == "DELETE") {
         std::string courId = urlDecode(path.substr(std::string("/local/offline/").size()));
-        store.deleteOffline(courId);
-        sendJson(s, 200, R"({"ok":true})");
+        replyResult(store.deleteOffline(courId));
         return;
     }
 
@@ -769,6 +815,7 @@ const char* LocalServer::reasonPhrase(int status) {
     case 401: return "Unauthorized";
     case 403: return "Forbidden";
     case 404: return "Not Found";
+    case 409: return "Conflict";
     case 500: return "Internal Server Error";
     case 502: return "Bad Gateway";
     default: return "Status";

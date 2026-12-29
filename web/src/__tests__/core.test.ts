@@ -28,7 +28,7 @@ import {
   shouldResyncSlave,
 } from '../utils/sync.ts';
 import { extractSummarySections } from '../services/api.ts';
-import { isNativeHost, isWindowsPlatform, modKeyLabel, postNative } from '../services/theme.ts';
+import { isNativeHost, isWindowsPlatform, modKeyLabel, postNative, renderWinControlsHtml } from '../services/theme.ts';
 import {
   buildSnippet,
   computeIndexStats,
@@ -388,9 +388,14 @@ describe('cross-platform native bridge', () => {
       expect(modKeyLabel(',')).toBe('Ctrl+,');
       postNative({ type: 'openLogin' });
       expect(sent).toEqual([{ type: 'openLogin' }]);
+      const ctrls = renderWinControlsHtml(true);
+      expect(ctrls).toContain('data-win-act="minimize"');
+      expect(ctrls).toContain('data-win-act="maximize"');
+      expect(ctrls).toContain('data-win-act="close"');
     } finally {
       if (prev === undefined) delete g.window;
       else g.window = prev;
     }
+    expect(renderWinControlsHtml(true)).toBe('');
   });
 });

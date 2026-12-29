@@ -4,6 +4,7 @@
 #include <shlobj.h>
 #include <dwmapi.h>
 #include <algorithm>
+#include <atomic>
 #include <cctype>
 #include <cstdio>
 #include <ctime>
@@ -239,6 +240,13 @@ std::wstring getExeDir() {
 }
 
 std::wstring getAppDataDir() {
+    wchar_t envBuf[MAX_PATH * 4]{};
+    DWORD envLen = GetEnvironmentVariableW(L"FEITIAN_DATA_DIR", envBuf, ARRAYSIZE(envBuf));
+    if (envLen > 0 && envLen < ARRAYSIZE(envBuf)) {
+        std::wstring customDir(envBuf, envLen);
+        ensureDir(customDir);
+        return customDir;
+    }
     PWSTR appData = nullptr;
     std::wstring base;
     if (SUCCEEDED(SHGetKnownFolderPath(FOLDERID_RoamingAppData, 0, nullptr, &appData)) && appData) {
@@ -274,7 +282,10 @@ int64_t getFileSize(const std::wstring& path) {
 }
 
 bool writeFileAtomic(const std::wstring& path, const void* data, size_t size) {
-    std::wstring tmpPath = path + L".tmp";
+    static std::atomic<uint64_t> tmpSeq{0};
+    uint64_t seq = ++tmpSeq;
+    std::wstring tmpPath = path + L".tmp." + std::to_wstring(GetCurrentProcessId()) + L"." +
+                           std::to_wstring(GetCurrentThreadId()) + L"." + std::to_wstring(seq);
     HANDLE h = CreateFileW(tmpPath.c_str(), GENERIC_WRITE, 0, nullptr, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
     if (h == INVALID_HANDLE_VALUE) return false;
     const uint8_t* ptr = static_cast<const uint8_t*>(data);
@@ -289,7 +300,9 @@ bool writeFileAtomic(const std::wstring& path, const void* data, size_t size) {
         }
         writtenTotal += written;
     }
-    FlushFileBuffers(h);
+    if (ok && !FlushFileBuffers(h)) {
+        ok = false;
+    }
     CloseHandle(h);
     if (!ok) {
         DeleteFileW(tmpPath.c_str());
@@ -304,6 +317,79 @@ bool writeFileAtomic(const std::wstring& path, const void* data, size_t size) {
 
 bool writeFileAtomic(const std::wstring& path, const std::string& data) {
     return writeFileAtomic(path, data.data(), data.size());
+}
+
+FileReadStatus readFileBytesStrict(const std::wstring& path, std::string& outBytes) {
+    outBytes.clear();
+    DWORD attrs = GetFileAttributesW(path.c_str());
+    if (attrs == INVALID_FILE_ATTRIBUTES) {
+        DWORD err = GetLastError();
+        if (err == ERROR_FILE_NOT_FOUND || err == ERROR_PATH_NOT_FOUND) {
+            return FileReadStatus::NotFound;
+        }
+        return FileReadStatus::Failed;
+    }
+    if (attrs & FILE_ATTRIBUTE_DIRECTORY) {
+        return FileReadStatus::Failed;
+    }
+    HANDLE h = CreateFileW(path.c_str(), GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE, nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
+    if (h == INVALID_HANDLE_VALUE) return FileReadStatus::Failed;
+    LARGE_INTEGER sizeLi{};
+    if (!GetFileSizeEx(h, &sizeLi) || sizeLi.QuadPart < 0) {
+        CloseHandle(h);
+        return FileReadStatus::Failed;
+    }
+    if (sizeLi.QuadPart == 0) {
+        CloseHandle(h);
+        return FileReadStatus::Ok;
+    }
+    outBytes.resize(static_cast<size_t>(sizeLi.QuadPart));
+    size_t total = 0;
+    while (total < outBytes.size()) {
+        DWORD toRead = static_cast<DWORD>(std::min<size_t>(outBytes.size() - total, 1024 * 1024));
+        DWORD read = 0;
+        if (!ReadFile(h, outBytes.data() + total, toRead, &read, nullptr)) {
+            CloseHandle(h);
+            outBytes.clear();
+            return FileReadStatus::Failed;
+        }
+        if (read == 0) break;
+        total += read;
+    }
+    CloseHandle(h);
+    outBytes.resize(total);
+    return FileReadStatus::Ok;
+}
+
+bool hasPngHeader(const std::vector<uint8_t>& bytes) {
+    static const uint8_t kMagic[8] = {0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A};
+    if (bytes.size() < 8) return false;
+    return memcmp(bytes.data(), kMagic, 8) == 0;
+}
+
+bool isTextOrHtmlHeader(const std::string& bytes) {
+    if (bytes.empty()) return false;
+    size_t n = std::min<size_t>(bytes.size(), 512);
+    std::string head = toLowerAscii(trimAscii(bytes.substr(0, n)));
+    return head.rfind("<!doctype html", 0) == 0 ||
+           head.rfind("<html", 0) == 0 ||
+           head.rfind("<?xml", 0) == 0 ||
+           head.rfind("{", 0) == 0 ||
+           head.rfind("[{\"", 0) == 0 ||
+           head.rfind("<head", 0) == 0 ||
+           head.rfind("<body", 0) == 0 ||
+           head.rfind("#extm3u", 0) == 0;
+}
+
+bool isTextOrHtmlFileHeader(const std::wstring& path) {
+    HANDLE h = CreateFileW(path.c_str(), GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE, nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
+    if (h == INVALID_HANDLE_VALUE) return false;
+    char buf[512]{};
+    DWORD read = 0;
+    BOOL ok = ReadFile(h, buf, sizeof(buf), &read, nullptr);
+    CloseHandle(h);
+    if (!ok || read == 0) return false;
+    return isTextOrHtmlHeader(std::string(buf, read));
 }
 
 std::string readFileBytes(const std::wstring& path) {

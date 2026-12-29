@@ -5,6 +5,8 @@ import type {
   HeatmapPoint,
   LectureItem,
   LectureNote,
+  MarkdownExportResult,
+  NativeAccountState,
   OfflineQuality,
   OfflineRecord,
   OfflineViewMode,
@@ -18,6 +20,7 @@ import type {
   WatchProgressEntry,
 } from '../types/api.ts';
 import type { CourseKnowledgeIndex } from './knowledgeSearch.ts';
+import { isNativeHost } from './theme.ts';
 import { classifyStreamRole, formatLectureTitle, getTermLabel, hashString } from '../utils/format.ts';
 
 let cachedMediaHost = 'https://vodserver.nuaa.edu.cn';
@@ -54,6 +57,32 @@ export class AuthRequiredError extends Error {
     super(message);
     this.name = 'AuthRequiredError';
   }
+}
+
+export class NetworkUnavailableError extends Error {
+  constructor(message = '当前无法连接校园网或服务器') {
+    super(message);
+    this.name = 'NetworkUnavailableError';
+  }
+}
+
+export class LocalStorageError extends Error {
+  public readonly statusCode: number;
+  public readonly errorCode?: string;
+
+  constructor(message: string, statusCode = 500, errorCode?: string) {
+    super(message);
+    this.name = 'LocalStorageError';
+    this.statusCode = statusCode;
+    this.errorCode = errorCode;
+  }
+}
+
+export interface ApiResult<T> {
+  ok: boolean;
+  data: T;
+  authRequired?: boolean;
+  error?: string;
 }
 
 export const DEFAULT_PREFS: AppPrefs = {
@@ -108,22 +137,52 @@ function unwrapPayload<T>(raw: unknown): T | null {
 }
 
 async function fetchJson<T>(url: string, init?: RequestInit): Promise<T> {
-  const res = await fetch(url, {
-    credentials: 'same-origin',
-    headers: {
-      Accept: 'application/json',
-      ...(init?.body ? { 'Content-Type': 'application/json' } : {}),
-      ...(init?.headers ?? {}),
-    },
-    ...init,
-  });
+  let res: Response;
+  try {
+    res = await fetch(url, {
+      credentials: 'same-origin',
+      headers: {
+        Accept: 'application/json',
+        ...(init?.body ? { 'Content-Type': 'application/json' } : {}),
+        ...(init?.headers ?? {}),
+      },
+      ...init,
+    });
+  } catch (err) {
+    throw new NetworkUnavailableError(err instanceof Error ? err.message : '网络请求失败');
+  }
 
   if (res.status === 401) {
     throw new AuthRequiredError();
   }
 
+  if (res.status === 502 || res.status === 503 || res.status === 504) {
+    const txt = await res.text().catch(() => '');
+    let msg = `服务器暂时不可达 (${res.status})`;
+    try {
+      const parsed = JSON.parse(txt) as { error?: string };
+      if (parsed.error) msg = parsed.error;
+    } catch {
+      // ignore
+    }
+    throw new NetworkUnavailableError(msg);
+  }
+
   if (!res.ok) {
-    throw new Error(`请求失败 (${res.status})`);
+    const txt = await res.text().catch(() => '');
+    let msg = `请求失败 (${res.status})`;
+    let code: string | undefined;
+    try {
+      const parsed = JSON.parse(txt) as { error?: string; errorCode?: string };
+      if (parsed.error) msg = parsed.error;
+      if (parsed.errorCode) code = parsed.errorCode;
+    } catch {
+      // ignore
+    }
+    if (url.startsWith('/local/')) {
+      throw new LocalStorageError(msg, res.status, code);
+    }
+    throw new Error(msg);
   }
 
   const text = await res.text();
@@ -447,10 +506,10 @@ function mapRawTranscriptItems(list: Array<Record<string, unknown>>): Transcript
     .filter((line) => line.text.length > 0);
 }
 
-export async function getTranscriptData(courId: string): Promise<TranscriptData> {
+export async function fetchTranscriptDataResult(courId: string): Promise<ApiResult<TranscriptData>> {
   const cacheKey = `trdata:${courId}`;
   const cached = getCached<TranscriptData>(cacheKey);
-  if (cached) return cached;
+  if (cached) return { ok: true, data: cached };
   try {
     const raw = await fetchJson<unknown>(
       `/api/v1/course/ai/translate/${encodeURIComponent(courId)}?useOriginal=true`
@@ -459,6 +518,9 @@ export async function getTranscriptData(courId: string): Promise<TranscriptData>
       afterAssemblyList?: Array<Record<string, unknown>>;
       beforeAssemblyList?: Array<Record<string, unknown>>;
     }>(raw);
+    if (d === null) {
+      return { ok: true, data: { paragraphs: [], cues: [] } };
+    }
     const paragraphs = Array.isArray(d?.afterAssemblyList)
       ? mapRawTranscriptItems(d.afterAssemblyList)
       : [];
@@ -470,10 +532,18 @@ export async function getTranscriptData(courId: string): Promise<TranscriptData>
       cues: rawCues.length > 0 ? rawCues : paragraphs,
     };
     setCached(cacheKey, result);
-    return result;
-  } catch {
-    return { paragraphs: [], cues: [] };
+    return { ok: true, data: result };
+  } catch (err) {
+    if (err instanceof AuthRequiredError) {
+      return { ok: false, authRequired: true, error: err.message, data: { paragraphs: [], cues: [] } };
+    }
+    return { ok: false, error: err instanceof Error ? err.message : '字幕请求失败', data: { paragraphs: [], cues: [] } };
   }
+}
+
+export async function getTranscriptData(courId: string): Promise<TranscriptData> {
+  const res = await fetchTranscriptDataResult(courId);
+  return res.data;
 }
 
 export async function getTranscript(courId: string): Promise<TranscriptLine[]> {
@@ -727,20 +797,28 @@ export function extractSummarySections(raw: unknown): SummarySection[] {
   return sections.filter((s) => s.content.trim().length > 0 && !s.content.includes('[object Object]'));
 }
 
-export async function getAiSummary(courId: string): Promise<SummarySection[]> {
+export async function fetchAiSummaryResult(courId: string): Promise<ApiResult<SummarySection[]>> {
   const cacheKey = `sum:${courId}`;
   const cached = getCached<SummarySection[]>(cacheKey);
-  if (cached) return cached;
+  if (cached) return { ok: true, data: cached };
   try {
     const raw = await fetchJson<unknown>(`/api/v1/course/ai/textSummary/${encodeURIComponent(courId)}`);
     const d = unwrapPayload<unknown>(raw);
-    if (!d) return [];
+    if (!d) return { ok: true, data: [] };
     const result = extractSummarySections(d);
     setCached(cacheKey, result);
-    return result;
-  } catch {
-    return [];
+    return { ok: true, data: result };
+  } catch (err) {
+    if (err instanceof AuthRequiredError) {
+      return { ok: false, authRequired: true, error: err.message, data: [] };
+    }
+    return { ok: false, error: err instanceof Error ? err.message : '总结请求失败', data: [] };
   }
+}
+
+export async function getAiSummary(courId: string): Promise<SummarySection[]> {
+  const res = await fetchAiSummaryResult(courId);
+  return res.data;
 }
 
 export async function getCourseware(courId: string): Promise<CoursewareFile[]> {
@@ -798,6 +876,44 @@ export async function sendKeepAlive(courId: string): Promise<void> {
 // Local Disk Persistence APIs (/local/* served by native Swift host)
 // =========================================================================
 
+export async function getNativeAccountState(): Promise<NativeAccountState | null> {
+  try {
+    return await fetchJson<NativeAccountState>('/local/account');
+  } catch {
+    return null;
+  }
+}
+
+export async function setNativeAccount(payload: {
+  userId: string | null;
+  userName?: string;
+  orgaName?: string;
+  persistLastActive?: boolean;
+  clearLastActive?: boolean;
+}): Promise<NativeAccountState | null> {
+  try {
+    return await fetchJson<NativeAccountState>('/local/account', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    });
+  } catch {
+    return null;
+  }
+}
+
+export async function claimLegacyData(): Promise<{ claimed: boolean; backupDir?: string; legacyData?: NativeAccountState['legacyData'] }> {
+  return await fetchJson('/local/legacy-data/claim', { method: 'POST' });
+}
+
+export async function dismissLegacyData(): Promise<boolean> {
+  try {
+    const res = await fetchJson<{ ok?: boolean }>('/local/legacy-data/dismiss', { method: 'POST' });
+    return Boolean(res.ok);
+  } catch {
+    return false;
+  }
+}
+
 export async function loadPrefs(): Promise<AppPrefs> {
   try {
     const data = await fetchJson<Partial<AppPrefs>>('/local/prefs');
@@ -809,8 +925,10 @@ export async function loadPrefs(): Promise<AppPrefs> {
       courseRemarks: data.courseRemarks && typeof data.courseRemarks === 'object' ? data.courseRemarks : {},
       watchProgress: data.watchProgress && typeof data.watchProgress === 'object' ? data.watchProgress : {},
     };
-  } catch {
-    // Fallback to localStorage when previewing inside plain Vite browser
+  } catch (err) {
+    if (isNativeHost()) {
+      throw err instanceof Error ? err : new LocalStorageError('读取本地设置失败');
+    }
     try {
       const saved = localStorage.getItem('feitian_prefs_v2');
       if (saved) {
@@ -824,20 +942,49 @@ export async function loadPrefs(): Promise<AppPrefs> {
   }
 }
 
-export async function savePrefs(prefs: AppPrefs): Promise<void> {
-  try {
-    localStorage.setItem('feitian_prefs_v2', JSON.stringify(prefs));
-  } catch {
-    // ignore
+export async function saveSharedPrefs(prefs: Partial<AppPrefs>): Promise<boolean> {
+  const shared: Record<string, unknown> = {};
+  for (const k of ['theme', 'defaultSpeed', 'subtitleEnabled', 'sidebarOpen', 'layoutMode', 'videoFit', 'enhanceLevel', 'audioEnhance', 'onboardingCompleted'] as const) {
+    if (prefs[k] !== undefined) shared[k] = prefs[k];
+  }
+  if (!isNativeHost()) {
+    try {
+      const saved = localStorage.getItem('feitian_prefs_v2');
+      const prev = saved ? JSON.parse(saved) as Record<string, unknown> : {};
+      localStorage.setItem('feitian_prefs_v2', JSON.stringify({ ...prev, ...shared }));
+    } catch {
+      // ignore
+    }
   }
   try {
-    await fetch('/local/prefs', {
+    const res = await fetch('/local/prefs', {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(shared),
+    });
+    return res.ok;
+  } catch {
+    return !isNativeHost();
+  }
+}
+
+export async function savePrefs(prefs: AppPrefs): Promise<boolean> {
+  if (!isNativeHost()) {
+    try {
+      localStorage.setItem('feitian_prefs_v2', JSON.stringify(prefs));
+    } catch {
+      // ignore
+    }
+  }
+  try {
+    const res = await fetch('/local/prefs', {
       method: 'PUT',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(prefs),
     });
+    return res.ok;
   } catch {
-    // ignore in browser preview
+    return !isNativeHost();
   }
 }
 
@@ -845,7 +992,8 @@ export async function loadAllNotes(): Promise<LectureNote[]> {
   try {
     const data = await fetchJson<{ notes?: LectureNote[] }>('/local/notes');
     return Array.isArray(data.notes) ? data.notes : [];
-  } catch {
+  } catch (err) {
+    if (isNativeHost()) return [];
     const all: LectureNote[] = [];
     try {
       for (let i = 0; i < localStorage.length; i++) {
@@ -869,7 +1017,10 @@ export async function loadNotes(courId: string): Promise<LectureNote[]> {
   try {
     const data = await fetchJson<{ notes?: LectureNote[] }>(`/local/notes/${encodeURIComponent(courId)}`);
     return Array.isArray(data.notes) ? data.notes : [];
-  } catch {
+  } catch (err) {
+    if (isNativeHost() || err instanceof LocalStorageError) {
+      throw err instanceof Error ? err : new LocalStorageError('读取笔记失败');
+    }
     try {
       const raw = localStorage.getItem(`feitian_notes_${courId}`);
       return raw ? (JSON.parse(raw) as LectureNote[]) : [];
@@ -896,8 +1047,15 @@ export async function createNote(
       method: 'POST',
       body: JSON.stringify(payload),
     });
+    if (!data.note || !data.note.id) {
+      throw new LocalStorageError('笔记保存响应异常', 500, 'invalid_response');
+    }
     return data.note;
-  } catch {
+  } catch (err) {
+    // NEVER mask native host or HTTP 4xx/5xx failures with localStorage!
+    if (isNativeHost() || err instanceof LocalStorageError) {
+      throw err instanceof Error ? err : new LocalStorageError('保存笔记失败');
+    }
     const note: LectureNote = {
       id: `note-${Date.now()}`,
       courId,
@@ -919,31 +1077,35 @@ export async function createNote(
 
 export async function updateNote(courId: string, noteId: string, text: string): Promise<boolean> {
   try {
-    const res = await fetch(`/local/notes/${encodeURIComponent(courId)}`, {
+    await fetchJson<{ note: LectureNote }>(`/local/notes/${encodeURIComponent(courId)}`, {
       method: 'PATCH',
-      headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ id: noteId, text }),
     });
-    if (res.ok) return true;
-  } catch {
-    // Fallback for plain browser preview
-  }
-  try {
-    const existing = await loadNotes(courId);
-    const updated = existing.map((n) => (n.id === noteId ? { ...n, text } : n));
-    localStorage.setItem(`feitian_notes_${courId}`, JSON.stringify(updated));
     return true;
-  } catch {
-    return false;
+  } catch (err) {
+    if (isNativeHost() || err instanceof LocalStorageError) {
+      throw err instanceof Error ? err : new LocalStorageError('更新笔记失败');
+    }
+    try {
+      const existing = await loadNotes(courId);
+      const updated = existing.map((n) => (n.id === noteId ? { ...n, text } : n));
+      localStorage.setItem(`feitian_notes_${courId}`, JSON.stringify(updated));
+      return true;
+    } catch {
+      return false;
+    }
   }
 }
 
 export async function deleteNote(courId: string, noteId: string): Promise<void> {
   try {
-    await fetch(`/local/notes/${encodeURIComponent(courId)}?id=${encodeURIComponent(noteId)}`, {
+    await fetchJson<{ ok?: boolean }>(`/local/notes/${encodeURIComponent(courId)}?id=${encodeURIComponent(noteId)}`, {
       method: 'DELETE',
     });
-  } catch {
+  } catch (err) {
+    if (isNativeHost() || err instanceof LocalStorageError) {
+      throw err instanceof Error ? err : new LocalStorageError('删除笔记失败');
+    }
     const existing = await loadNotes(courId);
     const filtered = existing.filter((n) => n.id !== noteId);
     localStorage.setItem(`feitian_notes_${courId}`, JSON.stringify(filtered));
@@ -996,19 +1158,27 @@ export async function exportMarkdownFile(
   filename: string,
   content: string,
   imageNames: string[] = []
-): Promise<boolean> {
+): Promise<MarkdownExportResult> {
   try {
     const res = await fetch('/local/export-markdown', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ filename, content, imageNames }),
     });
+    const d = (await res.json().catch(() => ({}))) as MarkdownExportResult & { error?: string };
     if (res.ok) {
-      const d = (await res.json()) as { saved?: boolean };
-      return Boolean(d.saved);
+      return {
+        saved: Boolean(d.saved),
+        cancelled: Boolean(d.cancelled),
+        error: d.error,
+        imagesCopied: d.imagesCopied,
+      };
     }
-  } catch {
-    // Fallback browser download
+    return { saved: false, cancelled: false, error: d.error || `导出失败 (${res.status})` };
+  } catch (err) {
+    if (isNativeHost()) {
+      return { saved: false, cancelled: false, error: err instanceof Error ? err.message : '导出 Markdown 失败' };
+    }
   }
   const blob = new Blob([content], { type: 'text/markdown;charset=utf-8' });
   const a = document.createElement('a');
@@ -1016,7 +1186,7 @@ export async function exportMarkdownFile(
   a.download = filename;
   a.click();
   setTimeout(() => URL.revokeObjectURL(a.href), 1000);
-  return true;
+  return { saved: true, cancelled: false };
 }
 
 export async function exportNotesPdfFile(payload: {
@@ -1113,6 +1283,8 @@ export async function startOfflineDownload(payload: {
   primaryUrl: string;
   secondaryUrl?: string;
   teacherAudioUrl?: string;
+  courBeginTime?: string;
+  durationSec?: number;
   viewMode: OfflineViewMode;
   quality: OfflineQuality;
 }): Promise<OfflineRecord | null> {
@@ -1125,6 +1297,14 @@ export async function startOfflineDownload(payload: {
   } catch {
     return null;
   }
+}
+
+export async function retryOfflineDownload(courId: string): Promise<OfflineRecord | null> {
+  const res = await fetchJson<{ record: OfflineRecord }>('/local/offline/retry', {
+    method: 'POST',
+    body: JSON.stringify({ courId }),
+  });
+  return res.record;
 }
 
 export async function pauseOfflineDownload(courId: string): Promise<OfflineRecord | null> {
@@ -1164,6 +1344,7 @@ export async function loadSearchIndex(): Promise<Record<string, CourseKnowledgeI
     const data = await fetchJson<{ courses?: Record<string, CourseKnowledgeIndex> }>('/local/search-index');
     return data.courses && typeof data.courses === 'object' ? data.courses : {};
   } catch {
+    if (isNativeHost()) return {};
     try {
       const saved = localStorage.getItem('feitian_search_index_v1');
       if (saved) {
@@ -1182,13 +1363,15 @@ export async function saveCourseSearchIndex(
   index: CourseKnowledgeIndex
 ): Promise<boolean> {
   if (!teclId) return false;
-  try {
-    const raw = localStorage.getItem('feitian_search_index_v1');
-    const all = raw ? (JSON.parse(raw) as Record<string, CourseKnowledgeIndex>) : {};
-    all[teclId] = index;
-    localStorage.setItem('feitian_search_index_v1', JSON.stringify(all));
-  } catch {
-    // ignore quota errors in browser preview
+  if (!isNativeHost()) {
+    try {
+      const raw = localStorage.getItem('feitian_search_index_v1');
+      const all = raw ? (JSON.parse(raw) as Record<string, CourseKnowledgeIndex>) : {};
+      all[teclId] = index;
+      localStorage.setItem('feitian_search_index_v1', JSON.stringify(all));
+    } catch {
+      // ignore quota errors in browser preview
+    }
   }
   try {
     const res = await fetch(`/local/search-index/${encodeURIComponent(teclId)}`, {
@@ -1198,20 +1381,22 @@ export async function saveCourseSearchIndex(
     });
     return res.ok;
   } catch {
-    return false;
+    return !isNativeHost();
   }
 }
 
 export async function clearSearchIndex(): Promise<boolean> {
-  try {
-    localStorage.removeItem('feitian_search_index_v1');
-  } catch {
-    // ignore
+  if (!isNativeHost()) {
+    try {
+      localStorage.removeItem('feitian_search_index_v1');
+    } catch {
+      // ignore
+    }
   }
   try {
     const res = await fetch('/local/search-index', { method: 'DELETE' });
     return res.ok;
   } catch {
-    return true;
+    return !isNativeHost();
   }
 }

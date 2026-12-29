@@ -58,6 +58,80 @@ export function postNative(payload: Record<string, unknown>): void {
   }
 }
 
+export function renderWinControlsHtml(withDivider = true): string {
+  if (!isWindowsPlatform()) return '';
+  return `<div class="ft-win-controls win-no-drag${withDivider ? ' ft-win-controls-div' : ''}">
+    <button type="button" data-win-act="minimize" class="ft-win-btn" title="最小化" aria-label="最小化">
+      <svg width="10" height="10" viewBox="0 0 10 10" aria-hidden="true"><path d="M1 5h8" stroke="currentColor" stroke-width="1"/></svg>
+    </button>
+    <button type="button" data-win-act="maximize" class="ft-win-btn" title="最大化 / 还原" aria-label="最大化或还原">
+      <svg class="ft-win-icon-max" width="10" height="10" viewBox="0 0 10 10" fill="none" aria-hidden="true"><rect x="1.5" y="1.5" width="7" height="7" stroke="currentColor" stroke-width="1"/></svg>
+      <svg class="ft-win-icon-restore" width="10" height="10" viewBox="0 0 10 10" fill="none" aria-hidden="true"><path d="M3 2.5V1.5h5.5V7h-1" stroke="currentColor" stroke-width="1"/><rect x="1.5" y="3" width="5.5" height="5.5" stroke="currentColor" stroke-width="1"/></svg>
+    </button>
+    <button type="button" data-win-act="close" class="ft-win-btn ft-win-btn-close" title="关闭" aria-label="关闭">
+      <svg width="10" height="10" viewBox="0 0 10 10" aria-hidden="true"><path d="M1.5 1.5l7 7M8.5 1.5l-7 7" stroke="currentColor" stroke-width="1.1"/></svg>
+    </button>
+  </div>`;
+}
+
+let winHandlersInstalled = false;
+export function shouldHandleWinTitlebarGesture(isFullscreen: boolean): boolean {
+  return !isFullscreen;
+}
+
+export function installWinTitlebarHandlers(): void {
+  if (winHandlersInstalled || !isWindowsPlatform() || typeof document === 'undefined') return;
+  winHandlersInstalled = true;
+
+  document.addEventListener('click', (e) => {
+    const btn = (e.target as HTMLElement | null)?.closest<HTMLButtonElement>('[data-win-act]');
+    if (!btn) return;
+    const act = btn.dataset.winAct;
+    if (act === 'minimize') postNative({ type: 'winMinimize' });
+    else if (act === 'maximize') {
+      if (document.documentElement.classList.contains('ft-fullscreen')) return;
+      postNative({ type: 'winMaximize' });
+    } else if (act === 'close') postNative({ type: 'winClose' });
+  });
+
+  document.addEventListener('mousedown', (e) => {
+    if (e.button !== 0) return;
+    const isFs = document.documentElement.classList.contains('ft-fullscreen');
+    if (!shouldHandleWinTitlebarGesture(isFs)) return;
+    const target = e.target as HTMLElement | null;
+    if (!target || !target.closest('.win-drag')) return;
+    if (target.closest('button, input, textarea, select, a, [role="button"], .win-no-drag')) return;
+
+    if (e.detail === 2) {
+      e.preventDefault();
+      postNative({ type: 'winMaximize' });
+      return;
+    }
+    if (e.detail === 1) {
+      const startX = e.clientX;
+      const startY = e.clientY;
+      const onMove = (me: MouseEvent) => {
+        if (document.documentElement.classList.contains('ft-fullscreen')) {
+          cleanup();
+          return;
+        }
+        if (Math.hypot(me.clientX - startX, me.clientY - startY) >= 3) {
+          cleanup();
+          postNative({ type: 'winStartDrag' });
+        }
+      };
+      const cleanup = () => {
+        window.removeEventListener('mousemove', onMove);
+        window.removeEventListener('mouseup', cleanup);
+        window.removeEventListener('blur', cleanup);
+      };
+      window.addEventListener('mousemove', onMove);
+      window.addEventListener('mouseup', cleanup);
+      window.addEventListener('blur', cleanup);
+    }
+  });
+}
+
 type ThemeListener = (mode: ThemeMode, resolved: ResolvedTheme) => void;
 
 class ThemeController {

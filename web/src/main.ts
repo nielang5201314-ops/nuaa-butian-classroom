@@ -5,6 +5,8 @@ import type {
   FavoriteLectureEntry,
   LectureItem,
   LectureNote,
+  LegacyDataSummary,
+  NativeAccountState,
   NavSection,
   OfflineRecord,
   OfflineViewMode,
@@ -14,15 +16,20 @@ import type {
 } from './types/api.ts';
 import {
   AuthRequiredError,
+  claimLegacyData,
   clearSearchIndex,
   clearSessionCache,
   createNote,
   DEFAULT_PREFS,
   deleteNote,
+  dismissLegacyData,
   downloadPdfFile,
+  exportMarkdownFile,
   exportNotesPdfFile,
   exportTextBatchFiles,
   exportTextFile,
+  fetchAiSummaryResult,
+  fetchTranscriptDataResult,
   getAiSummary,
   getAllTermsCourseList,
   getCourseList,
@@ -31,6 +38,7 @@ import {
   getHeatmap,
   getLastPlayCourId,
   getLectures,
+  getNativeAccountState,
   getOfflineRecords,
   getRecentWatchRecords,
   getTerms,
@@ -40,19 +48,29 @@ import {
   loadNotes,
   loadPrefs,
   loadSearchIndex,
+  NetworkUnavailableError,
   openOfflineFolder,
   pauseOfflineDownload,
   removeOfflineRecord,
   resumeOfflineDownload,
+  retryOfflineDownload,
   saveCourseSearchIndex,
   savePrefs,
+  saveSharedPrefs,
   sendKeepAlive,
+  setNativeAccount,
   startOfflineDownload,
   updateNote,
 } from './services/api.ts';
-import { escapeHtml, formatTranscriptAsSrt, formatTranscriptForCopy, safeFilename } from './utils/format.ts';
+import { buildMarkdownExport, escapeHtml, formatTranscriptAsSrt, formatTranscriptForCopy, safeFilename } from './utils/format.ts';
+import {
+  buildLocalVodDetailFromOffline,
+  buildOfflineLecturesForCourse,
+  LatestRequestGuard,
+} from './utils/playback.ts';
 import {
   computeIndexStats,
+  isLectureIndexComplete,
   upsertLectureInIndex,
   type CourseKnowledgeIndex,
   type KnowledgeIndexingState,
@@ -73,7 +91,7 @@ import {
   getDemoLectures,
   getDemoVodDetail,
 } from './services/demoData.ts';
-import { postNative, themeController, themeModeLabel } from './services/theme.ts';
+import { installWinTitlebarHandlers, postNative, renderWinControlsHtml, themeController, themeModeLabel } from './services/theme.ts';
 import { renderLoginGate } from './components/LoginGate.ts';
 import { renderRail } from './components/Rail.ts';
 import { renderHomeView, updateHomeMain } from './components/HomeView.ts';
@@ -88,6 +106,12 @@ class FeitianApp {
   private screen: Screen = 'loading';
   private prefs: AppPrefs = { ...DEFAULT_PREFS };
   private isDemo = false;
+  private isOfflineMode = false;
+  private networkOfflineOnBoot = false;
+  private accountState: NativeAccountState | null = null;
+  private legacyData: LegacyDataSummary | null = null;
+  private sessionSeq = 0;
+  private termLoadGuard = new LatestRequestGuard();
   private user: UserInfo | null = null;
   private terms: TermInfo[] = [];
   private selectedTermId = '';
@@ -137,6 +161,7 @@ class FeitianApp {
     this.root.appendChild(this.miniEl);
 
     this.setupToast();
+    installWinTitlebarHandlers();
 
     // Sync theme changes across UI & active player
     themeController.onChange((_mode, resolved) => {
@@ -166,6 +191,15 @@ class FeitianApp {
         this.isFullscreen = Boolean(ev.payload);
         document.documentElement.classList.toggle('ft-fullscreen', this.isFullscreen);
         this.player?.setFullscreenState(this.isFullscreen);
+      } else if (ev.type === 'windowStateChange') {
+        const payload = ev.payload as { maximized?: boolean; fullscreen?: boolean } | undefined;
+        const maximized = Boolean(payload?.maximized);
+        document.documentElement.classList.toggle('ft-win-maximized', maximized);
+        if (typeof payload?.fullscreen === 'boolean') {
+          this.isFullscreen = payload.fullscreen;
+          document.documentElement.classList.toggle('ft-fullscreen', this.isFullscreen);
+          this.player?.setFullscreenState(this.isFullscreen);
+        }
       }
     };
 
@@ -262,33 +296,131 @@ class FeitianApp {
     return [{ id: 'ALL', acyeCode: '', acteTerm: 0, currentTerm: false, label: '全部学期' }, ...rest];
   }
 
+  private resetAccountState(preserveSharedPrefs = true): void {
+    this.sessionSeq += 1;
+    this.openSeq += 1;
+    this.indexSeq += 1;
+    this.durationHydrateSeq += 1;
+    this.termLoadGuard.invalidate();
+    if (this.offlinePollTimer !== null) {
+      window.clearInterval(this.offlinePollTimer);
+      this.offlinePollTimer = null;
+    }
+    this.destroyPlayer();
+    clearSessionCache();
+
+    this.user = null;
+    this.isOfflineMode = false;
+    this.terms = [];
+    this.selectedTermId = '';
+    this.courses = [];
+    this.serverHistory = [];
+    this.offlineRecords = [];
+    this.allNotes = [];
+    this.knowledgeIndex = {};
+    this.indexingState = { running: false, done: 0, total: 0 };
+    this.searchQuery = '';
+    this.favCourseFilter = 'ALL';
+    this.notesCourseFilter = 'ALL';
+    this.homeLoading = false;
+    this.legacyData = null;
+
+    if (preserveSharedPrefs) {
+      this.prefs = {
+        ...DEFAULT_PREFS,
+        theme: this.prefs.theme,
+        defaultSpeed: this.prefs.defaultSpeed,
+        subtitleEnabled: this.prefs.subtitleEnabled,
+        sidebarOpen: this.prefs.sidebarOpen,
+        layoutMode: this.prefs.layoutMode,
+        videoFit: this.prefs.videoFit,
+        enhanceLevel: this.prefs.enhanceLevel,
+        audioEnhance: this.prefs.audioEnhance,
+        onboardingCompleted: this.prefs.onboardingCompleted,
+        favorites: [],
+        favoriteLectures: [],
+        courseRemarks: {},
+        watchProgress: {},
+      };
+    } else {
+      this.prefs = { ...DEFAULT_PREFS };
+    }
+  }
+
+  private persistPrefs(): void {
+    if (this.isDemo) {
+      // Demo mode ONLY persists shared UI appearance/playback defaults, NEVER learning data!
+      void saveSharedPrefs(this.prefs);
+      return;
+    }
+    if (!this.user) return;
+    void savePrefs(this.prefs);
+  }
+
+  private performLogout(): void {
+    this.resetAccountState(true);
+    this.networkOfflineOnBoot = false;
+    void setNativeAccount({ userId: null, persistLastActive: false, clearLastActive: true });
+    postNative({ type: 'logout' });
+    this.screen = 'login';
+    this.render();
+  }
+
   private async initWithDemo(openPlayer: boolean, themeOverride: AppPrefs['theme'] | null): Promise<void> {
-    this.prefs = await loadPrefs();
-    this.prefs.watchProgress = pruneWatchHistory(this.prefs.watchProgress, MAX_WATCH_HISTORY);
+    this.prefs = await loadPrefs().catch(() => ({ ...DEFAULT_PREFS }));
     if (themeOverride === 'dark' || themeOverride === 'light' || themeOverride === 'system') {
       this.prefs.theme = themeOverride;
     }
     themeController.setMode(this.prefs.theme, true);
-    this.enterDemoMode(openPlayer);
+    await this.enterDemoMode(openPlayer);
   }
 
   private async bootstrapSession(): Promise<void> {
-    clearSessionCache();
-    this.destroyPlayer();
-    this.prefs = await loadPrefs();
-    const rawCount = Object.keys(this.prefs.watchProgress || {}).length;
-    this.prefs.watchProgress = pruneWatchHistory(this.prefs.watchProgress, MAX_WATCH_HISTORY);
-    if (Object.keys(this.prefs.watchProgress).length !== rawCount) {
-      void savePrefs(this.prefs);
-    }
-    themeController.setMode(this.prefs.theme, true);
+    this.resetAccountState(true);
+    const session = this.sessionSeq;
+    this.isDemo = false;
+    this.networkOfflineOnBoot = false;
     this.screen = 'loading';
     this.render();
 
+    this.prefs = await loadPrefs().catch(() => ({ ...DEFAULT_PREFS }));
+    if (session !== this.sessionSeq) return;
+    themeController.setMode(this.prefs.theme, true);
+
+    this.accountState = await getNativeAccountState();
+    if (session !== this.sessionSeq) return;
+
     try {
-      this.user = await getCurrentUser();
+      const user = await getCurrentUser();
+      if (session !== this.sessionSeq) return;
+
+      // Bind native storage to this authenticated school user BEFORE loading any learning data
+      this.accountState = await setNativeAccount({
+        userId: user.id,
+        userName: user.userName,
+        orgaName: user.orgaName,
+        persistLastActive: true,
+        clearLastActive: false,
+      });
+      if (session !== this.sessionSeq) return;
+
+      this.user = user;
       this.isDemo = false;
+      this.isOfflineMode = false;
+      this.legacyData = this.accountState?.legacyData ?? null;
+
+      // Reload user-isolated prefs now that native activeUserId is set
+      this.prefs = await loadPrefs().catch(() => ({ ...DEFAULT_PREFS }));
+      if (session !== this.sessionSeq) return;
+      const rawCount = Object.keys(this.prefs.watchProgress || {}).length;
+      this.prefs.watchProgress = pruneWatchHistory(this.prefs.watchProgress, MAX_WATCH_HISTORY);
+      if (Object.keys(this.prefs.watchProgress).length !== rawCount) {
+        this.persistPrefs();
+      }
+      themeController.setMode(this.prefs.theme, true);
+
       const apiTerms = await getTerms();
+      if (session !== this.sessionSeq) return;
       this.terms = this.withAllTerm(apiTerms);
       const current = apiTerms.find((t) => t.currentTerm) ?? apiTerms[0];
       this.selectedTermId = current?.id ?? 'ALL';
@@ -297,6 +429,7 @@ class FeitianApp {
         getRecentWatchRecords(),
         loadSearchIndex(),
       ]);
+      if (session !== this.sessionSeq) return;
       this.offlineRecords = offline;
       this.serverHistory = srvHist;
       this.knowledgeIndex = searchIdx;
@@ -306,30 +439,110 @@ class FeitianApp {
       if (this.selectedTermId) {
         await this.loadCoursesForTerm(this.selectedTermId);
       }
+      if (session !== this.sessionSeq) return;
       this.startOfflinePolling();
       this.maybeShowFirstRunOnboarding();
     } catch (err) {
+      if (session !== this.sessionSeq) return;
       if (err instanceof AuthRequiredError) {
+        this.networkOfflineOnBoot = false;
         this.screen = 'login';
         this.render();
       } else {
+        // Campus network unavailable: distinguish from explicit logout! (P1-03)
+        this.networkOfflineOnBoot = err instanceof NetworkUnavailableError || true;
+        const lastAcct = this.accountState?.lastActiveAccount;
+        if (lastAcct?.id) {
+          await setNativeAccount({
+            userId: lastAcct.id,
+            userName: lastAcct.userName,
+            orgaName: lastAcct.orgaName,
+            persistLastActive: false,
+            clearLastActive: false,
+          });
+          if (session !== this.sessionSeq) return;
+          const offline = await getOfflineRecords();
+          if (session !== this.sessionSeq) return;
+          this.offlineRecords = offline;
+          const doneCount = offline.filter((r) => r.status === 'done').length;
+          if (doneCount > 0) {
+            await this.enterOfflineModeForLastAccount();
+            return;
+          }
+        }
         this.screen = 'login';
         this.render();
       }
     }
   }
 
-  private enterDemoMode(openPlayer = false): void {
+  private async enterOfflineModeForLastAccount(): Promise<void> {
+    const lastAcct = this.accountState?.lastActiveAccount;
+    if (!lastAcct?.id) {
+      this.screen = 'login';
+      this.render();
+      return;
+    }
+    this.resetAccountState(true);
+    const session = this.sessionSeq;
+    this.isDemo = false;
+    this.isOfflineMode = true;
+    await setNativeAccount({
+      userId: lastAcct.id,
+      userName: lastAcct.userName,
+      orgaName: lastAcct.orgaName,
+      persistLastActive: false,
+      clearLastActive: false,
+    });
+    if (session !== this.sessionSeq) return;
+
+    this.user = {
+      id: lastAcct.id,
+      userName: lastAcct.userName || '离线用户',
+      orgaName: lastAcct.orgaName || '本地离线模式',
+    };
+    const [prefs, offline, searchIdx] = await Promise.all([
+      loadPrefs().catch(() => ({ ...DEFAULT_PREFS })),
+      getOfflineRecords(),
+      loadSearchIndex(),
+    ]);
+    if (session !== this.sessionSeq) return;
+    this.prefs = prefs;
+    this.offlineRecords = offline;
+    this.knowledgeIndex = searchIdx;
+    this.nav = 'offline';
+    void this.refreshAllNotes();
+    this.screen = 'home';
+    this.render();
+    this.startOfflinePolling();
+    this.toast('当前无法连接校园网，已进入离线缓存模式', 'warn');
+  }
+
+  private async enterDemoMode(openPlayer = false): Promise<void> {
+    this.resetAccountState(true);
+    const session = this.sessionSeq;
+    // Unbind active real user in native storage (WITHOUT clearing lastActiveAccount!) so demo can NEVER touch real data!
+    await setNativeAccount({ userId: null, persistLastActive: false, clearLastActive: false });
+    if (session !== this.sessionSeq) return;
+
     this.isDemo = true;
+    this.isOfflineMode = false;
     this.user = DEMO_USER;
     this.terms = this.withAllTerm(DEMO_TERMS);
     this.selectedTermId = DEMO_TERMS[0].id;
-    this.offlineRecords = [...DEMO_OFFLINE];
-    if (!this.prefs.favorites.length) {
-      this.prefs.favorites = ['demo-dlcp', 'demo-aero'];
-    }
-    this.courses = DEMO_COURSES.filter((c) => c.acteId === this.selectedTermId);
-    this.allNotes = DEMO_NOTES.map((n) => ({ ...n, courseName: this.courses[0]?.subjName || '演示课程', teclId: this.courses[0]?.teclId, teacherName: this.courses[0]?.teacNames }));
+    this.offlineRecords = DEMO_OFFLINE.map((r) => ({ ...r }));
+    this.prefs.favorites = ['demo-dlcp', 'demo-aero'];
+    this.prefs.favoriteLectures = [];
+    this.prefs.courseRemarks = {};
+    this.prefs.watchProgress = {};
+    this.courses = DEMO_COURSES.filter((c) => c.acteId === this.selectedTermId).map((c) => ({ ...c }));
+    this.allNotes = DEMO_NOTES.map((n) => ({
+      ...n,
+      courseName: this.courses[0]?.subjName || '演示课程',
+      teclId: this.courses[0]?.teclId,
+      teacherName: this.courses[0]?.teacNames,
+    }));
+    this.knowledgeIndex = {};
     this.seedDemoKnowledgeIndex();
     this.screen = 'home';
     this.render();
@@ -340,19 +553,32 @@ class FeitianApp {
 
   private async loadCoursesForTerm(termId: string): Promise<void> {
     if (this.isDemo) {
-      this.courses = termId === 'ALL' ? [...DEMO_COURSES] : DEMO_COURSES.filter((c) => c.acteId === termId);
+      this.courses = termId === 'ALL'
+        ? DEMO_COURSES.map((c) => ({ ...c }))
+        : DEMO_COURSES.filter((c) => c.acteId === termId).map((c) => ({ ...c }));
       this.render();
       return;
     }
+    if (this.isOfflineMode) {
+      this.homeLoading = false;
+      this.render();
+      return;
+    }
+    const token = this.termLoadGuard.next();
+    const session = this.sessionSeq;
     this.homeLoading = true;
     this.render();
     try {
-      this.courses =
+      const nextCourses =
         termId === 'ALL'
           ? await getAllTermsCourseList(this.terms, this.prefs.watchProgress)
           : await getCourseList(termId, this.prefs.watchProgress);
+      // Stale request guard (P2-05) & account switch guard (P1-01)
+      if (session !== this.sessionSeq || !this.termLoadGuard.isLatest(token)) return;
+      this.courses = nextCourses;
       void this.hydrateCourseDurations(this.courses);
     } catch (err) {
+      if (session !== this.sessionSeq || !this.termLoadGuard.isLatest(token)) return;
       if (err instanceof AuthRequiredError) {
         this.screen = 'login';
         this.toast('登录已过期，请重新登录', 'warn');
@@ -360,12 +586,15 @@ class FeitianApp {
         this.toast('获取课程列表失败，请检查校园网或 VPN', 'error');
       }
     } finally {
-      this.homeLoading = false;
-      this.render();
+      if (session === this.sessionSeq && this.termLoadGuard.isLatest(token)) {
+        this.homeLoading = false;
+        this.render();
+      }
     }
   }
 
   private async hydrateCourseDurations(courses: CourseItem[]): Promise<void> {
+    const session = this.sessionSeq;
     const seq = ++this.durationHydrateSeq;
     const targets = courses.filter((c) => c.durationEstimated && c.teclId);
     if (!targets.length) return;
@@ -373,11 +602,11 @@ class FeitianApp {
     const concurrency = 3;
     const worker = async () => {
       while (idx < targets.length) {
-        if (seq !== this.durationHydrateSeq) return;
+        if (session !== this.sessionSeq || seq !== this.durationHydrateSeq) return;
         const course = targets[idx++];
         try {
           const lecs = await getLectures(course.teclId);
-          if (seq !== this.durationHydrateSeq) return;
+          if (session !== this.sessionSeq || seq !== this.durationHydrateSeq) return;
           if (lecs.length > 0) {
             const sum = lecs.reduce((acc, l) => acc + (l.durationSec > 0 ? l.durationSec : 45 * 60), 0);
             course.totalDurationSec = sum;
@@ -389,7 +618,7 @@ class FeitianApp {
       }
     };
     await Promise.all(Array.from({ length: Math.min(concurrency, targets.length) }, () => worker()));
-    if (seq !== this.durationHydrateSeq) return;
+    if (session !== this.sessionSeq || seq !== this.durationHydrateSeq) return;
     if (this.screen === 'home' && this.nav === 'courses') {
       const homeSlot = this.homeLayer.querySelector<HTMLElement>('#homeSlot');
       if (homeSlot) this.refreshHomeMainOnly(homeSlot);
@@ -399,10 +628,12 @@ class FeitianApp {
   private startOfflinePolling(): void {
     if (this.offlinePollTimer !== null) window.clearInterval(this.offlinePollTimer);
     this.offlinePollTimer = window.setInterval(async () => {
-      if (this.isDemo) return;
+      const session = this.sessionSeq;
+      if (this.isDemo || !this.user) return;
       const hadActive = this.offlineRecords.some((r) => r.status === 'downloading');
       if (!hadActive && this.nav !== 'offline') return;
       const next = await getOfflineRecords();
+      if (session !== this.sessionSeq || this.isDemo) return;
       this.offlineRecords = next;
       // Update cached badges live in lecture list
       if (this.player && this.activeCourId) {
@@ -448,14 +679,14 @@ class FeitianApp {
   private setTheme(mode: AppPrefs['theme']): void {
     this.prefs.theme = mode;
     themeController.setMode(mode, true);
-    void savePrefs(this.prefs);
+    void saveSharedPrefs({ theme: mode });
     this.toast(`外观已切换为：${themeModeLabel(mode)}`);
   }
 
   private cycleTheme(): void {
     const next = themeController.cycleMode();
     this.prefs.theme = next;
-    void savePrefs(this.prefs);
+    void saveSharedPrefs({ theme: next });
     this.toast(`外观已切换为：${themeModeLabel(next)}`);
   }
 
@@ -469,7 +700,7 @@ class FeitianApp {
       this.toast('已置顶该课程');
     }
     this.prefs.favorites = [...set];
-    await savePrefs(this.prefs);
+    this.persistPrefs();
     if (this.screen === 'home') {
       const homeSlot = this.homeLayer.querySelector<HTMLElement>('#homeSlot');
       if (homeSlot) this.refreshHomeMainOnly(homeSlot);
@@ -534,7 +765,7 @@ class FeitianApp {
         entries.filter((p) => p.completed || p.positionSec > 30).length
       );
     }
-    void savePrefs(this.prefs);
+    this.persistPrefs();
   }
 
   private createMiniPlayerHost(): HTMLElement {
@@ -673,8 +904,10 @@ class FeitianApp {
   }
 
   private async refreshAllNotes(): Promise<void> {
-    if (this.isDemo) return;
+    if (this.isDemo || !this.user) return;
+    const session = this.sessionSeq;
     const rawNotes = await loadAllNotes();
+    if (session !== this.sessionSeq || this.isDemo) return;
     this.allNotes = rawNotes.map((n) => {
       if (n.courseName) return n;
       const hist = this.prefs.watchProgress[n.courId] || this.serverHistory.find((h) => h.courId === n.courId);
@@ -750,6 +983,90 @@ class FeitianApp {
         const lecture = lectures.find((l) => l.courId === preferredCourId) ?? lectures[0];
         const detail = getDemoVodDetail(course, lecture);
         this.mountPlayer(course, lectures, detail, DEMO_TRANSCRIPT, DEMO_TRANSCRIPT, DEMO_HEATMAP, DEMO_NOTES, DEMO_SUMMARY, DEMO_COURSEWARE, offlineLocalUrl, offlineSecondaryUrl, initialSeekSec, undefined, loadingStartedAt);
+        return;
+      }
+
+      // Local-first offline playback: if target lecture has a completed local cache, start player
+      // IMMEDIATELY from local metadata & local files — ZERO dependency on remote `getVodDetail`! (P1-03)
+      const matchedOfflineRec = this.offlineRecords.find(
+        (r) =>
+          r.status === 'done' &&
+          Boolean(r.localUrl) &&
+          ((preferredCourId && r.courId === preferredCourId) ||
+            (offlineLocalUrl && r.localUrl === offlineLocalUrl))
+      );
+      if (matchedOfflineRec) {
+        const localDetail = buildLocalVodDetailFromOffline(matchedOfflineRec);
+        const localLectures = buildOfflineLecturesForCourse(matchedOfflineRec.teclId || course.teclId, this.offlineRecords);
+        const notes = await loadNotes(matchedOfflineRec.courId).catch(() => []);
+        if (seq !== this.openSeq) return;
+        const cachedIdx = this.knowledgeIndex[course.teclId]?.lectures?.[matchedOfflineRec.courId];
+        const localTr = (cachedIdx?.transcript ?? []).map((t) => ({
+          bgMs: t.timeSec * 1000,
+          edMs: t.timeSec * 1000 + 3000,
+          timeSec: t.timeSec,
+          text: t.text,
+        }));
+        const localSum = (cachedIdx?.summary ?? []).map((s) => ({
+          title: s.title,
+          content: s.content,
+          timeSec: s.timeSec,
+        }));
+        this.mountPlayer(
+          course,
+          localLectures.length > 0 ? localLectures : [],
+          localDetail,
+          localTr,
+          localTr,
+          [],
+          notes,
+          localSum,
+          [],
+          matchedOfflineRec.localUrl,
+          matchedOfflineRec.secondaryLocalUrl,
+          initialSeekSec,
+          {
+            lecturesLoading: !this.isOfflineMode,
+            transcriptLoading: false,
+            summaryLoading: false,
+            coursewareLoading: false,
+          },
+          loadingStartedAt
+        );
+        // Optional remote enhancements only when online (never block or fail local playback!)
+        if (!this.isOfflineMode) {
+          void getLectures(course.teclId)
+            .then((list) => {
+              if (seq === this.openSeq && list.length > 0) this.player?.setLectures(list);
+            })
+            .catch(() => { /* keep local offline lecture list */ });
+          void getTranscriptData(matchedOfflineRec.courId)
+            .then((trData) => {
+              if (seq === this.openSeq && trData.paragraphs.length > 0) {
+                this.player?.setTranscriptData(trData.paragraphs, trData.cues);
+              }
+            })
+            .catch(() => { /* keep optional */ });
+          void getAiSummary(matchedOfflineRec.courId)
+            .then((sum) => {
+              if (seq === this.openSeq && sum.length > 0) this.player?.setSummary(sum);
+            })
+            .catch(() => { /* keep optional */ });
+          void getHeatmap(matchedOfflineRec.courId)
+            .then((hm) => { if (seq === this.openSeq && hm.length > 0) this.player?.setHeatmap(hm); })
+            .catch(() => { /* keep optional */ });
+          void getCourseware(matchedOfflineRec.courId)
+            .then((cw) => { if (seq === this.openSeq && cw.length > 0) this.player?.setCourseware(cw); })
+            .catch(() => { /* keep optional */ });
+        }
+        return;
+      }
+
+      if (this.isOfflineMode) {
+        this.toast('当前为离线模式，仅可播放已缓存课次', 'warn');
+        this.screen = 'home';
+        this.showHomeLayer();
+        this.render();
         return;
       }
 
@@ -930,6 +1247,60 @@ class FeitianApp {
         return;
       }
 
+      // Local-first switching for cached lectures (works completely offline without getVodDetail!)
+      if (offRec) {
+        const localDetail = buildLocalVodDetailFromOffline(offRec);
+        const notes = await loadNotes(offRec.courId).catch(() => []);
+        if (seq !== this.openSeq || !this.player) return;
+        const existingFav = this.prefs.favoriteLectures.find((f) => f.courId === localDetail.courId);
+        this.activeCourId = localDetail.courId;
+        this.player.applySwitchedLecture({
+          detail: localDetail,
+          notes,
+          isBookmarked: Boolean(existingFav),
+          lectureRemark: existingFav?.remark || '',
+          offlineLocalUrl: offRec.localUrl,
+          offlineSecondaryUrl: offRec.secondaryLocalUrl,
+          initialSeekSec,
+        });
+        const cachedIdx = this.knowledgeIndex[course.teclId]?.lectures?.[localDetail.courId];
+        const localTr = (cachedIdx?.transcript ?? []).map((t) => ({
+          bgMs: t.timeSec * 1000,
+          edMs: t.timeSec * 1000 + 3000,
+          timeSec: t.timeSec,
+          text: t.text,
+        }));
+        const localSum = (cachedIdx?.summary ?? []).map((s) => ({
+          title: s.title,
+          content: s.content,
+          timeSec: s.timeSec,
+        }));
+        this.player.setTranscriptData(localTr, localTr);
+        this.player.setSummary(localSum);
+        this.player.setCourseware([]);
+        if (!this.isOfflineMode) {
+          void getTranscriptData(localDetail.courId)
+            .then((tr) => { if (seq === this.openSeq && tr.paragraphs.length > 0) this.player?.setTranscriptData(tr.paragraphs, tr.cues); })
+            .catch(() => { /* optional */ });
+          void getHeatmap(localDetail.courId)
+            .then((hm) => { if (seq === this.openSeq && hm.length > 0) this.player?.setHeatmap(hm); })
+            .catch(() => { /* optional */ });
+          void getAiSummary(localDetail.courId)
+            .then((sum) => { if (seq === this.openSeq && sum.length > 0) this.player?.setSummary(sum); })
+            .catch(() => { /* optional */ });
+          void getCourseware(localDetail.courId)
+            .then((cw) => { if (seq === this.openSeq && cw.length > 0) this.player?.setCourseware(cw); })
+            .catch(() => { /* optional */ });
+        }
+        return;
+      }
+
+      if (this.isOfflineMode) {
+        this.player.failLectureTransition('当前处于离线模式，该课次尚未缓存到本地');
+        this.toast('当前为离线模式，该课次尚未缓存到本地', 'warn');
+        return;
+      }
+
       const [detail, notes] = await Promise.all([
         getVodDetail(lec.courId, course.teacNames),
         loadNotes(lec.courId),
@@ -943,8 +1314,6 @@ class FeitianApp {
         notes,
         isBookmarked: Boolean(existingFav),
         lectureRemark: existingFav?.remark || '',
-        offlineLocalUrl: offRec?.localUrl,
-        offlineSecondaryUrl: offRec?.secondaryLocalUrl,
         initialSeekSec,
       });
 
@@ -1008,6 +1377,8 @@ class FeitianApp {
         this.render();
         this.toast('登录已过期，请重新登录', 'warn');
       } else {
+        const msg = err instanceof Error ? err.message : '切换课次失败，请稍后重试';
+        this.player?.failLectureTransition(msg);
         this.toast('切换课次失败，请稍后重试', 'error');
       }
     }
@@ -1072,6 +1443,15 @@ class FeitianApp {
       cachedCourIds: new Set(this.offlineRecords.filter((r) => r.status === 'done').map((r) => r.courId)),
       courseKnowledgeIndex: this.knowledgeIndex[course.teclId],
       onBack: () => {
+        // If user returns home while a lecture switch is still loading or failed, cancel cleanly
+        // instead of popping up a blank mini-player! (P1-06)
+        if (this.player?.isTransitioning()) {
+          this.openSeq++;
+          this.destroyPlayer();
+          this.screen = 'home';
+          this.render();
+          return;
+        }
         // Keep playback running inside Bilibili-style floating mini-player on Home!
         this.screen = 'home';
         this.render();
@@ -1108,7 +1488,7 @@ class FeitianApp {
             savedAt: Date.now(),
           };
           this.prefs.favoriteLectures.unshift(entry);
-          void savePrefs(this.prefs);
+          this.persistPrefs();
           this.player?.updateBookmarkState(true, '');
           this.toast('已收藏本节', 'ok', {
             label: '添加备注',
@@ -1121,7 +1501,7 @@ class FeitianApp {
                 target.remark,
                 (remark) => {
                   target.remark = remark;
-                  void savePrefs(this.prefs);
+                  this.persistPrefs();
                   if (this.activeCourId === courId) this.player?.updateBookmarkState(true, remark);
                   this.toast(remark ? '已保存本节备注' : '备注已清空');
                 }
@@ -1131,14 +1511,14 @@ class FeitianApp {
         } else {
           const removed = { ...cur };
           this.prefs.favoriteLectures = this.prefs.favoriteLectures.filter((f) => f.courId !== courId);
-          void savePrefs(this.prefs);
+          this.persistPrefs();
           this.player?.updateBookmarkState(false, '');
           this.toast('已取消收藏', 'ok', {
             label: '撤销',
             onClick: () => {
               if (!this.prefs.favoriteLectures.some((f) => f.courId === removed.courId)) {
                 this.prefs.favoriteLectures.unshift(removed);
-                void savePrefs(this.prefs);
+                this.persistPrefs();
               }
               if (this.activeCourId === removed.courId) {
                 this.player?.updateBookmarkState(true, removed.remark);
@@ -1158,7 +1538,7 @@ class FeitianApp {
           cur.remark,
           (remark) => {
             cur.remark = remark;
-            void savePrefs(this.prefs);
+            this.persistPrefs();
             if (this.activeCourId === courId) this.player?.updateBookmarkState(true, remark);
             this.toast(remark ? '备注已更新' : '备注已清空');
           }
@@ -1167,46 +1547,71 @@ class FeitianApp {
       onSaveProgress: (entry) => this.saveProgress(entry),
       onLayoutChange: (mode) => {
         this.prefs.layoutMode = mode;
-        void savePrefs(this.prefs);
+        this.persistPrefs();
       },
       onVideoFitChange: (fit) => {
         this.prefs.videoFit = fit;
-        void savePrefs(this.prefs);
+        this.persistPrefs();
       },
       onEnhanceChange: (level) => {
         this.prefs.enhanceLevel = level;
-        void savePrefs(this.prefs);
+        this.persistPrefs();
       },
       onAudioEnhanceChange: (enabled) => {
         this.prefs.audioEnhance = enabled;
-        void savePrefs(this.prefs);
+        this.persistPrefs();
       },
       onSpeedChange: (speed) => {
         this.prefs.defaultSpeed = speed;
-        void savePrefs(this.prefs);
+        this.persistPrefs();
       },
       onSubtitleToggle: (enabled) => {
         this.prefs.subtitleEnabled = enabled;
-        void savePrefs(this.prefs);
+        this.persistPrefs();
       },
       onSidebarToggle: (open) => {
         this.prefs.sidebarOpen = open;
-        void savePrefs(this.prefs);
+        this.persistPrefs();
       },
       onCreateNote: async (payload) => {
-        const courId = this.activeCourId || detail.courId;
+        const courId = this.player?.getLoadedCourId() || this.activeCourId || detail.courId;
+        if (this.isDemo) {
+          const demoNote: LectureNote = {
+            id: `demo-note-${Date.now()}-${Math.floor(Math.random() * 1000)}`,
+            courId,
+            teclId: payload.teclId,
+            courseName: payload.courseName,
+            teacherName: payload.teacherName,
+            timeSec: payload.timeSec,
+            text: payload.text,
+            slideTitle: payload.slideTitle,
+            imageUrl: payload.imageDataUrl,
+            createdAt: Date.now(),
+          };
+          this.allNotes.unshift(demoNote);
+          return demoNote;
+        }
         const note = await createNote(courId, payload);
         void this.refreshAllNotes();
         return note;
       },
       onUpdateNote: async (noteId, text) => {
-        const courId = this.activeCourId || detail.courId;
+        const courId = this.player?.getLoadedCourId() || this.activeCourId || detail.courId;
+        if (this.isDemo) {
+          const existing = this.allNotes.find((n) => n.id === noteId);
+          if (existing) existing.text = text;
+          return;
+        }
         await updateNote(courId, noteId, text);
         const existing = this.allNotes.find((n) => n.id === noteId);
         if (existing) existing.text = text;
       },
       onDeleteNote: async (noteId) => {
-        const courId = this.activeCourId || detail.courId;
+        const courId = this.player?.getLoadedCourId() || this.activeCourId || detail.courId;
+        if (this.isDemo) {
+          this.allNotes = this.allNotes.filter((n) => n.id !== noteId);
+          return;
+        }
         await deleteNote(courId, noteId);
         this.allNotes = this.allNotes.filter((n) => n.id !== noteId);
       },
@@ -1222,6 +1627,19 @@ class FeitianApp {
         if (saved) this.toast('已导出 PDF 笔记（图文一体）');
         else this.toast('PDF 导出失败或已取消', 'warn');
       },
+      onExportMarkdown: async (filename, content, imageNames) => {
+        const res = await exportMarkdownFile(filename, content, imageNames);
+        if (res.saved) {
+          this.toast(
+            imageNames.length > 0
+              ? `已导出 Markdown 笔记（含 ${res.imagesCopied ?? imageNames.length} 张截图）`
+              : '已导出 Markdown 笔记'
+          );
+        } else if (!res.cancelled) {
+          this.toast(res.error || 'Markdown 导出失败', 'error');
+        }
+      },
+      onToastAction: (msg, tone, action) => this.toast(msg, tone, action),
       onExportSubtitles: async (filename, content) => {
         if (!content.trim()) {
           this.toast('暂无可导出的字幕内容', 'warn');
@@ -1286,6 +1704,8 @@ class FeitianApp {
                 primaryUrl,
                 secondaryUrl: effectiveView === 'dual' ? teacherStream?.rawUrl : undefined,
                 teacherAudioUrl: effectiveView === 'ppt' ? teacherStream?.rawUrl : undefined,
+                courBeginTime: lec.courBeginTime,
+                durationSec: lec.durationSec || d.durationSec,
                 viewMode: effectiveView,
                 quality,
               });
@@ -1412,7 +1832,37 @@ class FeitianApp {
       indexingState: this.indexingState,
       resolvedTheme: themeController.getResolved(),
       isDemo: this.isDemo,
+      isOfflineMode: this.isOfflineMode,
+      legacyData: this.legacyData,
       loading: this.homeLoading,
+      onClaimLegacyData: () => {
+        void claimLegacyData()
+          .then(async (res) => {
+            if (res.claimed) {
+              this.legacyData = res.legacyData ?? null;
+              this.prefs = await loadPrefs().catch(() => this.prefs);
+              this.offlineRecords = await getOfflineRecords();
+              this.knowledgeIndex = await loadSearchIndex();
+              await this.refreshAllNotes();
+              this.render();
+              this.toast(`旧版数据已导入并备份至 ${res.backupDir || 'backup 目录'}`);
+            } else {
+              this.toast('没有待导入的旧版数据', 'warn');
+            }
+          })
+          .catch((err) => {
+            this.toast(err instanceof Error ? err.message : '导入旧版数据失败', 'error');
+          });
+      },
+      onDismissLegacyData: () => {
+        void dismissLegacyData().then((ok) => {
+          if (ok) {
+            this.legacyData = null;
+            this.render();
+            this.toast('已暂不导入旧版数据，原文件已保留');
+          }
+        });
+      },
       onSelectTerm: (termId: string) => {
         this.selectedTermId = termId;
         void this.loadCoursesForTerm(termId);
@@ -1439,7 +1889,7 @@ class FeitianApp {
           (remark) => {
             if (remark) this.prefs.courseRemarks[course.teclId] = remark;
             else delete this.prefs.courseRemarks[course.teclId];
-            void savePrefs(this.prefs);
+            this.persistPrefs();
             const homeSlot = this.homeLayer.querySelector<HTMLElement>('#homeSlot');
             if (homeSlot) this.refreshHomeMainOnly(homeSlot);
             this.toast(remark ? '已保存课程备注' : '已清除课程备注');
@@ -1478,7 +1928,7 @@ class FeitianApp {
           (remark) => {
             const target = this.prefs.favoriteLectures.find((f) => f.courId === fav.courId);
             if (target) target.remark = remark;
-            void savePrefs(this.prefs);
+            this.persistPrefs();
             const homeSlot = this.homeLayer.querySelector<HTMLElement>('#homeSlot');
             if (homeSlot) this.refreshHomeMainOnly(homeSlot);
             this.toast('已更新备注');
@@ -1487,7 +1937,7 @@ class FeitianApp {
       },
       onRemoveFavoriteLecture: (courId: string) => {
         this.prefs.favoriteLectures = this.prefs.favoriteLectures.filter((f) => f.courId !== courId);
-        void savePrefs(this.prefs);
+        this.persistPrefs();
         const homeSlot = this.homeLayer.querySelector<HTMLElement>('#homeSlot');
         if (homeSlot) this.refreshHomeMainOnly(homeSlot);
         this.toast('已取消收藏该课次');
@@ -1518,7 +1968,7 @@ class FeitianApp {
       onDeleteHistoryEntry: (courId: string) => {
         delete this.prefs.watchProgress[courId];
         this.serverHistory = this.serverHistory.filter((h) => h.courId !== courId);
-        void savePrefs(this.prefs);
+        this.persistPrefs();
         const homeSlot = this.homeLayer.querySelector<HTMLElement>('#homeSlot');
         if (homeSlot) this.refreshHomeMainOnly(homeSlot);
         this.toast('已移除此条观看记录');
@@ -1562,15 +2012,33 @@ class FeitianApp {
         if (homeSlot) this.refreshHomeMainOnly(homeSlot);
       },
       onUpdateGlobalNote: (courId: string, noteId: string, text: string) => {
-        void updateNote(courId, noteId, text);
+        if (this.isDemo) {
+          const target = this.allNotes.find((n) => n.id === noteId);
+          if (target) target.text = text;
+          return;
+        }
+        void updateNote(courId, noteId, text).catch((err) => {
+          this.toast(err instanceof Error ? err.message : '保存笔记修改失败', 'error');
+        });
       },
       onDeleteGlobalNote: (courId: string, noteId: string) => {
-        void deleteNote(courId, noteId).then(() => {
+        if (this.isDemo) {
           this.allNotes = this.allNotes.filter((n) => n.id !== noteId);
           const homeSlot = this.homeLayer.querySelector<HTMLElement>('#homeSlot');
           if (homeSlot) this.refreshHomeMainOnly(homeSlot);
-          this.toast('已删除该条笔记');
-        });
+          this.toast('演示模式：已移除此条演示笔记');
+          return;
+        }
+        void deleteNote(courId, noteId)
+          .then(() => {
+            this.allNotes = this.allNotes.filter((n) => n.id !== noteId);
+            const homeSlot = this.homeLayer.querySelector<HTMLElement>('#homeSlot');
+            if (homeSlot) this.refreshHomeMainOnly(homeSlot);
+            this.toast('已删除该条笔记');
+          })
+          .catch((err) => {
+            this.toast(err instanceof Error ? err.message : '删除笔记失败', 'error');
+          });
       },
       onJumpToNote: (note: LectureNote) => {
         const matchedCourse: CourseItem =
@@ -1610,8 +2078,27 @@ class FeitianApp {
           if (saved) this.toast(`已导出《${courseName}》PDF 笔记`);
         });
       },
+      onExportCourseNotesMarkdown: (courseName: string, notes: LectureNote[]) => {
+        const teacherName = notes.find((n) => n.teacherName)?.teacherName || '';
+        const md = buildMarkdownExport(courseName, '笔记汇总', teacherName, notes);
+        const imageNames = notes
+          .map((n) => n.imageName)
+          .filter((name): name is string => typeof name === 'string' && name.length > 0);
+        const fname = `${safeFilename(courseName)}_笔记汇总.md`;
+        void exportMarkdownFile(fname, md, imageNames).then((res) => {
+          if (res.saved) {
+            this.toast(
+              imageNames.length > 0
+                ? `已导出《${courseName}》Markdown 笔记（含 ${res.imagesCopied ?? imageNames.length} 张截图）`
+                : `已导出《${courseName}》Markdown 笔记`
+            );
+          } else if (!res.cancelled) {
+            this.toast(res.error || 'Markdown 导出失败', 'error');
+          }
+        });
+      },
       onBuildAllKnowledgeIndex: () => {
-        void this.buildKnowledgeIndexForCourses(this.courses);
+        void this.buildAllTermsKnowledgeIndex();
       },
       onJumpToKnowledgeHit: (hit: KnowledgeMatchHit) => {
         const matchedCourse: CourseItem =
@@ -1644,6 +2131,13 @@ class FeitianApp {
         );
       },
       onPauseOffline: (courId: string) => {
+        if (this.isDemo) {
+          this.offlineRecords = this.offlineRecords.map((r) => (r.courId === courId ? { ...r, status: 'paused', stage: '已暂停', speedBytesPerSec: 0 } : r));
+          const homeSlot = this.homeLayer.querySelector<HTMLElement>('#homeSlot');
+          if (homeSlot) this.refreshHomeMainOnly(homeSlot);
+          this.toast('演示模式：已暂停');
+          return;
+        }
         void pauseOfflineDownload(courId).then((rec) => {
           if (rec) {
             this.offlineRecords = this.offlineRecords.map((r) => (r.courId === courId ? rec : r));
@@ -1654,6 +2148,13 @@ class FeitianApp {
         });
       },
       onResumeOffline: (courId: string) => {
+        if (this.isDemo) {
+          this.offlineRecords = this.offlineRecords.map((r) => (r.courId === courId ? { ...r, status: 'downloading', stage: '下载中' } : r));
+          const homeSlot = this.homeLayer.querySelector<HTMLElement>('#homeSlot');
+          if (homeSlot) this.refreshHomeMainOnly(homeSlot);
+          this.toast('演示模式：已继续');
+          return;
+        }
         void resumeOfflineDownload(courId).then((rec) => {
           if (rec) {
             this.offlineRecords = this.offlineRecords.map((r) => (r.courId === courId ? rec : r));
@@ -1663,7 +2164,31 @@ class FeitianApp {
           }
         });
       },
+      onRetryOffline: (courId: string) => {
+        if (this.isDemo) {
+          this.toast('演示模式：已模拟重试下载');
+          return;
+        }
+        void retryOfflineDownload(courId)
+          .then((rec) => {
+            if (rec) {
+              this.offlineRecords = this.offlineRecords.map((r) => (r.courId === courId ? rec : r));
+              const homeSlot = this.homeLayer.querySelector<HTMLElement>('#homeSlot');
+              if (homeSlot) this.refreshHomeMainOnly(homeSlot);
+              this.toast('已重新开始下载');
+            }
+          })
+          .catch((err) => {
+            this.toast(err instanceof Error ? err.message : '无法直接重试，请从课次目录重新下载', 'warn');
+          });
+      },
       onDeleteOffline: (courId: string) => {
+        if (this.isDemo) {
+          this.offlineRecords = this.offlineRecords.filter((r) => r.courId !== courId);
+          this.render();
+          this.toast('演示模式：已移除演示缓存');
+          return;
+        }
         void removeOfflineRecord(courId).then(() => {
           this.offlineRecords = this.offlineRecords.filter((r) => r.courId !== courId);
           this.render();
@@ -1696,6 +2221,36 @@ class FeitianApp {
     }
   }
 
+  private async buildAllTermsKnowledgeIndex(): Promise<void> {
+    if (this.isDemo) {
+      await this.buildKnowledgeIndexForCourses(DEMO_COURSES);
+      return;
+    }
+    if (this.isOfflineMode) {
+      this.toast('离线模式下无法更新云端知识点索引', 'warn');
+      return;
+    }
+    const session = this.sessionSeq;
+    try {
+      const realTerms = this.terms.filter((t) => t.id && t.id !== 'ALL');
+      const allCourses = realTerms.length > 1
+        ? await getAllTermsCourseList(this.terms, this.prefs.watchProgress)
+        : this.courses;
+      if (session !== this.sessionSeq) return;
+      await this.buildKnowledgeIndexForCourses(allCourses.length > 0 ? allCourses : this.courses);
+    } catch (err) {
+      if (session !== this.sessionSeq) return;
+      if (err instanceof AuthRequiredError) {
+        this.screen = 'login';
+        this.render();
+        this.toast('登录已过期，请重新登录', 'warn');
+      } else {
+        this.toast('获取全部学期课程失败，将仅扫描当前列表', 'warn');
+        await this.buildKnowledgeIndexForCourses(this.courses);
+      }
+    }
+  }
+
   private async buildKnowledgeIndexForCourses(
     targetCourses: CourseItem[],
     onCourseProgress?: (courseIdx: CourseKnowledgeIndex | undefined, progressText: string) => void,
@@ -1715,15 +2270,21 @@ class FeitianApp {
       }
       return;
     }
+    if (this.isOfflineMode) {
+      onCourseProgress?.(undefined, '');
+      if (!silentIfUpToDate) this.toast('当前为离线模式，无法建立或更新云端索引', 'warn');
+      return;
+    }
 
+    const session = this.sessionSeq;
     const seq = ++this.indexSeq;
     const isSingleCourse = targetCourses.length === 1;
     const notifyHome = () => {
+      if (session !== this.sessionSeq) return;
       if (this.screen === 'home') {
         const homeSlot = this.homeLayer.querySelector<HTMLElement>('#homeSlot');
         if (!homeSlot) return;
         if (this.nav === 'courses') {
-          // Only update #homeMain when the knowledge search section is actually visible
           if (this.searchQuery.trim().length >= 2) {
             this.refreshHomeMainOnly(homeSlot, false);
           }
@@ -1745,14 +2306,25 @@ class FeitianApp {
     notifyHome();
     onCourseProgress?.(undefined, '正在读取课次列表…');
 
+    let listFetchFailedCourses = 0;
     try {
       for (const course of targetCourses) {
-        if (seq !== this.indexSeq) return;
-        const lectures = await getLectures(course.teclId).catch(() => []);
+        if (session !== this.sessionSeq || seq !== this.indexSeq) return;
+        let lectures: LectureItem[];
+        try {
+          lectures = await getLectures(course.teclId);
+        } catch (err) {
+          if (err instanceof AuthRequiredError) {
+            throw err;
+          }
+          listFetchFailedCourses++;
+          continue;
+        }
         const existingMap = this.knowledgeIndex[course.teclId]?.lectures ?? {};
         const aiLecs = lectures.filter((l) => l.hasAi);
         const pool = aiLecs.length > 0 ? aiLecs : lectures;
-        const pending = pool.filter((l) => !existingMap[l.courId]);
+        // Include BOTH unindexed lectures AND previously failed/partial/save_failed ones for retry! (P2-04)
+        const pending = pool.filter((l) => !isLectureIndexComplete(existingMap[l.courId]));
         for (const lec of pending) {
           jobs.push({ course, lec });
         }
@@ -1763,8 +2335,10 @@ class FeitianApp {
         const onlyIdx = isSingleCourse ? this.knowledgeIndex[targetCourses[0].teclId] : undefined;
         onCourseProgress?.(onlyIdx, '');
         notifyHome();
-        if (!silentIfUpToDate) {
-          this.toast('当前范围的课次已全部索引完成');
+        if (listFetchFailedCourses > 0) {
+          this.toast(`有 ${listFetchFailedCourses} 门课程课次列表读取失败，请稍后重试`, 'warn');
+        } else if (!silentIfUpToDate) {
+          this.toast('全部课次均已索引完成');
         }
         return;
       }
@@ -1776,16 +2350,68 @@ class FeitianApp {
       const dirtyCourseIds = new Set<string>();
       let cursor = 0;
       let done = 0;
+      let indexedCount = 0;
+      let emptyCount = 0;
+      let partialCount = 0;
+      let failedCount = 0;
+      let saveFailedCount = 0;
+      let authExpired = false;
       const concurrency = 4;
+
+      const flushDirty = async (courseIds: string[]) => {
+        for (const cid of courseIds) {
+          if (session !== this.sessionSeq || seq !== this.indexSeq) return;
+          const idxObj = this.knowledgeIndex[cid];
+          if (!idxObj) continue;
+          const ok = await saveCourseSearchIndex(cid, idxObj);
+          if (!ok) {
+            saveFailedCount++;
+            // Mark affected lectures save_failed so retry picks them up cleanly
+            for (const lec of Object.values(idxObj.lectures)) {
+              if (lec.status !== 'failed') {
+                lec.status = 'save_failed';
+                lec.error = '本地保存索引失败';
+              }
+            }
+          }
+        }
+      };
 
       const worker = async () => {
         while (cursor < jobs.length) {
-          if (seq !== this.indexSeq) return;
+          if (session !== this.sessionSeq || seq !== this.indexSeq || authExpired) return;
           const job = jobs[cursor++];
-          const [tr, sum] = await Promise.all([
-            getTranscriptData(job.lec.courId).catch(() => ({ paragraphs: [], cues: [] })),
-            getAiSummary(job.lec.courId).catch(() => []),
+          const [trRes, sumRes] = await Promise.all([
+            fetchTranscriptDataResult(job.lec.courId),
+            fetchAiSummaryResult(job.lec.courId),
           ]);
+          if (session !== this.sessionSeq || seq !== this.indexSeq) return;
+          if (trRes.authRequired || sumRes.authRequired) {
+            authExpired = true;
+            return;
+          }
+
+          const hasContent = trRes.data.paragraphs.length > 0 || sumRes.data.length > 0;
+          let lecStatus: 'indexed' | 'empty' | 'partial' | 'failed';
+          let lecErr: string | undefined;
+          if (trRes.ok && sumRes.ok) {
+            if (hasContent) {
+              lecStatus = 'indexed';
+              indexedCount++;
+            } else {
+              lecStatus = 'empty';
+              emptyCount++;
+            }
+          } else if (trRes.ok || sumRes.ok) {
+            lecStatus = 'partial';
+            partialCount++;
+            lecErr = trRes.ok ? sumRes.error : trRes.error;
+          } else {
+            lecStatus = 'failed';
+            failedCount++;
+            lecErr = trRes.error || sumRes.error || '网络请求失败';
+          }
+
           const updated = upsertLectureInIndex(
             this.knowledgeIndex,
             {
@@ -1795,10 +2421,12 @@ class FeitianApp {
               courId: job.lec.courId,
               lectureTitle: job.lec.title,
               courBeginTime: job.lec.courBeginTime,
-              hasAi: job.lec.hasAi || tr.paragraphs.length > 0 || sum.length > 0,
+              hasAi: job.lec.hasAi || hasContent,
+              status: lecStatus,
+              error: lecErr,
             },
-            tr.paragraphs,
-            sum
+            trRes.data.paragraphs,
+            sumRes.data
           );
           dirtyCourseIds.add(job.course.teclId);
           done++;
@@ -1809,11 +2437,9 @@ class FeitianApp {
             currentCourseName: job.course.subjName,
           };
           if (done % 4 === 0 || done === jobs.length) {
-            for (const cid of dirtyCourseIds) {
-              const idxObj = this.knowledgeIndex[cid];
-              if (idxObj) void saveCourseSearchIndex(cid, idxObj);
-            }
+            const batch = [...dirtyCourseIds];
             dirtyCourseIds.clear();
+            await flushDirty(batch);
             notifyHome();
             onCourseProgress?.(
               isSingleCourse ? updated : undefined,
@@ -1824,21 +2450,46 @@ class FeitianApp {
       };
 
       await Promise.all(Array.from({ length: Math.min(concurrency, jobs.length) }, () => worker()));
-      for (const cid of dirtyCourseIds) {
-        const idxObj = this.knowledgeIndex[cid];
-        if (idxObj) await saveCourseSearchIndex(cid, idxObj);
+      if (session !== this.sessionSeq || seq !== this.indexSeq) return;
+      if (dirtyCourseIds.size > 0) {
+        const batch = [...dirtyCourseIds];
+        dirtyCourseIds.clear();
+        await flushDirty(batch);
       }
 
       this.indexingState = { running: false, done: 0, total: 0 };
       const finalSingleIdx = isSingleCourse ? this.knowledgeIndex[targetCourses[0].teclId] : undefined;
       onCourseProgress?.(finalSingleIdx, '');
       notifyHome();
-      this.toast(`已完成 ${done} 节课的知识点索引`);
-    } catch {
+
+      if (authExpired) {
+        this.toast('登录已过期，请重新登录后继续建立索引', 'warn');
+        this.screen = 'login';
+        this.render();
+        return;
+      }
+
+      const parts: string[] = [];
+      if (indexedCount > 0) parts.push(`成功 ${indexedCount} 节`);
+      if (emptyCount > 0) parts.push(`无内容 ${emptyCount} 节`);
+      if (partialCount > 0) parts.push(`部分成功 ${partialCount} 节`);
+      if (failedCount > 0) parts.push(`失败 ${failedCount} 节（可重试）`);
+      if (listFetchFailedCourses > 0) parts.push(`${listFetchFailedCourses} 门课读取失败`);
+      if (saveFailedCount > 0) parts.push(`本地保存失败 ${saveFailedCount} 门课`);
+      const tone = failedCount > 0 || saveFailedCount > 0 || partialCount > 0 || listFetchFailedCourses > 0 ? 'warn' : 'ok';
+      this.toast(`索引更新完成：${parts.join('，') || '无新增'}`, tone);
+    } catch (err) {
+      if (session !== this.sessionSeq || seq !== this.indexSeq) return;
       this.indexingState = { running: false, done: 0, total: 0 };
       onCourseProgress?.(isSingleCourse ? this.knowledgeIndex[targetCourses[0].teclId] : undefined, '');
       notifyHome();
-      this.toast('建立索引时遇到网络波动，已完成部分已保存', 'warn');
+      if (err instanceof AuthRequiredError) {
+        this.screen = 'login';
+        this.render();
+        this.toast('登录已过期，请重新登录', 'warn');
+      } else {
+        this.toast('建立索引时遇到网络波动，已完成部分已保存', 'warn');
+      }
     }
   }
 
@@ -1851,7 +2502,8 @@ class FeitianApp {
     document.title = '补天云课堂';
 
     if (this.screen === 'loading') {
-      this.homeLayer.innerHTML = `<div class="h-full w-full flex flex-col items-center justify-center bg-bg text-fg-muted text-[13px] gap-3">
+      this.homeLayer.innerHTML = `<div class="relative h-full w-full flex flex-col items-center justify-center bg-bg text-fg-muted text-[13px] gap-3">
+        <div class="absolute top-0 inset-x-0 h-10 flex items-center justify-end win-drag">${renderWinControlsHtml(false)}</div>
         <div class="w-6 h-6 rounded-full border-2 border-primary border-t-transparent animate-spin"></div>
         <span>正在连接补天云课堂...</span>
       </div>`;
@@ -1859,11 +2511,27 @@ class FeitianApp {
     }
 
     if (this.screen === 'login') {
-      renderLoginGate(this.homeLayer, themeController.getMode(), themeController.getResolved(), {
-        onOpenLogin: () => postNative({ type: 'openLogin' }),
-        onEnterDemo: () => this.enterDemoMode(false),
-        onSetTheme: (mode) => this.setTheme(mode),
-      });
+      const doneOfflineCount = this.offlineRecords.filter((r) => r.status === 'done').length;
+      const lastAcct = this.accountState?.lastActiveAccount;
+      renderLoginGate(
+        this.homeLayer,
+        themeController.getMode(),
+        themeController.getResolved(),
+        {
+          onOpenLogin: () => postNative({ type: 'openLogin' }),
+          onEnterDemo: () => void this.enterDemoMode(false),
+          onEnterOffline:
+            lastAcct?.id && doneOfflineCount > 0
+              ? () => void this.enterOfflineModeForLastAccount()
+              : undefined,
+          onSetTheme: (mode) => this.setTheme(mode),
+        },
+        {
+          offlineCount: lastAcct?.id ? doneOfflineCount : 0,
+          offlineAccountName: lastAcct?.userName,
+          networkOffline: this.networkOfflineOnBoot,
+        }
+      );
       return;
     }
 
@@ -1945,7 +2613,7 @@ class FeitianApp {
       onComplete: () => {
         if (!this.prefs.onboardingCompleted) {
           this.prefs.onboardingCompleted = true;
-          void savePrefs(this.prefs);
+          void saveSharedPrefs({ onboardingCompleted: true });
         }
       },
     });
@@ -1973,7 +2641,7 @@ class FeitianApp {
       },
       onUpdatePrefs: (patch) => {
         this.prefs = { ...this.prefs, ...patch };
-        void savePrefs(this.prefs);
+        this.persistPrefs();
         if (this.screen === 'home' && this.nav === 'settings') {
           const homeSlot = this.homeLayer.querySelector<HTMLElement>('#homeSlot');
           if (homeSlot) renderSettingsView(homeSlot, this.buildSettingsProps());
@@ -1981,9 +2649,18 @@ class FeitianApp {
         this.toast('设置已保存');
       },
       onBuildAllKnowledgeIndex: () => {
-        void this.buildKnowledgeIndexForCourses(this.courses);
+        void this.buildAllTermsKnowledgeIndex();
       },
       onClearKnowledgeIndex: () => {
+        if (this.isDemo) {
+          this.knowledgeIndex = {};
+          this.toast('演示模式：已清空演示索引（未影响真实数据）');
+          const homeSlot = this.homeLayer.querySelector<HTMLElement>('#homeSlot');
+          if (homeSlot && this.nav === 'settings') {
+            renderSettingsView(homeSlot, this.buildSettingsProps());
+          }
+          return;
+        }
         void clearSearchIndex().then((ok) => {
           if (ok) {
             this.knowledgeIndex = {};
@@ -2010,12 +2687,7 @@ class FeitianApp {
       onOpenOnboarding: () => this.openOnboarding(),
       onRelogin: () => postNative({ type: 'openLogin' }),
       onLogout: () => {
-        postNative({ type: 'logout' });
-        clearSessionCache();
-        this.destroyPlayer();
-        this.user = null;
-        this.screen = 'login';
-        this.render();
+        this.performLogout();
       },
     };
   }
@@ -2047,12 +2719,7 @@ class FeitianApp {
     });
     backdrop.querySelector('#accLogout')?.addEventListener('click', () => {
       backdrop.remove();
-      postNative({ type: 'logout' });
-      clearSessionCache();
-      this.destroyPlayer();
-      this.user = null;
-      this.screen = 'login';
-      this.render();
+      this.performLogout();
     });
   }
 }

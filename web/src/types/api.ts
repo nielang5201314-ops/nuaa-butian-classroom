@@ -71,6 +71,7 @@ export interface VodStream {
   playUrl: string;
   durationSec: number;
   isHls: boolean;
+  hasAudio?: boolean;
 }
 
 export interface VodDetail {
@@ -157,6 +158,46 @@ export interface OfflineRecord {
   receivedBytes: number;
   error?: string;
   createdAt: number;
+  courBeginTime?: string;
+  durationSec?: number;
+  primaryRole?: StreamRole;
+  secondaryRole?: StreamRole;
+  primaryHasAudio?: boolean;
+  secondaryHasAudio?: boolean;
+  primaryUrl?: string;
+  secondaryUrl?: string;
+  audioUrl?: string;
+}
+
+export interface LegacyDataSummary {
+  hasUnclaimed: boolean;
+  claimedBy?: string;
+  dismissed?: boolean;
+  notesCount: number;
+  offlineCount: number;
+  searchIndexCount: number;
+  hasLearningPrefs: boolean;
+}
+
+export interface NativeAccountInfo {
+  id: string;
+  userName: string;
+  orgaName: string;
+  updatedAt?: number;
+}
+
+export interface NativeAccountState {
+  activeUserId: string | null;
+  lastActiveAccount: NativeAccountInfo | null;
+  knownAccounts: NativeAccountInfo[];
+  legacyData: LegacyDataSummary;
+}
+
+export interface MarkdownExportResult {
+  saved: boolean;
+  cancelled?: boolean;
+  error?: string;
+  imagesCopied?: number;
 }
 
 export interface WatchProgressEntry {

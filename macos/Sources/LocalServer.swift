@@ -273,15 +273,73 @@ final class LocalServer {
     }
 
     // MARK: - Local API (/local/*)
+    private func sendStorageResult(fd: Int32, _ res: StorageApiResult) {
+        if res.ok {
+            sendJSON(fd: fd, status: res.statusCode, obj: res.body)
+        } else {
+            var errObj: [String: Any] = ["error": res.errorMessage ?? "操作失败"]
+            if let code = res.errorCode { errObj["errorCode"] = code }
+            sendJSON(fd: fd, status: res.statusCode, obj: errObj)
+        }
+    }
+
     private func handleLocalAPI(fd: Int32, method: String, path: String, query: String, headers: [String: String], body: Data) {
+        if path == "/local/account" {
+            if method == "GET" {
+                sendJSON(fd: fd, status: 200, obj: StorageManager.shared.getAccountState())
+                return
+            }
+            if method == "POST" {
+                guard let obj = (try? JSONSerialization.jsonObject(with: body)) as? [String: Any] else {
+                    sendJSON(fd: fd, status: 400, obj: ["error": "invalid json"])
+                    return
+                }
+                let userId = obj["userId"] as? String
+                let userName = obj["userName"] as? String
+                let orgaName = obj["orgaName"] as? String
+                let persistLastActive = (obj["persistLastActive"] as? Bool) ?? (userId != nil)
+                let clearLastActive = (obj["clearLastActive"] as? Bool) ?? false
+                let state = StorageManager.shared.setActiveAccount(
+                    userId: userId,
+                    userName: userName,
+                    orgaName: orgaName,
+                    persistLastActive: persistLastActive,
+                    clearLastActive: clearLastActive
+                )
+                sendJSON(fd: fd, status: 200, obj: state)
+                return
+            }
+        }
+
+        if path == "/local/legacy-data/claim" && method == "POST" {
+            sendStorageResult(fd: fd, StorageManager.shared.claimLegacyData())
+            return
+        }
+
+        if path == "/local/legacy-data/dismiss" && method == "POST" {
+            let ok = StorageManager.shared.dismissLegacyData()
+            sendJSON(fd: fd, status: ok ? 200 : 500, obj: ["ok": ok])
+            return
+        }
+
+        if path == "/local/user-data" {
+            if method == "GET" {
+                sendStorageResult(fd: fd, StorageManager.shared.readUserData())
+                return
+            }
+            if method == "PUT" || method == "POST" {
+                sendStorageResult(fd: fd, StorageManager.shared.writeUserData(body))
+                return
+            }
+        }
+
         if path == "/local/prefs" {
             if method == "GET" {
                 sendRaw(fd: fd, status: 200, contentType: "application/json; charset=utf-8", body: StorageManager.shared.readPrefs())
                 return
             }
             if method == "PUT" || method == "POST" {
-                let ok = StorageManager.shared.writePrefs(body)
-                sendJSON(fd: fd, status: ok ? 200 : 400, obj: ["ok": ok])
+                sendStorageResult(fd: fd, StorageManager.shared.writePrefs(body))
                 return
             }
         }
@@ -297,15 +355,13 @@ final class LocalServer {
         }
 
         if path == "/local/search-index" && method == "DELETE" {
-            let ok = StorageManager.shared.clearAllSearchIndices()
-            sendJSON(fd: fd, status: ok ? 200 : 500, obj: ["ok": ok])
+            sendStorageResult(fd: fd, StorageManager.shared.clearAllSearchIndices())
             return
         }
 
         if path.hasPrefix("/local/search-index/") && (method == "PUT" || method == "POST") {
             let teclId = String(path.dropFirst("/local/search-index/".count)).removingPercentEncoding ?? ""
-            let ok = StorageManager.shared.writeSearchIndex(teclId: teclId, data: body)
-            sendJSON(fd: fd, status: ok ? 200 : 400, obj: ["ok": ok])
+            sendStorageResult(fd: fd, StorageManager.shared.writeSearchIndex(teclId: teclId, data: body))
             return
         }
 
@@ -318,8 +374,7 @@ final class LocalServer {
         if path.hasPrefix("/local/notes/") {
             let courId = String(path.dropFirst("/local/notes/".count)).removingPercentEncoding ?? ""
             if method == "GET" {
-                let notes = StorageManager.shared.listNotes(courId: courId)
-                sendJSON(fd: fd, status: 200, obj: ["notes": notes])
+                sendStorageResult(fd: fd, StorageManager.shared.listNotes(courId: courId))
                 return
             }
             if method == "POST" {
@@ -327,8 +382,7 @@ final class LocalServer {
                     sendJSON(fd: fd, status: 400, obj: ["error": "invalid json"])
                     return
                 }
-                let note = StorageManager.shared.createNote(courId: courId, payload: payload)
-                sendJSON(fd: fd, status: 200, obj: ["note": note])
+                sendStorageResult(fd: fd, StorageManager.shared.createNote(courId: courId, payload: payload))
                 return
             }
             if method == "PATCH" || method == "PUT" {
@@ -338,17 +392,12 @@ final class LocalServer {
                     sendJSON(fd: fd, status: 400, obj: ["error": "invalid json"])
                     return
                 }
-                guard let updated = StorageManager.shared.updateNote(courId: courId, noteId: noteId, text: text) else {
-                    sendJSON(fd: fd, status: 404, obj: ["error": "note not found"])
-                    return
-                }
-                sendJSON(fd: fd, status: 200, obj: ["note": updated])
+                sendStorageResult(fd: fd, StorageManager.shared.updateNote(courId: courId, noteId: noteId, text: text))
                 return
             }
             if method == "DELETE" {
                 let noteId = queryParam(query, name: "id")?.removingPercentEncoding ?? ""
-                StorageManager.shared.deleteNote(courId: courId, noteId: noteId)
-                sendJSON(fd: fd, status: 200, obj: ["ok": true])
+                sendStorageResult(fd: fd, StorageManager.shared.deleteNote(courId: courId, noteId: noteId))
                 return
             }
         }
@@ -420,8 +469,9 @@ final class LocalServer {
                 return
             }
             let imageNames = (obj["imageNames"] as? [String]) ?? []
-            let saved = StorageManager.shared.saveMarkdownBundleWithPanel(defaultName: filename, content: content, imageNames: imageNames)
-            sendJSON(fd: fd, status: 200, obj: ["saved": saved])
+            let result = StorageManager.shared.saveMarkdownBundleWithPanel(defaultName: filename, content: content, imageNames: imageNames)
+            let ok = (result["saved"] as? Bool) == true || (result["cancelled"] as? Bool) == true
+            sendJSON(fd: fd, status: ok ? 200 : 500, obj: result)
             return
         }
 
@@ -487,13 +537,11 @@ final class LocalServer {
         }
 
         if path == "/local/offline/download" && method == "POST" {
-            guard let payload = (try? JSONSerialization.jsonObject(with: body)) as? [String: Any],
-                  let rec = StorageManager.shared.startOfflineDownload(payload: payload) else {
+            guard let payload = (try? JSONSerialization.jsonObject(with: body)) as? [String: Any] else {
                 sendJSON(fd: fd, status: 400, obj: ["error": "invalid offline request"])
                 return
             }
-            let data = (try? JSONEncoder().encode(["record": rec])) ?? Data("{}".utf8)
-            sendRaw(fd: fd, status: 200, contentType: "application/json; charset=utf-8", body: data)
+            sendStorageResult(fd: fd, StorageManager.shared.startOfflineDownload(payload: payload))
             return
         }
 
@@ -503,12 +551,7 @@ final class LocalServer {
                 sendJSON(fd: fd, status: 400, obj: ["error": "invalid payload"])
                 return
             }
-            guard let rec = StorageManager.shared.pauseOffline(courId: courId) else {
-                sendJSON(fd: fd, status: 404, obj: ["error": "no active download"])
-                return
-            }
-            let data = (try? JSONEncoder().encode(["record": rec])) ?? Data("{}".utf8)
-            sendRaw(fd: fd, status: 200, contentType: "application/json; charset=utf-8", body: data)
+            sendStorageResult(fd: fd, StorageManager.shared.pauseOffline(courId: courId))
             return
         }
 
@@ -518,19 +561,23 @@ final class LocalServer {
                 sendJSON(fd: fd, status: 400, obj: ["error": "invalid payload"])
                 return
             }
-            guard let rec = StorageManager.shared.resumeOffline(courId: courId) else {
-                sendJSON(fd: fd, status: 404, obj: ["error": "no paused download"])
+            sendStorageResult(fd: fd, StorageManager.shared.resumeOffline(courId: courId))
+            return
+        }
+
+        if path == "/local/offline/retry" && method == "POST" {
+            guard let payload = (try? JSONSerialization.jsonObject(with: body)) as? [String: Any],
+                  let courId = payload["courId"] as? String else {
+                sendJSON(fd: fd, status: 400, obj: ["error": "invalid payload"])
                 return
             }
-            let data = (try? JSONEncoder().encode(["record": rec])) ?? Data("{}".utf8)
-            sendRaw(fd: fd, status: 200, contentType: "application/json; charset=utf-8", body: data)
+            sendStorageResult(fd: fd, StorageManager.shared.retryOffline(courId: courId))
             return
         }
 
         if path.hasPrefix("/local/offline/") && method == "DELETE" {
             let courId = String(path.dropFirst("/local/offline/".count)).removingPercentEncoding ?? ""
-            StorageManager.shared.deleteOffline(courId: courId)
-            sendJSON(fd: fd, status: 200, obj: ["ok": true])
+            sendStorageResult(fd: fd, StorageManager.shared.deleteOffline(courId: courId))
             return
         }
 
@@ -711,6 +758,8 @@ final class LocalServer {
         case 401: reason = "Unauthorized"
         case 403: reason = "Forbidden"
         case 404: reason = "Not Found"
+        case 409: reason = "Conflict"
+        case 500: reason = "Internal Server Error"
         case 502: reason = "Bad Gateway"
         default: reason = "Error"
         }

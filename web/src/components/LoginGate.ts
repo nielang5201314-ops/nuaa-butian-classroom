@@ -1,29 +1,40 @@
-import { isWindowsPlatform } from '../services/theme.ts';
+import { isWindowsPlatform, renderWinControlsHtml } from '../services/theme.ts';
 import { icons } from './icons.ts';
 import type { ResolvedTheme, ThemeMode } from '../types/api.ts';
 
 export interface LoginGateCallbacks {
   onOpenLogin: () => void;
   onEnterDemo: () => void;
+  onEnterOffline?: () => void;
   onSetTheme: (mode: ThemeMode) => void;
+}
+
+export interface LoginGateOptions {
+  offlineCount?: number;
+  offlineAccountName?: string;
+  networkOffline?: boolean;
 }
 
 export function renderLoginGate(
   container: HTMLElement,
   _themeMode: ThemeMode,
   resolvedTheme: ResolvedTheme,
-  cb: LoginGateCallbacks
+  cb: LoginGateCallbacks,
+  opts?: LoginGateOptions
 ): void {
   const isDark = resolvedTheme === 'dark';
+  const offlineCount = opts?.offlineCount ?? 0;
+  const showOfflineBtn = offlineCount > 0 && Boolean(cb.onEnterOffline);
 
   container.innerHTML = `
     <div class="h-full w-full flex flex-col bg-bg text-fg ft-fade-in">
-      <!-- Minimal macOS title drag bar -->
-      <header class="h-12 shrink-0 flex items-center justify-end gap-1.5 px-4 mac-drag">
-        <button id="loginDarkLightBtn" type="button" class="mac-no-drag ft-press inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full text-xs font-medium text-fg-muted hover:text-fg hover:bg-surface-high transition-colors">
+      <!-- Minimal title drag bar (with A1 window controls on Windows) -->
+      <header class="h-12 shrink-0 flex items-center justify-end gap-1.5 ${isWindowsPlatform() ? 'pl-4 pr-0' : 'px-4'} mac-drag win-drag">
+        <button id="loginDarkLightBtn" type="button" class="mac-no-drag win-no-drag ft-press inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full text-xs font-medium text-fg-muted hover:text-fg hover:bg-surface-high transition-colors">
           ${isDark ? icons.moon(14) : icons.sun(14)}
           <span>${isDark ? '暗夜' : '浅色'}</span>
         </button>
+        ${renderWinControlsHtml(false)}
       </header>
 
       <!-- Centered minimalist cardless welcome -->
@@ -39,6 +50,13 @@ export function renderLoginGate(
               为南航课程回放重新设计的 ${isWindowsPlatform() ? 'Windows' : 'Mac'} 桌面播放器<br/>
               清晰双屏课件 · AI 字幕搜索 · 截图笔记 · 深浅色跟随系统
             </p>
+            ${
+              opts?.networkOffline
+                ? `<div class="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-surface-container text-warning text-[12px] font-medium mt-1">
+                    当前无法连接校园网，可观看本地已缓存课程或进入演示模式
+                  </div>`
+                : ''
+            }
           </div>
 
           <div class="pt-2 space-y-3">
@@ -46,6 +64,15 @@ export function renderLoginGate(
               ${icons.shield(16)}
               <span>南航统一身份认证登录</span>
             </button>
+
+            ${
+              showOfflineBtn
+                ? `<button id="enterOfflineBtn" type="button" class="ft-press w-full h-10 rounded-full bg-secondary-container text-primary hover:opacity-90 text-[13px] font-semibold flex items-center justify-center gap-2 transition-colors">
+                    ${icons.download(15)}
+                    <span>离线观看已缓存课程（${offlineCount} 节${opts?.offlineAccountName ? ` · ${opts.offlineAccountName}` : ''}）</span>
+                  </button>`
+                : ''
+            }
 
             <button id="enterDemoBtn" type="button" class="ft-press w-full h-10 rounded-full bg-surface-container text-fg-muted hover:text-fg hover:bg-surface-high text-[13px] font-medium transition-colors">
               先进入演示模式体验界面
@@ -62,6 +89,7 @@ export function renderLoginGate(
   `;
 
   container.querySelector('#openLoginBtn')?.addEventListener('click', cb.onOpenLogin);
+  container.querySelector('#enterOfflineBtn')?.addEventListener('click', () => cb.onEnterOffline?.());
   container.querySelector('#enterDemoBtn')?.addEventListener('click', cb.onEnterDemo);
   container.querySelector('#loginDarkLightBtn')?.addEventListener('click', () => {
     cb.onSetTheme(isDark ? 'light' : 'dark');

@@ -9,7 +9,7 @@ import type {
 } from '../types/api.ts';
 import type { IndexStats, KnowledgeIndexingState } from '../services/knowledgeSearch.ts';
 import { escapeHtml, formatBytes } from '../utils/format.ts';
-import { modKeyLabel } from '../services/theme.ts';
+import { isWindowsPlatform, modKeyLabel, renderWinControlsHtml } from '../services/theme.ts';
 import { icons } from './icons.ts';
 
 export interface SettingsViewProps {
@@ -82,7 +82,8 @@ export function updateSettingsIndexingUI(
     return false;
   }
 
-  badge.textContent = `已索引 ${indexStats.indexedLectures} / ${indexStats.totalLectures} 节 · ${indexStats.indexedCourses} / ${indexStats.totalCourses} 门课`;
+  const retryCount = indexStats.failedLectures + indexStats.partialLectures;
+  badge.textContent = `已索引 ${indexStats.indexedLectures} / ${indexStats.totalLectures} 节 · ${indexStats.indexedCourses} / ${indexStats.totalCourses} 门课${retryCount > 0 ? ` · ${retryCount} 节待重试` : ''}`;
   const pct =
     indexingState.running && indexingState.total > 0
       ? Math.min(100, Math.round((indexingState.done / indexingState.total) * 100))
@@ -122,11 +123,12 @@ export function renderSettingsView(container: HTMLElement, props: SettingsViewPr
     <div class="flex-1 min-w-0 h-full flex flex-col bg-bg overflow-hidden">
       <div class="ft-mac-drag-strip h-[26px] shrink-0 mac-drag"></div>
 
-      <header class="h-[52px] shrink-0 px-6 flex items-center justify-between gap-4">
+      <header class="${isWindowsPlatform() ? 'h-[48px] pl-6 pr-0' : 'h-[52px] px-6'} shrink-0 flex items-center justify-between gap-4 win-drag">
         <div class="flex items-center gap-2.5">
           <h1 class="text-[16px] font-semibold text-fg">设置</h1>
           <span class="px-2 py-0.5 rounded-full text-[11px] bg-surface-container text-fg-subtle">补天云课堂 v1.0</span>
         </div>
+        ${renderWinControlsHtml(false)}
       </header>
 
       <main class="flex-1 min-h-0 overflow-y-auto ft-scroll px-6 pb-10 pt-1">
@@ -238,7 +240,7 @@ export function renderSettingsView(container: HTMLElement, props: SettingsViewPr
                 <span>知识点搜索索引</span>
               </div>
               <span id="setIdxStatsBadge" class="px-2.5 py-0.5 rounded-full text-[12px] bg-surface-high text-fg-muted tabular-nums">
-                已索引 ${indexStats.indexedLectures} / ${indexStats.totalLectures} 节 · ${indexStats.indexedCourses} / ${indexStats.totalCourses} 门课
+                已索引 ${indexStats.indexedLectures} / ${indexStats.totalLectures} 节 · ${indexStats.indexedCourses} / ${indexStats.totalCourses} 门课${indexStats.failedLectures + indexStats.partialLectures > 0 ? ` · ${indexStats.failedLectures + indexStats.partialLectures} 节待重试` : ''}
               </span>
             </div>
             <p class="text-[12px] text-fg-muted leading-relaxed">

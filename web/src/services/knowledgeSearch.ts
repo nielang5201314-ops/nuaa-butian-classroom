@@ -5,11 +5,15 @@ import type {
 } from '../types/api.ts';
 import { escapeHtml, escapeRegex } from '../utils/format.ts';
 
+export type LectureIndexStatus = 'indexed' | 'empty' | 'partial' | 'failed' | 'save_failed';
+
 export interface IndexedLectureKnowledge {
   courId: string;
   title: string;
   courBeginTime: string;
   hasAi: boolean;
+  status?: LectureIndexStatus;
+  error?: string;
   summary: Array<{ title: string; content: string; timeSec: number }>;
   transcript: Array<{ timeSec: number; text: string }>;
   updatedAt: number;
@@ -42,6 +46,21 @@ export interface IndexStats {
   totalLectures: number;
   indexedCourses: number;
   totalCourses: number;
+  emptyLectures: number;
+  partialLectures: number;
+  failedLectures: number;
+}
+
+export function getLectureIndexStatus(lec?: IndexedLectureKnowledge | null): LectureIndexStatus | null {
+  if (!lec) return null;
+  if (lec.status) return lec.status;
+  if ((lec.summary?.length ?? 0) > 0 || (lec.transcript?.length ?? 0) > 0) return 'indexed';
+  return 'empty';
+}
+
+export function isLectureIndexComplete(lec?: IndexedLectureKnowledge | null): boolean {
+  const st = getLectureIndexStatus(lec);
+  return st === 'indexed' || st === 'empty';
 }
 
 export interface KnowledgeIndexingState {
@@ -297,40 +316,67 @@ export function computeIndexStats(
   indices: Record<string, CourseKnowledgeIndex>,
   teclId?: string
 ): IndexStats {
+  const tallyLectures = (idx?: CourseKnowledgeIndex) => {
+    let complete = 0;
+    let empty = 0;
+    let partial = 0;
+    let failed = 0;
+    if (!idx) return { complete, empty, partial, failed };
+    for (const lec of Object.values(idx.lectures || {})) {
+      const st = getLectureIndexStatus(lec);
+      if (st === 'indexed') complete++;
+      else if (st === 'empty') { complete++; empty++; }
+      else if (st === 'partial') partial++;
+      else if (st === 'failed' || st === 'save_failed') failed++;
+    }
+    return { complete, empty, partial, failed };
+  };
+
   if (teclId) {
     const course = courses.find((c) => c.teclId === teclId);
-    const idx = indices[teclId];
-    const indexedLectures = idx ? Object.keys(idx.lectures || {}).length : 0;
-    const totalLectures = Math.max(indexedLectures, course?.courTimes || 0);
+    const t = tallyLectures(indices[teclId]);
+    const totalLectures = Math.max(t.complete + t.partial + t.failed, course?.courTimes || 0);
     return {
-      indexedLectures,
+      indexedLectures: t.complete,
       totalLectures,
-      indexedCourses: indexedLectures > 0 ? 1 : 0,
+      indexedCourses: t.complete > 0 ? 1 : 0,
       totalCourses: 1,
+      emptyLectures: t.empty,
+      partialLectures: t.partial,
+      failedLectures: t.failed,
     };
   }
 
   let indexedLectures = 0;
   let totalLectures = 0;
   let indexedCourses = 0;
+  let emptyLectures = 0;
+  let partialLectures = 0;
+  let failedLectures = 0;
   const counted = new Set<string>();
 
   for (const c of courses) {
     counted.add(c.teclId);
-    const idx = indices[c.teclId];
-    const lecCount = idx ? Object.keys(idx.lectures || {}).length : 0;
-    indexedLectures += lecCount;
-    totalLectures += Math.max(lecCount, c.courTimes || 0);
-    if (lecCount > 0) indexedCourses++;
+    const t = tallyLectures(indices[c.teclId]);
+    indexedLectures += t.complete;
+    emptyLectures += t.empty;
+    partialLectures += t.partial;
+    failedLectures += t.failed;
+    totalLectures += Math.max(t.complete + t.partial + t.failed, c.courTimes || 0);
+    if (t.complete > 0) indexedCourses++;
   }
 
   for (const [id, idx] of Object.entries(indices)) {
     if (counted.has(id)) continue;
-    const lecCount = Object.keys(idx.lectures || {}).length;
-    if (lecCount > 0) {
-      indexedLectures += lecCount;
-      totalLectures += lecCount;
-      indexedCourses++;
+    const t = tallyLectures(idx);
+    const allCount = t.complete + t.partial + t.failed;
+    if (allCount > 0) {
+      indexedLectures += t.complete;
+      emptyLectures += t.empty;
+      partialLectures += t.partial;
+      failedLectures += t.failed;
+      totalLectures += allCount;
+      if (t.complete > 0) indexedCourses++;
     }
   }
 
@@ -339,6 +385,9 @@ export function computeIndexStats(
     totalLectures,
     indexedCourses,
     totalCourses: courses.length || indexedCourses,
+    emptyLectures,
+    partialLectures,
+    failedLectures,
   };
 }
 
@@ -352,6 +401,8 @@ export function upsertLectureInIndex(
     lectureTitle: string;
     courBeginTime: string;
     hasAi: boolean;
+    status?: LectureIndexStatus;
+    error?: string;
   },
   transcript: TranscriptLine[],
   summary: SummarySection[]
@@ -379,13 +430,20 @@ export function upsertLectureInIndex(
     }))
     .filter((t) => t.text.length > 0);
 
+  const mergedSummary = compactSummary.length > 0 ? compactSummary : (prevLec?.summary ?? []);
+  const mergedTranscript = compactTranscript.length > 0 ? compactTranscript : (prevLec?.transcript ?? []);
+  const computedStatus: LectureIndexStatus =
+    meta.status ?? (mergedSummary.length > 0 || mergedTranscript.length > 0 ? 'indexed' : 'empty');
+
   const nextLec: IndexedLectureKnowledge = {
     courId: meta.courId,
     title: meta.lectureTitle || prevLec?.title || '课程回放',
     courBeginTime: meta.courBeginTime || prevLec?.courBeginTime || '',
-    hasAi: meta.hasAi || compactSummary.length > 0 || compactTranscript.length > 0 || Boolean(prevLec?.hasAi),
-    summary: compactSummary.length > 0 ? compactSummary : (prevLec?.summary ?? []),
-    transcript: compactTranscript.length > 0 ? compactTranscript : (prevLec?.transcript ?? []),
+    hasAi: meta.hasAi || mergedSummary.length > 0 || mergedTranscript.length > 0 || Boolean(prevLec?.hasAi),
+    status: computedStatus,
+    ...(meta.error ? { error: meta.error } : {}),
+    summary: mergedSummary,
+    transcript: mergedTranscript,
     updatedAt: now,
   };
 

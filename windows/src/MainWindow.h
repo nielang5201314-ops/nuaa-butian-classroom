@@ -31,6 +31,7 @@ private:
     void drainUiTasks();
     void initWebView();
     void resizeWebView();
+    void notifyWindowState();
     void handleWebMessage(const std::string& jsonMsg);
     void openLoginWindow();
     void logoutSession();
