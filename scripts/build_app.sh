@@ -1,0 +1,45 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+ROOT="$(cd "$(dirname "$0")/.." && pwd)"
+APP_NAME="飞天云课堂.app"
+APP_DIR="$ROOT/$APP_NAME"
+BUILD_DIR="$ROOT/build"
+MACOS_BIN="$APP_DIR/Contents/MacOS/FeitianClassroom"
+RES_DIR="$APP_DIR/Contents/Resources"
+
+echo "[1/5] Building frontend (web/dist)..."
+(cd "$ROOT/web" && npm run build)
+
+echo "[2/5] Generating macOS AppIcon.icns..."
+mkdir -p "$BUILD_DIR"
+python3 "$ROOT/scripts/generate_icon.py"
+
+echo "[3/5] Preparing app bundle layout..."
+rm -rf "$APP_DIR"
+mkdir -p "$APP_DIR/Contents/MacOS" "$RES_DIR/web"
+cp "$ROOT/macos/Info.plist" "$APP_DIR/Contents/Info.plist"
+cp "$BUILD_DIR/AppIcon.icns" "$RES_DIR/AppIcon.icns"
+cp -R "$ROOT/web/dist/." "$RES_DIR/web/"
+
+echo "[4/5] Compiling native Swift shell (arm64 macOS 14+)..."
+swiftc \
+  -swift-version 5 \
+  -O \
+  -target arm64-apple-macosx14.0 \
+  -framework Cocoa \
+  -framework WebKit \
+  "$ROOT/macos/Sources/StorageManager.swift" \
+  "$ROOT/macos/Sources/LocalServer.swift" \
+  "$ROOT/macos/Sources/LoginSheet.swift" \
+  "$ROOT/macos/Sources/AppDelegate.swift" \
+  "$ROOT/macos/Sources/main.swift" \
+  -o "$MACOS_BIN"
+
+chmod +x "$MACOS_BIN"
+
+echo "[5/5] Ad-hoc signing $APP_NAME..."
+codesign --force --deep --sign - "$APP_DIR"
+codesign --verify --deep --strict "$APP_DIR"
+
+echo "✅ Done! App ready at: $APP_DIR"
