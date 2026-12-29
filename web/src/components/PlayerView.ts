@@ -123,46 +123,21 @@ export interface PlayerControllerOptions {
 function renderStageBumperInnerHtml(startedAtMs?: number): string {
   const hasStart = typeof startedAtMs === 'number' && Number.isFinite(startedAtMs);
   const elapsed = hasStart ? Math.max(0, (performance.now() - startedAtMs) / 1000) : 0;
-  const delayStyle = (periodSec: number) =>
-    hasStart ? ` style="animation-delay: -${(elapsed % periodSec).toFixed(3)}s;"` : '';
-  const barStyle = hasStart
-    ? `background: rgba(255, 255, 255, 0.55); animation-delay: -${(elapsed % 1.5).toFixed(3)}s;`
-    : `background: rgba(255, 255, 255, 0.55);`;
+  const dotDelay = (offsetSec: number) =>
+    ` style="animation-delay: -${((elapsed + offsetSec) % 1.2).toFixed(3)}s;"`;
+  const shimmerDelay = ` style="animation-delay: -${(elapsed % 1.8).toFixed(3)}s;"`;
 
   return `
-    <div class="ft-bili-float relative flex items-center justify-center"${delayStyle(2.4)}>
-      <svg width="72" height="60" viewBox="0 0 64 54" fill="none" xmlns="http://www.w3.org/2000/svg" aria-hidden="true">
-        <defs>
-          <mask id="btBumpCut">
-            <rect width="64" height="54" fill="#FFFFFF"/>
-            <path d="M18 52 C24 46 28 42 32 39" stroke="#000000" stroke-width="4.2" stroke-linecap="round"/>
-            <path d="M23.5 22.8 C23.5 20.6 26.0 19.3 27.9 20.4 L40.5 28.0 C42.4 29.1 42.3 31.8 40.3 32.8 L27.3 39.2 C25.4 40.2 23.2 38.8 23.3 36.6 Z" transform="rotate(-8 32 30)" fill="#000000"/>
-            <g transform="translate(37.5 16.5) rotate(22)">
-              <path d="M0 -4.8 L9.2 0 L0 4.8 L-9.2 0 Z" fill="#000000" stroke="#000000" stroke-width="1.4" stroke-linejoin="round"/>
-              <path d="M-4.8 1.2 L-4.8 5.0 C-2.4 7.0 2.4 7.0 4.8 5.0 L4.8 1.2 Z" fill="#000000"/>
-              <path d="M8.6 0.4 C9.6 2.8 9.6 4.8 9.2 6.8" stroke="#000000" stroke-width="1.4" stroke-linecap="round"/>
-              <circle cx="9.2" cy="7.2" r="1.4" fill="#000000"/>
-            </g>
-          </mask>
-        </defs>
-        <g mask="url(#btBumpCut)">
-          <circle cx="17" cy="36.5" r="11.5" fill="rgba(229, 232, 245, 0.85)"/>
-          <circle cx="23.5" cy="24.5" r="11" fill="rgba(229, 232, 245, 0.85)"/>
-          <circle cx="37" cy="20" r="14.5" fill="rgba(229, 232, 245, 0.85)"/>
-          <circle cx="49" cy="35.5" r="12.5" fill="rgba(229, 232, 245, 0.85)"/>
-          <rect x="17" y="29" width="32" height="19" fill="rgba(229, 232, 245, 0.85)"/>
-          <rect x="17" y="23" width="29" height="20" fill="rgba(229, 232, 245, 0.85)"/>
-        </g>
-        <path d="M25.8 25.0 C25.8 23.6 27.4 22.8 28.6 23.5 L37.8 29.0 C39.0 29.7 38.9 31.5 37.6 32.1 L28.2 36.8 C27.0 37.4 25.6 36.5 25.7 35.1 Z" transform="rotate(-8 32 30)" fill="#BDC5EE"/>
-        <g class="ft-bili-star"${delayStyle(2.0)}>
-          <path d="M56.5 3.5 C56.5 8.5 58.2 10.2 63.2 10.2 C58.2 10.2 56.5 11.9 56.5 16.9 C56.5 11.9 54.8 10.2 49.8 10.2 C54.8 10.2 56.5 8.5 56.5 3.5 Z" fill="#BDC5EE"/>
-        </g>
+    <div class="relative flex items-center justify-center">
+      <svg width="88" height="60" viewBox="0 0 96 64" fill="none" xmlns="http://www.w3.org/2000/svg" aria-hidden="true">
+        <path d="M22 56 A12 12 0 0 1 21.19 32.03 A11 11 0 0 1 37.63 20.55 A16 16 0 1 1 68.09 30.33 A13 13 0 1 1 71 56 Z" fill="#1F2024" stroke="#FFFFFF" stroke-width="4.2" stroke-linejoin="round" stroke-linecap="round"/>
+        <circle class="ft-bili-dot" cx="34" cy="40" r="3.8" fill="#FFFFFF"${dotDelay(0)}/>
+        <circle class="ft-bili-dot" cx="47" cy="40" r="3.8" fill="#FFFFFF"${dotDelay(1.0)}/>
+        <circle class="ft-bili-dot" cx="60" cy="40" r="3.8" fill="#FFFFFF"${dotDelay(0.8)}/>
+        <path d="M82 9.5 C82 14.3 83.7 16 88.5 16 C83.7 16 82 17.7 82 22.5 C82 17.7 80.3 16 75.5 16 C80.3 16 82 14.3 82 9.5 Z" fill="#FFFFFF"/>
       </svg>
     </div>
-    <div class="text-[12px] font-normal tracking-wide text-white/55">漏掉的课，补天帮你补回来</div>
-    <div class="w-24 h-[2px] rounded-full bg-white/10 overflow-hidden" aria-hidden="true">
-      <div class="ft-bumper-bar h-full w-10 rounded-full" style="${barStyle}"></div>
-    </div>
+    <div class="ft-bili-shimmer text-[15px] font-semibold tracking-[0.06em] select-none"${shimmerDelay}>漏掉的课，补天帮你补回来</div>
   `;
 }
 
@@ -196,7 +171,7 @@ export function renderPlayerLoadingShell(opts: {
 
       <div class="flex-1 min-h-0 flex overflow-hidden">
         <div class="ft-player-stage-wrap flex-1 min-w-0 min-h-0 flex flex-col px-4 pt-1.5 pb-3 overflow-hidden">
-          <div class="flex-1 min-h-0 rounded-2xl overflow-hidden shadow-md ring-1 ring-black/10 dark:ring-white/10 flex flex-col items-center justify-center gap-4" style="background: #0B0D14;">
+          <div class="flex-1 min-h-0 rounded-2xl overflow-hidden shadow-md ring-1 ring-black/10 dark:ring-white/10 flex flex-col items-center justify-center gap-3" style="background: #000000;">
             ${renderStageBumperInnerHtml()}
           </div>
         </div>
@@ -1124,7 +1099,7 @@ export class PlayerController {
                 </button>
 
                 <!-- Calm Monochrome Frosted Buffering Bumper -->
-                <div id="pStageLoading" class="${this.opts.isDemo ? 'hidden' : ''} pointer-events-none absolute inset-0 z-15 flex flex-col items-center justify-center gap-4 transition-opacity duration-200" style="background: #0B0D14;">
+                <div id="pStageLoading" class="${this.opts.isDemo ? 'hidden' : ''} pointer-events-none absolute inset-0 z-15 flex flex-col items-center justify-center gap-3 transition-opacity duration-200" style="background: #000000;">
                   ${renderStageBumperInnerHtml(this.opts.loadingStartedAt)}
                 </div>
 

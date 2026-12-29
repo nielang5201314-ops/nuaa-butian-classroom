@@ -386,10 +386,14 @@ html.dark mark.ft-mark {
   .ft-modal-backdrop,
   .ft-mini-enter,
   .ft-center-flash,
-  .ft-bili-float,
-  .ft-bili-star,
-  .ft-bumper-bar {
+  .ft-bili-dot,
+  .ft-bili-shimmer {
     animation: none !important;
+  }
+  .ft-bili-shimmer {
+    color: rgba(255, 255, 255, 0.85);
+    background-image: none;
+    -webkit-text-fill-color: rgba(255, 255, 255, 0.85);
   }
   .ft-layer,
   .ft-press,
@@ -521,33 +525,36 @@ input[type="range"].ft-range-light::-webkit-slider-thumb {
   cursor: pointer;
 }
 
-/* Polished layered buffering bumper animation */
-.ft-bili-float {
-  animation: ftBiliFloat 2.4s ease-in-out infinite;
+/* Bilibili-style monochrome buffering bumper animations */
+.ft-bili-dot {
+  animation: ftBiliDot 1.2s ease-in-out infinite;
 }
-@keyframes ftBiliFloat {
-  0%, 100% { transform: translateY(0); }
-  50% { transform: translateY(-4px); }
-}
-
-.ft-bili-star {
-  transform-box: fill-box;
-  transform-origin: center;
-  animation: ftStarPulse 2.0s ease-in-out infinite;
-}
-@keyframes ftStarPulse {
-  0%, 100% { transform: scale(0.94); opacity: 0.9; }
-  50% { transform: scale(1.08); opacity: 1; }
+@keyframes ftBiliDot {
+  0%, 100% { opacity: 0.2; }
+  28% { opacity: 1; }
+  58% { opacity: 0.2; }
 }
 
-.ft-bumper-bar {
-  animation: ftBumperSlide 1.5s cubic-bezier(0.45, 0.05, 0.55, 0.95) infinite;
+.ft-bili-shimmer {
+  color: transparent;
+  background-image: linear-gradient(
+    90deg,
+    rgba(255, 255, 255, 0.42) 0%,
+    rgba(255, 255, 255, 0.42) 34%,
+    #FFFFFF 50%,
+    rgba(255, 255, 255, 0.42) 66%,
+    rgba(255, 255, 255, 0.42) 100%
+  );
+  background-size: 260% 100%;
+  background-position: 100% 0;
+  -webkit-background-clip: text;
+  background-clip: text;
+  -webkit-text-fill-color: transparent;
+  animation: ftBiliTextSweep 1.8s linear infinite;
 }
-@keyframes ftBumperSlide {
-  0% { transform: translateX(-120%); opacity: 0; }
-  15% { opacity: 1; }
-  85% { opacity: 1; }
-  100% { transform: translateX(300%); opacity: 0; }
+@keyframes ftBiliTextSweep {
+  0% { background-position: 100% 0; }
+  100% { background-position: 0% 0; }
 }
 
 /* Native macOS fullscreen chrome tightening */
