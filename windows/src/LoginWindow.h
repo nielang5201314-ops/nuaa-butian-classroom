@@ -3,6 +3,7 @@
 #include <windows.h>
 #include <atomic>
 #include <functional>
+#include <memory>
 #include <string>
 #include "WebView2.h"
 
@@ -49,6 +50,8 @@ private:
     std::function<void()> onClose_;
     std::atomic<bool> checking_{false};
     std::atomic<bool> didFinishLogin_{false};
+    std::shared_ptr<std::atomic<bool>> alive_ = std::make_shared<std::atomic<bool>>(true);
+    std::wstring lastVerifyHint_;
     bool notifiedClose_ = false;
 };
 

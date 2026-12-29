@@ -15,6 +15,7 @@
     <img src="https://img.shields.io/github/downloads/nielang5201314-ops/nuaa-butian-classroom/total?style=flat-square&color=10B981&label=Downloads" alt="Downloads" />
   </a>
   <img src="https://img.shields.io/badge/macOS-14%2B%20Apple%20Silicon-111827?style=flat-square&logo=apple&logoColor=white" alt="macOS 14+ Apple Silicon" />
+  <img src="https://img.shields.io/badge/Windows-10%2F11%20x64-0078D4?style=flat-square&logo=windows&logoColor=white" alt="Windows 10/11 x64" />
   <img src="https://img.shields.io/badge/App%20Size-~2.6%20MB-F59E0B?style=flat-square" alt="App Size ~2.6 MB" />
   <a href="https://github.com/nielang5201314-ops/nuaa-butian-classroom/stargazers">
     <img src="https://img.shields.io/github/stars/nielang5201314-ops/nuaa-butian-classroom?style=flat-square&color=6366F1" alt="Stars" />
@@ -112,14 +113,15 @@
 
 前往 [Releases 页面](https://github.com/nielang5201314-ops/nuaa-butian-classroom/releases/latest) 获取最新版本：
 
-| 平台 | 架构 | 安装包 | 状态 |
+| 平台 | 架构 / 形态 | 安装包 | 状态 |
 | :--- | :--- | :--- | :--- |
-| **macOS 14+** | Apple Silicon (M 系列) | [`butian-classroom-v1.0-macOS.zip`](https://github.com/nielang5201314-ops/nuaa-butian-classroom/releases/download/v1.0/butian-classroom-v1.0-macOS.zip)（~1.5 MB） | ✅ 推荐 |
-| **Windows 10/11** | x64 | 暂未发布预编译包（源码已内置） | 见下方「从源码构建」 |
+| **macOS 14+** | Apple Silicon (M 系列) | [`butian-classroom-v1.0-macOS-arm64.dmg`](https://github.com/nielang5201314-ops/nuaa-butian-classroom/releases/download/v1.0/butian-classroom-v1.0-macOS-arm64.dmg) | ✅ 推荐（双击后拖入 `Applications`） |
+| **Windows 10/11** | x64 安装版 | [`butian-classroom-v1.0-Setup-win64.exe`](https://github.com/nielang5201314-ops/nuaa-butian-classroom/releases/download/v1.0/butian-classroom-v1.0-Setup-win64.exe) | ✅ 推荐（无需管理员权限） |
+| **Windows 10/11** | x64 便携版 | [`butian-classroom-v1.0-Portable-win64.zip`](https://github.com/nielang5201314-ops/nuaa-butian-classroom/releases/download/v1.0/butian-classroom-v1.0-Portable-win64.zip) | 免安装，解压即用 |
 
 ### macOS 快速上手
-1. 下载 `butian-classroom-v1.0-macOS.zip` 并解压。
-2. 将 **`补天云课堂.app`** 拖入「应用程序（Applications）」文件夹后双击启动。
+1. 下载 `butian-classroom-v1.0-macOS-arm64.dmg` 并双击打开。
+2. 将窗口中的 **`补天云课堂.app`** 拖入旁边的 **`Applications`**（应用程序）文件夹，即可在启动台打开。
 3. 点击 **「统一身份认证登录（支持 i 南航扫码）」** 登录；在校外或想先体验界面，可直接点击 **「先进入演示模式体验界面」**。
 
 > [!TIP]
@@ -127,6 +129,11 @@
 > ```bash
 > xattr -cr /Applications/补天云课堂.app
 > ```
+
+### Windows 快速上手
+1. 下载并运行 **`butian-classroom-v1.0-Setup-win64.exe`**（默认安装到当前用户目录，无需管理员权限）；免安装可解压 **`butian-classroom-v1.0-Portable-win64.zip`** 后直接运行 `补天云课堂.exe`。
+2. 首次运行若出现 SmartScreen 提示（因个人开源软件未购买商业签名证书），点击 **「更多信息 → 仍要运行」** 即可。
+3. 应用依赖系统自带的 **Microsoft Edge WebView2** 运行时（Win10/Win11 默认已安装）；若极少数精简系统缺失，安装器和软件会自动弹出微软官方下载引导。
 
 ---
 
@@ -174,7 +181,7 @@
 <details>
 <summary><b>支持 Intel 芯片 Mac 或 Windows 吗？</b></summary>
 <br />
-当前 Release v1.0 预编译包仅提供 Apple Silicon（macOS 14+）版本；Windows（C++17 + WebView2）原生外壳源码与构建脚本已内置于仓库中，有需要的用户可参照下方说明自行编译，Intel Mac 也可在本地调整编译目标后构建。
+当前 Release v1.0 已同时提供 **Apple Silicon（macOS 14+）`.dmg` 安装包** 与 **Windows 10/11 x64 安装版 `.exe` / 便携版 `.zip`**；Intel Mac 可参照下方构建说明在本地调整编译目标后自行构建。
 </details>
 
 <details>

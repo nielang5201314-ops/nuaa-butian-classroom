@@ -8,6 +8,8 @@
 #include <nlohmann/json.hpp>
 #include <algorithm>
 #include <atomic>
+#include <chrono>
+#include <condition_variable>
 
 using json = nlohmann::json;
 
@@ -30,6 +32,11 @@ MainWindow::MainWindow(std::wstring startQuery)
 }
 
 MainWindow::~MainWindow() {
+    *alive_ = false;
+    // Detach UI hooks and stop HTTP server FIRST so no worker thread touches UI/WebView during teardown
+    StorageManager::shared().setUiHooks(nullptr, nullptr, nullptr);
+    server_.stop();
+
     loginWin_.reset();
     if (pdfWebView_) {
         pdfWebView_->Release();
@@ -57,7 +64,6 @@ MainWindow::~MainWindow() {
         env_->Release();
         env_ = nullptr;
     }
-    server_.stop();
 }
 
 bool MainWindow::createAndShow() {
@@ -184,13 +190,15 @@ void MainWindow::initWebView() {
     std::wstring userDataDir = joinPath(getAppDataDir(), L"WebView2");
     ensureDir(userDataDir);
 
+    auto alive = alive_;
     auto* opts = new WebView2EnvOptions(L"--autoplay-policy=no-user-gesture-required");
     HRESULT hr = createEnvFn(
         nullptr,
         userDataDir.c_str(),
         opts,
         makeCallback<ICoreWebView2CreateCoreWebView2EnvironmentCompletedHandler, HRESULT, ICoreWebView2Environment*>(
-            [this](HRESULT envHr, ICoreWebView2Environment* env) -> HRESULT {
+            [this, alive](HRESULT envHr, ICoreWebView2Environment* env) -> HRESULT {
+                if (!alive->load()) return S_OK;
                 if (FAILED(envHr) || !env) {
                     int choice = MessageBoxW(
                         hwnd_,
@@ -210,7 +218,8 @@ void MainWindow::initWebView() {
                 env_->CreateCoreWebView2Controller(
                     hwnd_,
                     makeCallback<ICoreWebView2CreateCoreWebView2ControllerCompletedHandler, HRESULT, ICoreWebView2Controller*>(
-                        [this](HRESULT ctrlHr, ICoreWebView2Controller* ctrl) -> HRESULT {
+                        [this, alive](HRESULT ctrlHr, ICoreWebView2Controller* ctrl) -> HRESULT {
+                            if (!alive->load()) return S_OK;
                             if (FAILED(ctrlHr) || !ctrl) {
                                 MessageBoxW(hwnd_, L"创建 WebView2 控制器失败。", L"补天云课堂", MB_ICONERROR | MB_OK);
                                 PostQuitMessage(1);
@@ -233,7 +242,8 @@ void MainWindow::initWebView() {
                                 EventRegistrationToken tok{};
                                 webView_->add_WebMessageReceived(
                                     makeCallback<ICoreWebView2WebMessageReceivedEventHandler, ICoreWebView2*, ICoreWebView2WebMessageReceivedEventArgs*>(
-                                        [this](ICoreWebView2*, ICoreWebView2WebMessageReceivedEventArgs* args) -> HRESULT {
+                                        [this, alive](ICoreWebView2*, ICoreWebView2WebMessageReceivedEventArgs* args) -> HRESULT {
+                                            if (!alive->load()) return S_OK;
                                             LPWSTR rawJson = nullptr;
                                             if (SUCCEEDED(args->get_WebMessageAsJson(&rawJson)) && rawJson) {
                                                 handleWebMessage(wideToUtf8(rawJson));
@@ -241,13 +251,14 @@ void MainWindow::initWebView() {
                                             }
                                             return S_OK;
                                         }
-                                    ),
+                                    ).get(),
                                     &tok
                                 );
 
                                 webView_->add_DocumentTitleChanged(
                                     makeCallback<ICoreWebView2DocumentTitleChangedEventHandler, ICoreWebView2*, IUnknown*>(
-                                        [this](ICoreWebView2* wv, IUnknown*) -> HRESULT {
+                                        [this, alive](ICoreWebView2* wv, IUnknown*) -> HRESULT {
+                                            if (!alive->load()) return S_OK;
                                             LPWSTR title = nullptr;
                                             if (SUCCEEDED(wv->get_DocumentTitle(&title)) && title) {
                                                 SetWindowTextW(hwnd_, title);
@@ -255,14 +266,15 @@ void MainWindow::initWebView() {
                                             }
                                             return S_OK;
                                         }
-                                    ),
+                                    ).get(),
                                     &tok
                                 );
 
                                 // Intercept F11 for fullscreen toggle
                                 controller_->add_AcceleratorKeyPressed(
                                     makeCallback<ICoreWebView2AcceleratorKeyPressedEventHandler, ICoreWebView2Controller*, ICoreWebView2AcceleratorKeyPressedEventArgs*>(
-                                        [this](ICoreWebView2Controller*, ICoreWebView2AcceleratorKeyPressedEventArgs* args) -> HRESULT {
+                                        [this, alive](ICoreWebView2Controller*, ICoreWebView2AcceleratorKeyPressedEventArgs* args) -> HRESULT {
+                                            if (!alive->load()) return S_OK;
                                             COREWEBVIEW2_KEY_EVENT_KIND kind{};
                                             UINT vk = 0;
                                             args->get_KeyEventKind(&kind);
@@ -273,7 +285,7 @@ void MainWindow::initWebView() {
                                             }
                                             return S_OK;
                                         }
-                                    ),
+                                    ).get(),
                                     &tok
                                 );
 
@@ -283,11 +295,11 @@ void MainWindow::initWebView() {
                             }
                             return S_OK;
                         }
-                    )
+                    ).get()
                 );
                 return S_OK;
             }
-        )
+        ).get()
     );
     opts->Release();
 
@@ -411,7 +423,8 @@ void MainWindow::toggleFullscreen() {
     if (!hwnd_) return;
     LONG_PTR style = GetWindowLongPtrW(hwnd_, GWL_STYLE);
     if (!isFullscreen_) {
-        MONITORINFO mi{sizeof(mi)};
+        MONITORINFO mi{};
+        mi.cbSize = sizeof(mi);
         if (GetWindowPlacement(hwnd_, &savedPlacement_) &&
             GetMonitorInfoW(MonitorFromWindow(hwnd_, MONITOR_DEFAULTTOPRIMARY), &mi)) {
             isFullscreen_ = true;
@@ -437,39 +450,65 @@ void MainWindow::toggleFullscreen() {
 }
 
 bool MainWindow::printHtmlToPdfSync(const std::wstring& html, const std::wstring& destPdf) {
-    bool result = false;
-    std::atomic<bool> done{false};
+    struct PdfJobState {
+        std::wstring html;
+        std::wstring destPdf;
+        std::mutex mu;
+        std::condition_variable cv;
+        bool done = false;
+        bool result = false;
+    };
 
-    auto startOnUi = [&]() {
-        if (!env_) {
-            done = true;
+    auto state = std::make_shared<PdfJobState>();
+    state->html = html;
+    state->destPdf = destPdf;
+
+    auto finish = [](const std::shared_ptr<PdfJobState>& st, bool ok) {
+        std::lock_guard<std::mutex> lk(st->mu);
+        if (!st->done) {
+            st->result = ok;
+            st->done = true;
+            st->cv.notify_one();
+        }
+    };
+
+    auto alive = alive_;
+    dispatchUi([this, alive, state, finish]() {
+        if (!alive->load() || !env_) {
+            finish(state, false);
             return;
         }
 
-        auto runPrint = [&]() {
-            if (!pdfWebView_) {
-                done = true;
+        auto runPrint = [this, alive, state, finish]() {
+            if (!alive->load() || !pdfWebView_) {
+                finish(state, false);
                 return;
             }
             ICoreWebView2_7* wv7 = nullptr;
             if (FAILED(pdfWebView_->QueryInterface(IID_ICoreWebView2_7, reinterpret_cast<void**>(&wv7))) || !wv7) {
-                done = true;
+                finish(state, false);
                 return;
             }
 
             EventRegistrationToken navTok{};
-            auto* tokPtr = new EventRegistrationToken{};
+            auto tokHolder = std::make_shared<EventRegistrationToken>();
             pdfWebView_->add_NavigationCompleted(
                 makeCallback<ICoreWebView2NavigationCompletedEventHandler, ICoreWebView2*, ICoreWebView2NavigationCompletedEventArgs*>(
-                    [this, wv7, destPdf, &result, &done, tokPtr](ICoreWebView2*, ICoreWebView2NavigationCompletedEventArgs* args) -> HRESULT {
-                        if (pdfWebView_) pdfWebView_->remove_NavigationCompleted(*tokPtr);
-                        delete tokPtr;
+                    [this, alive, wv7, state, finish, tokHolder](ICoreWebView2*, ICoreWebView2NavigationCompletedEventArgs* args) -> HRESULT {
+                        if (alive->load() && pdfWebView_) {
+                            pdfWebView_->remove_NavigationCompleted(*tokHolder);
+                        }
+                        if (!alive->load()) {
+                            wv7->Release();
+                            finish(state, false);
+                            return S_OK;
+                        }
 
                         BOOL ok = FALSE;
                         if (args) args->get_IsSuccess(&ok);
                         if (!ok) {
                             wv7->Release();
-                            done = true;
+                            finish(state, false);
                             return S_OK;
                         }
 
@@ -484,26 +523,30 @@ bool MainWindow::printHtmlToPdfSync(const std::wstring& html, const std::wstring
                             printSettings->put_ShouldPrintHeaderAndFooter(FALSE);
                         }
 
-                        wv7->PrintToPdf(
-                            destPdf.c_str(),
+                        HRESULT prCallHr = wv7->PrintToPdf(
+                            state->destPdf.c_str(),
                             printSettings,
                             makeCallback<ICoreWebView2PrintToPdfCompletedHandler, HRESULT, BOOL>(
-                                [wv7, printSettings, &result, &done](HRESULT prHr, BOOL isSuccessful) -> HRESULT {
+                                [wv7, printSettings, state, finish](HRESULT prHr, BOOL isSuccessful) -> HRESULT {
                                     if (printSettings) printSettings->Release();
                                     wv7->Release();
-                                    result = (SUCCEEDED(prHr) && isSuccessful == TRUE);
-                                    done = true;
+                                    finish(state, SUCCEEDED(prHr) && isSuccessful == TRUE);
                                     return S_OK;
                                 }
-                            )
+                            ).get()
                         );
+                        if (FAILED(prCallHr)) {
+                            if (printSettings) printSettings->Release();
+                            wv7->Release();
+                            finish(state, false);
+                        }
                         return S_OK;
                     }
-                ),
+                ).get(),
                 &navTok
             );
-            *tokPtr = navTok;
-            pdfWebView_->NavigateToString(html.c_str());
+            *tokHolder = navTok;
+            pdfWebView_->NavigateToString(state->html.c_str());
         };
 
         if (pdfWebView_) {
@@ -521,9 +564,9 @@ bool MainWindow::printHtmlToPdfSync(const std::wstring& html, const std::wstring
         env_->CreateCoreWebView2Controller(
             pdfHostHwnd_,
             makeCallback<ICoreWebView2CreateCoreWebView2ControllerCompletedHandler, HRESULT, ICoreWebView2Controller*>(
-                [this, runPrint, &done](HRESULT hr, ICoreWebView2Controller* ctrl) -> HRESULT {
-                    if (FAILED(hr) || !ctrl) {
-                        done = true;
+                [this, alive, runPrint, state, finish](HRESULT hr, ICoreWebView2Controller* ctrl) -> HRESULT {
+                    if (!alive->load() || FAILED(hr) || !ctrl) {
+                        finish(state, false);
                         return S_OK;
                     }
                     pdfController_ = ctrl;
@@ -535,35 +578,14 @@ bool MainWindow::printHtmlToPdfSync(const std::wstring& html, const std::wstring
                     runPrint();
                     return S_OK;
                 }
-            )
+            ).get()
         );
-    };
-
-    // Wait synchronously from worker thread by pumping via UI task queue
-    dispatchUi([&]() {
-        startOnUi();
-        MSG m{};
-        DWORD deadline = GetTickCount() + 30000;
-        while (!done.load() && GetTickCount() < deadline) {
-            while (PeekMessageW(&m, nullptr, 0, 0, PM_REMOVE)) {
-                if (m.message == WM_QUIT) {
-                    PostQuitMessage(static_cast<int>(m.wParam));
-                    done = true;
-                    break;
-                }
-                TranslateMessage(&m);
-                DispatchMessageW(&m);
-            }
-            if (!done.load()) MsgWaitForMultipleObjects(0, nullptr, FALSE, 25, QS_ALLINPUT);
-        }
     });
 
-    // Wait for completion on caller (worker) thread
-    DWORD deadline = GetTickCount() + 35000;
-    while (!done.load() && GetTickCount() < deadline) {
-        Sleep(25);
-    }
-    return result;
+    // Pure worker-thread wait (UI thread keeps pumping normally without nested PeekMessage loop)
+    std::unique_lock<std::mutex> lk(state->mu);
+    state->cv.wait_for(lk, std::chrono::seconds(30), [&]() { return state->done; });
+    return state->done && state->result;
 }
 
 LRESULT CALLBACK MainWindow::wndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
@@ -617,9 +639,8 @@ LRESULT MainWindow::handleMessage(UINT msg, WPARAM wp, LPARAM lp) {
         return DefWindowProcW(hwnd_, msg, wp, lp);
 
     case WM_DESTROY:
-        if (hwnd_) {
-            PostQuitMessage(0);
-        }
+        hwnd_ = nullptr;
+        PostQuitMessage(0);
         return 0;
 
     default:

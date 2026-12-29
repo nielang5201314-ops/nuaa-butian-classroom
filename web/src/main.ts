@@ -77,7 +77,7 @@ import { postNative, themeController, themeModeLabel } from './services/theme.ts
 import { renderLoginGate } from './components/LoginGate.ts';
 import { renderRail } from './components/Rail.ts';
 import { renderHomeView, updateHomeMain } from './components/HomeView.ts';
-import { renderSettingsView, type SettingsViewProps } from './components/SettingsView.ts';
+import { renderSettingsView, updateSettingsIndexingUI, type SettingsViewProps } from './components/SettingsView.ts';
 import { openOnboardingModal } from './components/OnboardingModal.ts';
 import { PlayerController, renderPlayerLoadingShell } from './components/PlayerView.ts';
 
@@ -1723,9 +1723,19 @@ class FeitianApp {
         const homeSlot = this.homeLayer.querySelector<HTMLElement>('#homeSlot');
         if (!homeSlot) return;
         if (this.nav === 'courses') {
-          this.refreshHomeMainOnly(homeSlot);
+          // Only update #homeMain when the knowledge search section is actually visible
+          if (this.searchQuery.trim().length >= 2) {
+            this.refreshHomeMainOnly(homeSlot, false);
+          }
         } else if (this.nav === 'settings') {
-          renderSettingsView(homeSlot, this.buildSettingsProps());
+          const updated = updateSettingsIndexingUI(
+            homeSlot,
+            computeIndexStats(this.courses, this.knowledgeIndex),
+            this.indexingState
+          );
+          if (!updated) {
+            renderSettingsView(homeSlot, this.buildSettingsProps());
+          }
         }
       }
     };
@@ -1832,8 +1842,8 @@ class FeitianApp {
     }
   }
 
-  private refreshHomeMainOnly(homeSlot: HTMLElement): void {
-    updateHomeMain(homeSlot, this.buildHomeProps());
+  private refreshHomeMainOnly(homeSlot: HTMLElement, animateCards = false): void {
+    updateHomeMain(homeSlot, this.buildHomeProps(), animateCards);
   }
 
   private render(): void {

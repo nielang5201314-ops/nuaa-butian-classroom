@@ -74,6 +74,7 @@ LoginWindow::LoginWindow(
 }
 
 LoginWindow::~LoginWindow() {
+    *alive_ = false;
     if (hwnd_) {
         KillTimer(hwnd_, kPollTimerId);
         DestroyWindow(hwnd_);
@@ -163,10 +164,12 @@ void LoginWindow::setHint(const std::wstring& text) {
 
 void LoginWindow::attachWebView() {
     if (!env_ || !hwnd_) return;
+    auto alive = alive_;
     env_->CreateCoreWebView2Controller(
         hwnd_,
         makeCallback<ICoreWebView2CreateCoreWebView2ControllerCompletedHandler, HRESULT, ICoreWebView2Controller*>(
-            [this](HRESULT hr, ICoreWebView2Controller* ctrl) -> HRESULT {
+            [this, alive](HRESULT hr, ICoreWebView2Controller* ctrl) -> HRESULT {
+                if (!alive->load()) return S_OK;
                 if (FAILED(hr) || !ctrl) {
                     setHint(L"登录窗口初始化失败");
                     return S_OK;
@@ -181,7 +184,8 @@ void LoginWindow::attachWebView() {
                     // Keep SSO / QR popups inside the same login window
                     webView_->add_NewWindowRequested(
                         makeCallback<ICoreWebView2NewWindowRequestedEventHandler, ICoreWebView2*, ICoreWebView2NewWindowRequestedEventArgs*>(
-                            [this](ICoreWebView2*, ICoreWebView2NewWindowRequestedEventArgs* args) -> HRESULT {
+                            [this, alive](ICoreWebView2*, ICoreWebView2NewWindowRequestedEventArgs* args) -> HRESULT {
+                                if (!alive->load()) return S_OK;
                                 LPWSTR uri = nullptr;
                                 if (SUCCEEDED(args->get_Uri(&uri)) && uri) {
                                     args->put_Handled(TRUE);
@@ -190,13 +194,14 @@ void LoginWindow::attachWebView() {
                                 }
                                 return S_OK;
                             }
-                        ),
+                        ).get(),
                         &tok
                     );
 
                     webView_->add_NavigationCompleted(
                         makeCallback<ICoreWebView2NavigationCompletedEventHandler, ICoreWebView2*, ICoreWebView2NavigationCompletedEventArgs*>(
-                            [this](ICoreWebView2*, ICoreWebView2NavigationCompletedEventArgs*) -> HRESULT {
+                            [this, alive](ICoreWebView2*, ICoreWebView2NavigationCompletedEventArgs*) -> HRESULT {
+                                if (!alive->load()) return S_OK;
                                 if (!didFinishLogin_ && webView_) {
                                     LPWSTR src = nullptr;
                                     if (SUCCEEDED(webView_->get_Source(&src)) && src) {
@@ -209,7 +214,7 @@ void LoginWindow::attachWebView() {
                                 }
                                 return S_OK;
                             }
-                        ),
+                        ).get(),
                         &tok
                     );
 
@@ -217,8 +222,12 @@ void LoginWindow::attachWebView() {
                 }
                 return S_OK;
             }
-        )
+        ).get()
     );
+}
+
+static void writeLoginDebugLog(const std::string& content) {
+    writeFileAtomic(joinPath(getAppDataDir(), L"login_debug.log"), content);
 }
 
 void LoginWindow::syncCookiesAndVerify() {
@@ -233,22 +242,29 @@ void LoginWindow::syncCookiesAndVerify() {
     if (FAILED(hr) || !cm) return;
 
     checking_ = true;
-    setHint(L"正在验证登录状态...");
+    setHint(lastVerifyHint_.empty() ? L"正在同步登录状态..." : lastVerifyHint_);
 
+    auto alive = alive_;
+    // Empty URI returns ALL cookies across ALL paths and *.nuaa.edu.cn subdomains (matching macOS getAllCookies)
     cm->GetCookies(
-        L"https://ft.nuaa.edu.cn",
+        L"",
         makeCallback<ICoreWebView2GetCookiesCompletedHandler, HRESULT, ICoreWebView2CookieList*>(
-            [this](HRESULT getHr, ICoreWebView2CookieList* list) -> HRESULT {
+            [this, alive](HRESULT getHr, ICoreWebView2CookieList* list) -> HRESULT {
+                if (!alive->load()) return S_OK;
                 std::vector<StoredCookie> captured;
+                std::string diag;
+                diag += "time=" + formatCurrentDateTime() + "\n";
+                diag += "getCookiesHr=" + std::to_string(static_cast<long>(getHr)) + "\n";
+                UINT totalCount = 0;
+
                 if (SUCCEEDED(getHr) && list) {
-                    UINT count = 0;
-                    list->get_Count(&count);
-                    for (UINT i = 0; i < count; ++i) {
+                    list->get_Count(&totalCount);
+                    for (UINT i = 0; i < totalCount; ++i) {
                         ICoreWebView2Cookie* c = nullptr;
                         if (SUCCEEDED(list->GetValueAtIndex(i, &c)) && c) {
                             LPWSTR name = nullptr, val = nullptr, dom = nullptr, path = nullptr;
                             double exp = 0;
-                            BOOL isSec = FALSE, isHttp = FALSE;
+                            BOOL isSec = FALSE, isHttp = FALSE, isSession = FALSE;
                             c->get_Name(&name);
                             c->get_Value(&val);
                             c->get_Domain(&dom);
@@ -256,13 +272,14 @@ void LoginWindow::syncCookiesAndVerify() {
                             c->get_Expires(&exp);
                             c->get_IsSecure(&isSec);
                             c->get_IsHttpOnly(&isHttp);
+                            c->get_IsSession(&isSession);
 
                             StoredCookie sc;
                             if (name) sc.name = wideToUtf8(name);
                             if (val) sc.value = wideToUtf8(val);
                             if (dom) sc.domain = wideToUtf8(dom);
                             if (path) sc.path = wideToUtf8(path);
-                            sc.expiresUnix = (exp > 0) ? static_cast<int64_t>(exp) : 0;
+                            sc.expiresUnix = (isSession == TRUE || exp <= 0) ? 0 : static_cast<int64_t>(exp);
                             sc.secure = (isSec == TRUE);
                             sc.httpOnly = (isHttp == TRUE);
 
@@ -274,20 +291,27 @@ void LoginWindow::syncCookiesAndVerify() {
 
                             std::string dClean = (!sc.domain.empty() && sc.domain[0] == '.') ? sc.domain.substr(1) : sc.domain;
                             if (!sc.name.empty() && isAllowedNuaaHost(dClean)) {
+                                diag += "cookie: " + sc.name + " domain=" + sc.domain + " path=" + sc.path +
+                                        " session=" + (isSession ? "1" : "0") + " sec=" + (sc.secure ? "1" : "0") + "\n";
                                 captured.push_back(std::move(sc));
                             }
                         }
                     }
                 }
+                diag += "totalCookies=" + std::to_string(totalCount) + " nuaaCookies=" + std::to_string(captured.size()) + "\n";
+
                 if (!captured.empty()) {
                     CookieStore::shared().updateCookies(captured);
                 }
 
                 HWND targetHwnd = hwnd_;
-                std::thread([targetHwnd]() {
+                std::thread([targetHwnd, diag, alive]() mutable {
                     bool ok = false;
+                    std::wstring failHint;
                     std::string cookie = CookieStore::shared().headerForUrl("ft.nuaa.edu.cn", "/jy-application-resourcemanage/v1/currentuser", true);
+                    diag += "headerEmpty=" + std::string(cookie.empty() ? "1" : "0") + "\n";
                     if (!cookie.empty()) {
+                        // Follow redirects (matching macOS URLSession.shared)
                         SimpleHttpResponse res = winHttpRequest(
                             "GET",
                             "https://ft.nuaa.edu.cn/jy-application-resourcemanage/v1/currentuser",
@@ -297,25 +321,52 @@ void LoginWindow::syncCookiesAndVerify() {
                                 {"Cookie", cookie},
                             },
                             "",
-                            true,
+                            false,
                             15000
                         );
+                        if (!res.setCookies.empty()) {
+                            CookieStore::shared().updateFromSetCookieHeaders("ft.nuaa.edu.cn", res.setCookies);
+                        }
+                        diag += "verifyOk=" + std::string(res.ok ? "1" : "0") +
+                                " status=" + std::to_string(res.status) +
+                                " contentType=" + res.contentType +
+                                " bodyLen=" + std::to_string(res.body.size());
+                        if (!res.error.empty()) diag += " err=" + res.error;
+                        if (!res.location.empty()) diag += " loc=" + res.location;
+                        diag += "\n";
+
                         if (res.ok && res.status == 200 && !res.body.empty()) {
                             try {
                                 json j = json::parse(res.body);
                                 if (j.contains("data") && j["data"].is_object() && j["data"].contains("id") && !j["data"]["id"].is_null()) {
                                     ok = true;
+                                } else {
+                                    failHint = L"等待登录验证 (data缺失)";
                                 }
-                            } catch (...) {}
+                            } catch (...) {
+                                failHint = L"等待登录验证 (响应非JSON)";
+                            }
+                        } else if (!res.ok) {
+                            failHint = L"等待登录验证 (" + utf8ToWide(res.error) + L")";
+                        } else {
+                            failHint = L"等待登录验证 (HTTP " + std::to_wstring(res.status) + L")";
                         }
+                    } else {
+                        failHint = L"等待学校会话 Cookie...";
                     }
-                    if (IsWindow(targetHwnd)) {
-                        PostMessageW(targetHwnd, WM_LOGIN_VERIFY_DONE, ok ? 1 : 0, 0);
+                    diag += "result=" + std::string(ok ? "OK" : "WAIT") + "\n";
+                    writeLoginDebugLog(diag);
+
+                    if (alive->load() && IsWindow(targetHwnd)) {
+                        auto* hintCopy = failHint.empty() ? nullptr : new std::wstring(std::move(failHint));
+                        if (!PostMessageW(targetHwnd, WM_LOGIN_VERIFY_DONE, ok ? 1 : 0, reinterpret_cast<LPARAM>(hintCopy))) {
+                            delete hintCopy;
+                        }
                     }
                 }).detach();
                 return S_OK;
             }
-        )
+        ).get()
     );
     cm->Release();
 }
@@ -386,6 +437,7 @@ LRESULT LoginWindow::handleMessage(UINT msg, WPARAM wp, LPARAM lp) {
 
     case WM_LOGIN_VERIFY_DONE: {
         checking_ = false;
+        std::unique_ptr<std::wstring> hintPtr(reinterpret_cast<std::wstring*>(lp));
         bool ok = (wp == 1);
         if (ok && !didFinishLogin_) {
             didFinishLogin_ = true;
@@ -396,7 +448,12 @@ LRESULT LoginWindow::handleMessage(UINT msg, WPARAM wp, LPARAM lp) {
             hwnd_ = nullptr;
             if (cb) cb();
         } else if (!didFinishLogin_) {
-            setHint(L"登录成功后将自动跳转");
+            if (hintPtr && !hintPtr->empty()) {
+                lastVerifyHint_ = *hintPtr;
+                setHint(lastVerifyHint_);
+            } else {
+                setHint(L"登录成功后将自动跳转");
+            }
         }
         return 0;
     }

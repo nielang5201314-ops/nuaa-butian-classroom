@@ -427,17 +427,43 @@ bool transcodeVideo(
 
         if (FAILED(writer->BeginWriting())) break;
 
+        // Discover real 0-based stream indices so MF_SOURCE_READER_ANY_STREAM routes samples accurately
+        DWORD actualVideoIdx = static_cast<DWORD>(~0u);
+        DWORD actualAudioIdx = static_cast<DWORD>(~0u);
+        if (audioSrcReader == vReader && writeAudio) {
+            for (DWORD sIdx = 0; ; ++sIdx) {
+                IMFMediaType* mt = nullptr;
+                HRESULT ghr = vReader->GetNativeMediaType(sIdx, 0, &mt);
+                if (ghr == MF_E_INVALIDSTREAMNUMBER) break;
+                if (SUCCEEDED(ghr) && mt) {
+                    GUID major{};
+                    if (SUCCEEDED(mt->GetGUID(MF_MT_MAJOR_TYPE, &major))) {
+                        if (major == MFMediaType_Video && actualVideoIdx == static_cast<DWORD>(~0u)) {
+                            actualVideoIdx = sIdx;
+                        } else if (major == MFMediaType_Audio && actualAudioIdx == static_cast<DWORD>(~0u)) {
+                            actualAudioIdx = sIdx;
+                        }
+                    }
+                    safeRelease(mt);
+                }
+            }
+            if (actualVideoIdx == static_cast<DWORD>(~0u)) break;
+        }
+
         double durationSec = std::max(1.0, getDurationSeconds(vReader));
         int64_t duration100ns = static_cast<int64_t>(durationSec * 10000000.0);
         int64_t lastReported = 0;
 
+        bool useAnyStream = (audioSrcReader == vReader && writeAudio && actualAudioIdx != static_cast<DWORD>(~0u));
         bool vEof = false;
-        bool aEof = !writeAudio || (audioSrcReader == vReader);
-        while (!vEof || (!useSeparateAudio && !aEof)) {
+        bool aEof = !useAnyStream;
+        while (!vEof || !aEof) {
             DWORD streamIdx = 0, flags = 0;
             LONGLONG ts = 0;
             IMFSample* sample = nullptr;
-            DWORD target = (audioSrcReader == vReader && writeAudio) ? static_cast<DWORD>(MF_SOURCE_READER_ANY_STREAM) : static_cast<DWORD>(MF_SOURCE_READER_FIRST_VIDEO_STREAM);
+            DWORD target = useAnyStream
+                ? static_cast<DWORD>(MF_SOURCE_READER_ANY_STREAM)
+                : static_cast<DWORD>(MF_SOURCE_READER_FIRST_VIDEO_STREAM);
             HRESULT hr = vReader->ReadSample(target, 0, &streamIdx, &flags, &ts, &sample);
             if (FAILED(hr)) {
                 safeRelease(sample);
@@ -445,23 +471,25 @@ bool transcodeVideo(
             }
             if (flags & MF_SOURCE_READERF_ENDOFSTREAM) {
                 safeRelease(sample);
-                if (target == static_cast<DWORD>(MF_SOURCE_READER_ANY_STREAM)) {
-                    vEof = true;
-                    aEof = true;
+                if (useAnyStream) {
+                    if (streamIdx == actualVideoIdx) vEof = true;
+                    else if (streamIdx == actualAudioIdx) aEof = true;
+                    else { vEof = true; aEof = true; }
+                    continue;
                 } else {
                     vEof = true;
+                    break;
                 }
-                break;
             }
             if (!sample) continue;
-            if (target == static_cast<DWORD>(MF_SOURCE_READER_ANY_STREAM)) {
-                if (streamIdx == MF_SOURCE_READER_FIRST_VIDEO_STREAM) {
+            if (useAnyStream) {
+                if (streamIdx == actualVideoIdx) {
                     writer->WriteSample(vOutIdx, sample);
                     if (onProgress && ts - lastReported > 5000000LL) {
                         lastReported = ts;
                         onProgress(std::min(0.99, std::max(0.0, static_cast<double>(ts) / duration100ns)));
                     }
-                } else if (streamIdx == MF_SOURCE_READER_FIRST_AUDIO_STREAM && writeAudio) {
+                } else if (streamIdx == actualAudioIdx) {
                     writer->WriteSample(aOutIdx, sample);
                 }
             } else {

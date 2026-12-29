@@ -37,6 +37,10 @@ struct OfflineRecord {
     int64_t receivedBytes = 0;
     std::string error;
     double createdAt = 0.0;
+    // Persisted for resuming paused/interrupted downloads across app restarts
+    std::string primaryUrl;
+    std::string secondaryUrl;
+    std::string audioUrl;
 
     nlohmann::json toJson() const;
     static OfflineRecord fromJson(const nlohmann::json& j);
@@ -127,6 +131,7 @@ private:
         std::atomic<bool> paused{false};
         std::atomic<bool> cancelled{false};
         std::atomic<bool> failed{false};
+        std::mutex workerMu; // serializes pause -> rapid resume so .part files never hit sharing violation
         std::mutex mu;
         bool primaryDone = false;
         bool secondaryDone = false;

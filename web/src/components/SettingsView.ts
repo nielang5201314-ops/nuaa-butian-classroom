@@ -65,6 +65,40 @@ function toggleRow(id: string, title: string, desc: string, checked: boolean): s
   `;
 }
 
+export function updateSettingsIndexingUI(
+  container: HTMLElement,
+  indexStats: IndexStats,
+  indexingState: KnowledgeIndexingState
+): boolean {
+  const badge = container.querySelector<HTMLElement>('#setIdxStatsBadge');
+  const wrap = container.querySelector<HTMLElement>('#setIdxProgressWrap');
+  const label = container.querySelector<HTMLElement>('#setIdxProgressLabel');
+  const pctEl = container.querySelector<HTMLElement>('#setIdxProgressPct');
+  const bar = container.querySelector<HTMLElement>('#setIdxProgressBar');
+  const buildBtn = container.querySelector<HTMLButtonElement>('#setBuildIdxBtn');
+  const buildLabel = container.querySelector<HTMLElement>('#setBuildIdxLabel');
+  const clearBtn = container.querySelector<HTMLButtonElement>('#setClearIdxBtn');
+  if (!badge || !wrap || !label || !pctEl || !bar || !buildBtn || !buildLabel || !clearBtn) {
+    return false;
+  }
+
+  badge.textContent = `已索引 ${indexStats.indexedLectures} / ${indexStats.totalLectures} 节 · ${indexStats.indexedCourses} / ${indexStats.totalCourses} 门课`;
+  const pct =
+    indexingState.running && indexingState.total > 0
+      ? Math.min(100, Math.round((indexingState.done / indexingState.total) * 100))
+      : 0;
+  wrap.classList.toggle('hidden', !indexingState.running);
+  if (indexingState.running) {
+    label.textContent = `正在索引 ${indexingState.done} / ${indexingState.total}${indexingState.currentCourseName ? ` · ${indexingState.currentCourseName}` : ''}`;
+    pctEl.textContent = `${pct}%`;
+    bar.style.width = `${pct}%`;
+  }
+  buildBtn.disabled = indexingState.running;
+  buildLabel.textContent = indexStats.indexedLectures > 0 ? '更新全部课程索引' : '建立全部课程索引';
+  clearBtn.disabled = indexingState.running || indexStats.indexedLectures === 0;
+  return true;
+}
+
 export function renderSettingsView(container: HTMLElement, props: SettingsViewProps): void {
   const { prefs, indexStats, indexingState } = props;
   const pct =
@@ -203,28 +237,24 @@ export function renderSettingsView(container: HTMLElement, props: SettingsViewPr
                 ${icons.sparkles(16)}
                 <span>知识点搜索索引</span>
               </div>
-              <span class="px-2.5 py-0.5 rounded-full text-[12px] bg-surface-high text-fg-muted tabular-nums">
+              <span id="setIdxStatsBadge" class="px-2.5 py-0.5 rounded-full text-[12px] bg-surface-high text-fg-muted tabular-nums">
                 已索引 ${indexStats.indexedLectures} / ${indexStats.totalLectures} 节 · ${indexStats.indexedCourses} / ${indexStats.totalCourses} 门课
               </span>
             </div>
             <p class="text-[12px] text-fg-muted leading-relaxed">
               索引仅保存在本机，用于首页和播放页快速检索知识点所在的课次与时间点。平时播放课程时也会自动增量收录。
             </p>
-            ${
-              indexingState.running
-                ? `<div class="space-y-2">
-                    <div class="flex items-center justify-between text-[12px] text-primary tabular-nums">
-                      <span>正在索引 ${indexingState.done} / ${indexingState.total}${indexingState.currentCourseName ? ` · ${escapeHtml(indexingState.currentCourseName)}` : ''}</span>
-                      <span>${pct}%</span>
-                    </div>
-                    <div class="h-[4px] rounded-full overflow-hidden bg-surface-highest"><div class="h-full bg-primary transition-all duration-200" style="width:${pct}%;"></div></div>
-                  </div>`
-                : ''
-            }
+            <div id="setIdxProgressWrap" class="space-y-2 ${indexingState.running ? '' : 'hidden'}">
+              <div class="flex items-center justify-between text-[12px] text-primary tabular-nums">
+                <span id="setIdxProgressLabel">正在索引 ${indexingState.done} / ${indexingState.total}${indexingState.currentCourseName ? ` · ${escapeHtml(indexingState.currentCourseName)}` : ''}</span>
+                <span id="setIdxProgressPct">${pct}%</span>
+              </div>
+              <div class="h-[4px] rounded-full overflow-hidden bg-surface-highest"><div id="setIdxProgressBar" class="h-full bg-primary transition-all duration-200" style="width:${pct}%;"></div></div>
+            </div>
             <div class="flex flex-wrap items-center gap-2.5">
               <button id="setBuildIdxBtn" type="button" ${indexingState.running ? 'disabled' : ''} class="ft-press inline-flex items-center gap-1.5 px-4 py-1.5 rounded-full bg-primary text-primary-fg text-[12px] font-semibold hover:opacity-90 disabled:opacity-45 disabled:cursor-not-allowed">
                 ${icons.refresh(13)}
-                <span>${indexStats.indexedLectures > 0 ? '更新全部课程索引' : '建立全部课程索引'}</span>
+                <span id="setBuildIdxLabel">${indexStats.indexedLectures > 0 ? '更新全部课程索引' : '建立全部课程索引'}</span>
               </button>
               <button id="setClearIdxBtn" type="button" ${indexingState.running || indexStats.indexedLectures === 0 ? 'disabled' : ''} class="ft-press inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-full bg-surface-low border border-hairline text-danger text-[12px] font-medium hover:bg-surface-high disabled:opacity-40 disabled:cursor-not-allowed">
                 ${icons.trash(13)}

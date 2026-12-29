@@ -42,6 +42,24 @@ VIAddVersionKey /LANG=${LANG_SIMPCHINESE} "CompanyName" "${APP_PUBLISHER}"
 VIAddVersionKey /LANG=${LANG_SIMPCHINESE} "FileDescription" "${APP_NAME} Windows 安装程序"
 VIAddVersionKey /LANG=${LANG_SIMPCHINESE} "FileVersion" "${APP_VERSION}"
 VIAddVersionKey /LANG=${LANG_SIMPCHINESE} "ProductVersion" "${APP_VERSION}"
+VIAddVersionKey /LANG=${LANG_SIMPCHINESE} "LegalCopyright" "${APP_PUBLISHER}"
+
+Function CloseRunningApp
+  FindWindow $0 "ButianCloudClassroomWindowClass" ""
+  ${If} $0 != 0
+    ; Send WM_CLOSE (0x0010 = 16) so the running instance closes gracefully
+    SendMessage $0 16 0 0
+    Sleep 800
+  ${EndIf}
+FunctionEnd
+
+Function un.CloseRunningApp
+  FindWindow $0 "ButianCloudClassroomWindowClass" ""
+  ${If} $0 != 0
+    SendMessage $0 16 0 0
+    Sleep 800
+  ${EndIf}
+FunctionEnd
 
 Function .onInit
   SetRegView 64
@@ -61,6 +79,7 @@ Function .onInit
 FunctionEnd
 
 Section "主程序" SecMain
+  Call CloseRunningApp
   SetOutPath "$INSTDIR"
   File "..\build\win64\${APP_EXE}"
   File "..\build\win64\WebView2Loader.dll"
@@ -88,6 +107,7 @@ Section "主程序" SecMain
 SectionEnd
 
 Section "Uninstall"
+  Call un.CloseRunningApp
   Delete "$DESKTOP\${APP_NAME}.lnk"
   RMDir /r "$SMPROGRAMS\${APP_NAME}"
 

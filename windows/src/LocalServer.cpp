@@ -258,29 +258,9 @@ void LocalServer::handleMediaStream(SOCKET s, const HttpRequest& req, const std:
         return;
     }
 
-    HINTERNET hSession = WinHttpOpen(L"ButianCloudClassroom/1.0", WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY, WINHTTP_NO_PROXY_NAME, WINHTTP_NO_PROXY_BYPASS, 0);
-    if (!hSession) {
-        sendJson(s, 502, R"({"error":"session failed"})", isHead);
-        return;
-    }
-    WinHttpSetTimeouts(hSession, 30000, 30000, 30000, 60000);
-
-    HINTERNET hConnect = WinHttpConnect(hSession, utf8ToWide(parsed.host).c_str(), parsed.port, 0);
-    if (!hConnect) {
-        WinHttpCloseHandle(hSession);
-        sendJson(s, 502, R"({"error":"connect failed"})", isHead);
-        return;
-    }
-
-    DWORD flags = parsed.isHttps ? WINHTTP_FLAG_SECURE : 0;
-    HINTERNET hReq = WinHttpOpenRequest(hConnect, isHead ? L"HEAD" : L"GET", utf8ToWide(parsed.pathAndQuery).c_str(), nullptr, WINHTTP_NO_REFERER, WINHTTP_DEFAULT_ACCEPT_TYPES, flags);
-    if (!hReq) {
-        WinHttpCloseHandle(hConnect);
-        WinHttpCloseHandle(hSession);
-        sendJson(s, 502, R"({"error":"request failed"})", isHead);
-        return;
-    }
-
+    HINTERNET hSession = nullptr;
+    HINTERNET hConnect = nullptr;
+    HINTERNET hReq = nullptr;
     std::wstring hdrs = L"Referer: https://ft.nuaa.edu.cn/\r\n";
     if (auto it = req.headers.find("range"); it != req.headers.end()) {
         hdrs += L"Range: " + utf8ToWide(it->second) + L"\r\n";
@@ -290,11 +270,46 @@ void LocalServer::handleMediaStream(SOCKET s, const HttpRequest& req, const std:
         hdrs += L"Cookie: " + utf8ToWide(cookie) + L"\r\n";
     }
 
-    if (!WinHttpSendRequest(hReq, hdrs.c_str(), static_cast<DWORD>(-1L), WINHTTP_NO_REQUEST_DATA, 0, 0, 0) ||
-        !WinHttpReceiveResponse(hReq, nullptr)) {
+    bool connected = false;
+    for (DWORD accessType : {static_cast<DWORD>(WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY), static_cast<DWORD>(WINHTTP_ACCESS_TYPE_NO_PROXY)}) {
+        hSession = WinHttpOpen(browserUserAgent(), accessType, WINHTTP_NO_PROXY_NAME, WINHTTP_NO_PROXY_BYPASS, 0);
+        if (!hSession) continue;
+        WinHttpSetTimeouts(hSession, 30000, 30000, 30000, 60000);
+
+        hConnect = WinHttpConnect(hSession, utf8ToWide(parsed.host).c_str(), parsed.port, 0);
+        if (!hConnect) {
+            WinHttpCloseHandle(hSession);
+            hSession = nullptr;
+            continue;
+        }
+
+        DWORD flags = parsed.isHttps ? WINHTTP_FLAG_SECURE : 0;
+        hReq = WinHttpOpenRequest(hConnect, isHead ? L"HEAD" : L"GET", utf8ToWide(parsed.pathAndQuery).c_str(), nullptr, WINHTTP_NO_REFERER, WINHTTP_DEFAULT_ACCEPT_TYPES, flags);
+        if (!hReq) {
+            WinHttpCloseHandle(hConnect);
+            WinHttpCloseHandle(hSession);
+            hConnect = nullptr;
+            hSession = nullptr;
+            continue;
+        }
+
+        DWORD disableFlags = WINHTTP_DISABLE_COOKIES;
+        WinHttpSetOption(hReq, WINHTTP_OPTION_DISABLE_FEATURE, &disableFlags, sizeof(disableFlags));
+
+        if (WinHttpSendRequest(hReq, hdrs.c_str(), static_cast<DWORD>(-1L), WINHTTP_NO_REQUEST_DATA, 0, 0, 0) &&
+            WinHttpReceiveResponse(hReq, nullptr)) {
+            connected = true;
+            break;
+        }
         WinHttpCloseHandle(hReq);
         WinHttpCloseHandle(hConnect);
         WinHttpCloseHandle(hSession);
+        hReq = nullptr;
+        hConnect = nullptr;
+        hSession = nullptr;
+    }
+
+    if (!connected) {
         sendJson(s, 502, R"({"error":"stream failed"})", isHead);
         return;
     }
@@ -643,10 +658,14 @@ void LocalServer::serveLocalVideoWithRange(SOCKET s, const std::wstring& filePat
             std::string ePart = trimAscii(spec.substr(dash + 1));
             if (sPart.empty() && !ePart.empty()) {
                 // Suffix range: bytes=-N
-                int64_t suffix = std::stoll(ePart);
-                start = std::max<int64_t>(0, fileSize - suffix);
-                end = fileSize - 1;
-                status = 206;
+                try {
+                    int64_t suffix = std::stoll(ePart);
+                    if (suffix > 0) {
+                        start = std::max<int64_t>(0, fileSize - suffix);
+                        end = fileSize - 1;
+                        status = 206;
+                    }
+                } catch (...) {}
             } else {
                 try {
                     if (!sPart.empty()) start = std::max<int64_t>(0, std::min<int64_t>(fileSize - 1, std::stoll(sPart)));

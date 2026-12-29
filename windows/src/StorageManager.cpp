@@ -47,6 +47,9 @@ json OfflineRecord::toJson() const {
     j["speedBytesPerSec"] = speedBytesPerSec;
     if (!stage.empty()) j["stage"] = stage;
     if (!error.empty()) j["error"] = error;
+    if (!primaryUrl.empty()) j["primaryUrl"] = primaryUrl;
+    if (!secondaryUrl.empty()) j["secondaryUrl"] = secondaryUrl;
+    if (!audioUrl.empty()) j["audioUrl"] = audioUrl;
     return j;
 }
 
@@ -74,6 +77,9 @@ OfflineRecord OfflineRecord::fromJson(const json& j) {
     r.receivedBytes = j.value("receivedBytes", int64_t(0));
     if (j.contains("error") && j["error"].is_string()) r.error = j["error"];
     r.createdAt = j.value("createdAt", 0.0);
+    if (j.contains("primaryUrl") && j["primaryUrl"].is_string()) r.primaryUrl = j["primaryUrl"];
+    if (j.contains("secondaryUrl") && j["secondaryUrl"].is_string()) r.secondaryUrl = j["secondaryUrl"];
+    if (j.contains("audioUrl") && j["audioUrl"].is_string()) r.audioUrl = j["audioUrl"];
     return r;
 }
 
@@ -789,6 +795,9 @@ bool StorageManager::startOfflineDownload(const json& payload, OfflineRecord& ou
     rec.progress = 0.0;
     rec.status = "downloading";
     rec.createdAt = static_cast<double>(nowUnixMillis());
+    rec.primaryUrl = primaryUrl;
+    rec.secondaryUrl = secondaryUrl;
+    rec.audioUrl = audioUrl;
 
     auto ctx = std::make_shared<JobContext>();
     ctx->courId = courId;
@@ -851,8 +860,33 @@ bool StorageManager::resumeOffline(const std::string& courId, OfflineRecord& out
         auto it = offlineRecords_.find(courId);
         if (it == offlineRecords_.end() || it->second.status != "paused") return false;
         auto jit = activeJobs_.find(courId);
-        if (jit == activeJobs_.end()) return false;
-        ctx = jit->second;
+        if (jit != activeJobs_.end()) {
+            ctx = jit->second;
+        } else {
+            // Reconstruct JobContext after app restart using persisted source URLs & .part files
+            const OfflineRecord& rec = it->second;
+            if (rec.primaryUrl.empty() || !isAllowedNuaaURL(rec.primaryUrl)) return false;
+            std::string baseTok = sanitizeToken(courId);
+            ctx = std::make_shared<JobContext>();
+            ctx->courId = courId;
+            ctx->viewMode = rec.viewMode.empty() ? "ppt" : rec.viewMode;
+            ctx->quality = rec.quality.empty() ? "original" : rec.quality;
+            ctx->primaryUrl = rec.primaryUrl;
+            ctx->secondaryUrl = rec.secondaryUrl;
+            ctx->audioUrl = rec.audioUrl;
+            ctx->primaryDest = joinPath(offlineDir_, baseName(utf8ToWide(rec.fileName)));
+            ctx->primaryPart = joinPath(offlineTmpDir_, utf8ToWide(baseTok + "_primary.part"));
+            if (!rec.secondaryUrl.empty() && !rec.secondaryFileName.empty()) {
+                ctx->needSecondary = true;
+                ctx->secondaryDest = joinPath(offlineDir_, baseName(utf8ToWide(rec.secondaryFileName)));
+                ctx->secondaryPart = joinPath(offlineTmpDir_, utf8ToWide(baseTok + "_secondary.part"));
+            }
+            if (!rec.audioUrl.empty()) {
+                ctx->needAudio = true;
+                ctx->audioPart = joinPath(offlineTmpDir_, utf8ToWide(baseTok + "_audio.part"));
+            }
+            activeJobs_[courId] = ctx;
+        }
         ctx->paused = false;
         ctx->cancelled = false;
         ctx->failed = false;
@@ -943,29 +977,6 @@ bool StorageManager::downloadFileWithRange(
     int64_t existingBytes = getFileSize(partPath);
     if (existingBytes < 0) existingBytes = 0;
 
-    HINTERNET hSession = WinHttpOpen(L"ButianCloudClassroom/1.0", WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY, WINHTTP_NO_PROXY_NAME, WINHTTP_NO_PROXY_BYPASS, 0);
-    if (!hSession) {
-        outError = "初始化网络失败";
-        return false;
-    }
-    WinHttpSetTimeouts(hSession, 30000, 30000, 30000, 60000);
-
-    HINTERNET hConnect = WinHttpConnect(hSession, utf8ToWide(parsed.host).c_str(), parsed.port, 0);
-    if (!hConnect) {
-        WinHttpCloseHandle(hSession);
-        outError = "连接视频服务器失败";
-        return false;
-    }
-
-    DWORD flags = parsed.isHttps ? WINHTTP_FLAG_SECURE : 0;
-    HINTERNET hReq = WinHttpOpenRequest(hConnect, L"GET", utf8ToWide(parsed.pathAndQuery).c_str(), nullptr, WINHTTP_NO_REFERER, WINHTTP_DEFAULT_ACCEPT_TYPES, flags);
-    if (!hReq) {
-        WinHttpCloseHandle(hConnect);
-        WinHttpCloseHandle(hSession);
-        outError = "创建请求失败";
-        return false;
-    }
-
     std::wstring hdrs = L"Referer: https://ft.nuaa.edu.cn/\r\n";
     std::string cookie = CookieStore::shared().headerForUrl(parsed.host, parsed.pathAndQuery, parsed.isHttps);
     if (!cookie.empty()) {
@@ -975,12 +986,57 @@ bool StorageManager::downloadFileWithRange(
         hdrs += L"Range: bytes=" + std::to_wstring(existingBytes) + L"-\r\n";
     }
 
-    BOOL sent = WinHttpSendRequest(hReq, hdrs.c_str(), static_cast<DWORD>(-1L), WINHTTP_NO_REQUEST_DATA, 0, 0, 0);
-    if (!sent || !WinHttpReceiveResponse(hReq, nullptr)) {
-        outError = "网络请求失败 (" + std::to_string(GetLastError()) + ")";
+    HINTERNET hSession = nullptr;
+    HINTERNET hConnect = nullptr;
+    HINTERNET hReq = nullptr;
+    DWORD lastNetErr = 0;
+    bool connected = false;
+    for (DWORD accessType : {static_cast<DWORD>(WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY), static_cast<DWORD>(WINHTTP_ACCESS_TYPE_NO_PROXY)}) {
+        hSession = WinHttpOpen(browserUserAgent(), accessType, WINHTTP_NO_PROXY_NAME, WINHTTP_NO_PROXY_BYPASS, 0);
+        if (!hSession) {
+            lastNetErr = GetLastError();
+            continue;
+        }
+        WinHttpSetTimeouts(hSession, 30000, 30000, 30000, 60000);
+
+        hConnect = WinHttpConnect(hSession, utf8ToWide(parsed.host).c_str(), parsed.port, 0);
+        if (!hConnect) {
+            lastNetErr = GetLastError();
+            WinHttpCloseHandle(hSession);
+            hSession = nullptr;
+            continue;
+        }
+
+        DWORD flags = parsed.isHttps ? WINHTTP_FLAG_SECURE : 0;
+        hReq = WinHttpOpenRequest(hConnect, L"GET", utf8ToWide(parsed.pathAndQuery).c_str(), nullptr, WINHTTP_NO_REFERER, WINHTTP_DEFAULT_ACCEPT_TYPES, flags);
+        if (!hReq) {
+            lastNetErr = GetLastError();
+            WinHttpCloseHandle(hConnect);
+            WinHttpCloseHandle(hSession);
+            hConnect = nullptr;
+            hSession = nullptr;
+            continue;
+        }
+
+        DWORD disableFlags = WINHTTP_DISABLE_COOKIES;
+        WinHttpSetOption(hReq, WINHTTP_OPTION_DISABLE_FEATURE, &disableFlags, sizeof(disableFlags));
+
+        if (WinHttpSendRequest(hReq, hdrs.c_str(), static_cast<DWORD>(-1L), WINHTTP_NO_REQUEST_DATA, 0, 0, 0) &&
+            WinHttpReceiveResponse(hReq, nullptr)) {
+            connected = true;
+            break;
+        }
+        lastNetErr = GetLastError();
         WinHttpCloseHandle(hReq);
         WinHttpCloseHandle(hConnect);
         WinHttpCloseHandle(hSession);
+        hReq = nullptr;
+        hConnect = nullptr;
+        hSession = nullptr;
+    }
+
+    if (!connected) {
+        outError = "网络请求失败 (" + std::to_string(lastNetErr) + ")";
         return false;
     }
 
@@ -1109,6 +1165,10 @@ bool StorageManager::downloadFileWithRange(
 
 void StorageManager::launchJobWorker(const std::shared_ptr<JobContext>& ctx) {
     std::thread([this, ctx]() {
+        // Serialize workers per job so rapid Pause -> Resume waits for old .part handles to close
+        std::unique_lock<std::mutex> workerLock(ctx->workerMu);
+        if (ctx->paused || ctx->cancelled || ctx->failed) return;
+
         auto runRole = [&](const std::string& role, const std::string& url, const std::wstring& partPath, bool& doneFlag) {
             if (doneFlag || ctx->paused || ctx->cancelled || ctx->failed) return;
             std::string err;

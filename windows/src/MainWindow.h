@@ -1,6 +1,7 @@
 #pragma once
 
 #include <windows.h>
+#include <atomic>
 #include <functional>
 #include <memory>
 #include <mutex>
@@ -58,6 +59,7 @@ private:
     ICoreWebView2* pdfWebView_ = nullptr;
 
     std::unique_ptr<LoginWindow> loginWin_;
+    std::shared_ptr<std::atomic<bool>> alive_ = std::make_shared<std::atomic<bool>>(true);
 
     std::mutex taskMu_;
     std::queue<std::function<void()>> uiTasks_;

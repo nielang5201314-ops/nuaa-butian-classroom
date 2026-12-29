@@ -190,12 +190,12 @@ export function renderHomeView(container: HTMLElement, props: HomeViewProps): vo
     searchInput.addEventListener('compositionend', () => {
       isComposing = false;
       props.onSearchChange(searchInput.value);
-      updateHomeMain(container, { ...props, searchQuery: searchInput.value });
+      updateHomeMain(container, { ...props, searchQuery: searchInput.value }, false);
     });
     searchInput.addEventListener('input', () => {
       if (isComposing) return;
       props.onSearchChange(searchInput.value);
-      updateHomeMain(container, { ...props, searchQuery: searchInput.value });
+      updateHomeMain(container, { ...props, searchQuery: searchInput.value }, false);
     });
   }
 
@@ -234,10 +234,10 @@ export function renderHomeView(container: HTMLElement, props: HomeViewProps): vo
 
   container.querySelector('#homeDemoLoginBtn')?.addEventListener('click', props.onOpenLogin);
 
-  updateHomeMain(container, props);
+  updateHomeMain(container, props, true);
 }
 
-export function updateHomeMain(container: HTMLElement, props: HomeViewProps): void {
+export function updateHomeMain(container: HTMLElement, props: HomeViewProps, animateCards = true): void {
   const mainEl = container.querySelector<HTMLElement>('#homeMain');
   if (!mainEl) return;
 
@@ -336,7 +336,8 @@ export function updateHomeMain(container: HTMLElement, props: HomeViewProps): vo
                             offlineDoneCountByCourse.get(course.teclId) ?? 0,
                             props.courseRemarks[course.teclId] || '',
                             props.resolvedTheme,
-                            idx
+                            idx,
+                            animateCards
                           )
                         )
                         .join('')}
@@ -933,7 +934,8 @@ function renderCard(
   cachedCount: number,
   remark: string,
   theme: ResolvedTheme,
-  index = 0
+  index = 0,
+  animate = true
 ): string {
   const pct = course.courTimes > 0 ? Math.min(100, Math.round((course.watchedLectures / course.courTimes) * 100)) : 0;
   const durCompact = formatCompactHours(course.totalDurationSec || 0, course.durationEstimated);
@@ -945,8 +947,8 @@ function renderCard(
   return `
     <article
       data-course-id="${escapeHtml(course.teclId)}"
-      class="ft-course-card ft-card-enter cursor-pointer group flex flex-col gap-2 min-w-0"
-      style="--stagger: ${index};"
+      class="ft-course-card ${animate ? 'ft-card-enter ' : ''}cursor-pointer group flex flex-col gap-2 min-w-0"
+      ${animate ? `style="--stagger: ${index};"` : ''}
     >
       <div
         class="relative w-full aspect-video rounded-2xl overflow-hidden bg-surface-container border border-hairline group-hover:shadow-lg transition-shadow duration-150"

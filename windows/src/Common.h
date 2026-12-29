@@ -65,6 +65,8 @@ std::string formatCurrentDateTime();
 std::string generateNoteId();
 
 // Minimal WinHTTP helper for simple API requests
+const wchar_t* browserUserAgent();
+
 struct SimpleHttpResponse {
     bool ok = false;
     int status = 0;

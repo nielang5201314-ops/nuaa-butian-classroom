@@ -484,30 +484,37 @@ std::string generateNoteId() {
     return "note-" + std::to_string(nowUnixMillis()) + "-" + std::to_string(dist(rng));
 }
 
-SimpleHttpResponse winHttpRequest(
+#ifndef WINHTTP_OPTION_DECOMPRESSION
+#define WINHTTP_OPTION_DECOMPRESSION 118
+#endif
+#ifndef WINHTTP_DECOMPRESSION_FLAG_ALL
+#define WINHTTP_DECOMPRESSION_FLAG_ALL 0x00000003
+#endif
+
+const wchar_t* browserUserAgent() {
+    return L"Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36";
+}
+
+static SimpleHttpResponse winHttpRequestOnce(
+    DWORD accessType,
     const std::string& method,
-    const std::string& url,
+    const ParsedUrl& parsed,
     const std::vector<std::pair<std::string, std::string>>& headers,
     const std::string& body,
     bool disableRedirects,
     DWORD timeoutMs
 ) {
     SimpleHttpResponse res;
-    ParsedUrl parsed = parseHttpUrl(url);
-    if (!parsed.valid) {
-        res.error = "invalid url";
-        return res;
-    }
 
     HINTERNET hSession = WinHttpOpen(
-        L"ButianCloudClassroom/1.0",
-        WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY,
+        browserUserAgent(),
+        accessType,
         WINHTTP_NO_PROXY_NAME,
         WINHTTP_NO_PROXY_BYPASS,
         0
     );
     if (!hSession) {
-        res.error = "WinHttpOpen failed";
+        res.error = "WinHttpOpen failed (" + std::to_string(GetLastError()) + ")";
         return res;
     }
     WinHttpSetTimeouts(hSession, timeoutMs, timeoutMs, timeoutMs, timeoutMs);
@@ -515,8 +522,9 @@ SimpleHttpResponse winHttpRequest(
     std::wstring wHost = utf8ToWide(parsed.host);
     HINTERNET hConnect = WinHttpConnect(hSession, wHost.c_str(), parsed.port, 0);
     if (!hConnect) {
+        DWORD err = GetLastError();
         WinHttpCloseHandle(hSession);
-        res.error = "WinHttpConnect failed";
+        res.error = "WinHttpConnect failed (" + std::to_string(err) + ")";
         return res;
     }
 
@@ -525,16 +533,20 @@ SimpleHttpResponse winHttpRequest(
     DWORD flags = parsed.isHttps ? WINHTTP_FLAG_SECURE : 0;
     HINTERNET hReq = WinHttpOpenRequest(hConnect, wMethod.c_str(), wPath.c_str(), nullptr, WINHTTP_NO_REFERER, WINHTTP_DEFAULT_ACCEPT_TYPES, flags);
     if (!hReq) {
+        DWORD err = GetLastError();
         WinHttpCloseHandle(hConnect);
         WinHttpCloseHandle(hSession);
-        res.error = "WinHttpOpenRequest failed";
+        res.error = "WinHttpOpenRequest failed (" + std::to_string(err) + ")";
         return res;
     }
 
-    if (disableRedirects) {
-        DWORD opt = WINHTTP_DISABLE_REDIRECTS;
-        WinHttpSetOption(hReq, WINHTTP_OPTION_DISABLE_FEATURE, &opt, sizeof(opt));
-    }
+    // Always disable WinHTTP's internal cookie jar so manual Cookie headers are never clobbered
+    DWORD disableFlags = WINHTTP_DISABLE_COOKIES | (disableRedirects ? WINHTTP_DISABLE_REDIRECTS : 0);
+    WinHttpSetOption(hReq, WINHTTP_OPTION_DISABLE_FEATURE, &disableFlags, sizeof(disableFlags));
+
+    // Automatically decompress gzip/deflate JSON responses
+    DWORD decompFlags = WINHTTP_DECOMPRESSION_FLAG_ALL;
+    WinHttpSetOption(hReq, WINHTTP_OPTION_DECOMPRESSION, &decompFlags, sizeof(decompFlags));
 
     std::wstring reqHeaders;
     for (const auto& kv : headers) {
@@ -635,6 +647,34 @@ SimpleHttpResponse winHttpRequest(
     WinHttpCloseHandle(hReq);
     WinHttpCloseHandle(hConnect);
     WinHttpCloseHandle(hSession);
+    return res;
+}
+
+SimpleHttpResponse winHttpRequest(
+    const std::string& method,
+    const std::string& url,
+    const std::vector<std::pair<std::string, std::string>>& headers,
+    const std::string& body,
+    bool disableRedirects,
+    DWORD timeoutMs
+) {
+    ParsedUrl parsed = parseHttpUrl(url);
+    if (!parsed.valid) {
+        SimpleHttpResponse res;
+        res.error = "invalid url";
+        return res;
+    }
+
+    SimpleHttpResponse res = winHttpRequestOnce(
+        WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY, method, parsed, headers, body, disableRedirects, timeoutMs
+    );
+    if (!res.ok) {
+        // Campus networks with broken WPAD/auto-proxy can fail; retry directly without proxy
+        SimpleHttpResponse directRes = winHttpRequestOnce(
+            WINHTTP_ACCESS_TYPE_NO_PROXY, method, parsed, headers, body, disableRedirects, timeoutMs
+        );
+        if (directRes.ok) return directRes;
+    }
     return res;
 }
 

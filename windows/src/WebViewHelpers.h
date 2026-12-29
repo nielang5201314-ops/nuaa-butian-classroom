@@ -68,9 +68,40 @@ private:
     Fn fn_;
 };
 
+// Minimal RAII wrapper for COM objects (takes ownership of initial refcount=1 without AddRef)
+template <typename T>
+class ComPtr {
+public:
+    ComPtr() = default;
+    explicit ComPtr(T* ptr) : ptr_(ptr) {}
+    ~ComPtr() { reset(); }
+
+    ComPtr(const ComPtr&) = delete;
+    ComPtr& operator=(const ComPtr&) = delete;
+
+    ComPtr(ComPtr&& other) noexcept : ptr_(other.ptr_) { other.ptr_ = nullptr; }
+    ComPtr& operator=(ComPtr&& other) noexcept {
+        if (this != &other) {
+            reset();
+            ptr_ = other.ptr_;
+            other.ptr_ = nullptr;
+        }
+        return *this;
+    }
+
+    T* get() const { return ptr_; }
+    void reset(T* p = nullptr) {
+        if (ptr_) ptr_->Release();
+        ptr_ = p;
+    }
+
+private:
+    T* ptr_ = nullptr;
+};
+
 template <typename Interface, typename... Args, typename Callable>
-Interface* makeCallback(Callable&& fn) {
-    return new ComCallback<Interface, Args...>(std::function<HRESULT(Args...)>(std::forward<Callable>(fn)));
+ComPtr<Interface> makeCallback(Callable&& fn) {
+    return ComPtr<Interface>(new ComCallback<Interface, Args...>(std::function<HRESULT(Args...)>(std::forward<Callable>(fn))));
 }
 
 // Minimal ICoreWebView2EnvironmentOptions implementation enabling media autoplay
@@ -154,9 +185,8 @@ inline FnCreateCoreWebView2EnvironmentWithOptions loadWebView2CreateFn(const std
     HMODULE mod = LoadLibraryW(dllPath.c_str());
     if (!mod) mod = LoadLibraryW(L"WebView2Loader.dll");
     if (!mod) return nullptr;
-    cached = reinterpret_cast<FnCreateCoreWebView2EnvironmentWithOptions>(
-        GetProcAddress(mod, "CreateCoreWebView2EnvironmentWithOptions")
-    );
+    FARPROC proc = GetProcAddress(mod, "CreateCoreWebView2EnvironmentWithOptions");
+    cached = reinterpret_cast<FnCreateCoreWebView2EnvironmentWithOptions>(reinterpret_cast<void*>(proc));
     return cached;
 }
 

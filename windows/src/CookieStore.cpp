@@ -3,6 +3,7 @@
 #include <nlohmann/json.hpp>
 #include <algorithm>
 #include <map>
+#include <set>
 
 using json = nlohmann::json;
 
@@ -113,14 +114,39 @@ void CookieStore::clearAll() {
 std::string CookieStore::headerForUrl(const std::string& host, const std::string& path, bool isHttps) {
     std::lock_guard<std::mutex> lk(mu_);
     int64_t now = nowUnixSeconds();
-    std::string out;
+    std::string reqPath = path.empty() ? "/" : path;
+    size_t qpos = reqPath.find('?');
+    if (qpos != std::string::npos) reqPath.resize(qpos);
+
+    std::vector<const StoredCookie*> matched;
     for (const auto& c : cookies_) {
         if (!domainMatches(host, c.domain)) continue;
         if (c.secure && !isHttps) continue;
         if (c.expiresUnix > 0 && c.expiresUnix < now) continue;
-        if (!c.path.empty() && c.path != "/" && path.rfind(c.path, 0) != 0) continue;
+
+        std::string normCPath = c.path.empty() ? "/" : c.path;
+        if (normCPath != "/") {
+            while (normCPath.size() > 1 && normCPath.back() == '/') normCPath.pop_back();
+            bool pathOk = (reqPath == normCPath) ||
+                          (reqPath.size() > normCPath.size() &&
+                           reqPath.compare(0, normCPath.size(), normCPath) == 0 &&
+                           reqPath[normCPath.size()] == '/');
+            if (!pathOk) continue;
+        }
+        matched.push_back(&c);
+    }
+
+    // RFC 6265: more specific (longer) cookie paths come first
+    std::sort(matched.begin(), matched.end(), [](const StoredCookie* a, const StoredCookie* b) {
+        return a->path.size() > b->path.size();
+    });
+
+    std::set<std::string> seenNames;
+    std::string out;
+    for (const auto* c : matched) {
+        if (!seenNames.insert(c->name).second) continue;
         if (!out.empty()) out += "; ";
-        out += c.name + "=" + c.value;
+        out += c->name + "=" + c->value;
     }
     return out;
 }
