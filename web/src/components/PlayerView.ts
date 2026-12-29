@@ -126,28 +126,13 @@ function renderStageBumperInnerHtml(startedAtMs?: number): string {
   const delayStyle = (periodSec: number) =>
     hasStart ? ` style="animation-delay: -${(elapsed % periodSec).toFixed(3)}s;"` : '';
   const barStyle = hasStart
-    ? `background: linear-gradient(90deg, #38BDF8 0%, #818CF8 50%, #F59E0B 100%); animation-delay: -${(elapsed % 1.5).toFixed(3)}s;`
-    : `background: linear-gradient(90deg, #38BDF8 0%, #818CF8 50%, #F59E0B 100%);`;
+    ? `background: rgba(255, 255, 255, 0.55); animation-delay: -${(elapsed % 1.5).toFixed(3)}s;`
+    : `background: rgba(255, 255, 255, 0.55);`;
 
   return `
     <div class="ft-bili-float relative flex items-center justify-center"${delayStyle(2.4)}>
-      <div class="absolute inset-0 -m-6 rounded-full blur-2xl opacity-45" style="background: radial-gradient(circle, rgba(14,165,233,0.42) 0%, rgba(30,64,175,0.28) 48%, rgba(14,165,233,0) 76%);"></div>
-      <svg class="relative drop-shadow-[0_12px_28px_rgba(0,0,0,0.45)]" width="112" height="94" viewBox="0 0 64 54" fill="none" xmlns="http://www.w3.org/2000/svg" aria-hidden="true">
+      <svg width="72" height="60" viewBox="0 0 64 54" fill="none" xmlns="http://www.w3.org/2000/svg" aria-hidden="true">
         <defs>
-          <linearGradient id="btBumpCloud" x1="4" y1="48" x2="58" y2="8" gradientUnits="userSpaceOnUse">
-            <stop offset="0%" stop-color="#1E40AF"/>
-            <stop offset="48%" stop-color="#0284C7"/>
-            <stop offset="100%" stop-color="#22D3EE"/>
-          </linearGradient>
-          <linearGradient id="btBumpGold" x1="20" y1="40" x2="40" y2="20" gradientUnits="userSpaceOnUse">
-            <stop offset="0%" stop-color="#EA7B06"/>
-            <stop offset="52%" stop-color="#F59E0B"/>
-            <stop offset="100%" stop-color="#FDE047"/>
-          </linearGradient>
-          <radialGradient id="btBumpStarGlow" cx="50%" cy="50%" r="50%">
-            <stop offset="0%" stop-color="#FDE047" stop-opacity="0.55"/>
-            <stop offset="100%" stop-color="#F59E0B" stop-opacity="0"/>
-          </radialGradient>
           <mask id="btBumpCut">
             <rect width="64" height="54" fill="#FFFFFF"/>
             <path d="M18 52 C24 46 28 42 32 39" stroke="#000000" stroke-width="4.2" stroke-linecap="round"/>
@@ -161,23 +146,22 @@ function renderStageBumperInnerHtml(startedAtMs?: number): string {
           </mask>
         </defs>
         <g mask="url(#btBumpCut)">
-          <circle cx="17" cy="36.5" r="11.5" fill="url(#btBumpCloud)"/>
-          <circle cx="23.5" cy="24.5" r="11" fill="url(#btBumpCloud)"/>
-          <circle cx="37" cy="20" r="14.5" fill="url(#btBumpCloud)"/>
-          <circle cx="49" cy="35.5" r="12.5" fill="url(#btBumpCloud)"/>
-          <rect x="17" y="29" width="32" height="19" fill="url(#btBumpCloud)"/>
-          <rect x="17" y="23" width="29" height="20" fill="url(#btBumpCloud)"/>
+          <circle cx="17" cy="36.5" r="11.5" fill="rgba(229, 232, 245, 0.85)"/>
+          <circle cx="23.5" cy="24.5" r="11" fill="rgba(229, 232, 245, 0.85)"/>
+          <circle cx="37" cy="20" r="14.5" fill="rgba(229, 232, 245, 0.85)"/>
+          <circle cx="49" cy="35.5" r="12.5" fill="rgba(229, 232, 245, 0.85)"/>
+          <rect x="17" y="29" width="32" height="19" fill="rgba(229, 232, 245, 0.85)"/>
+          <rect x="17" y="23" width="29" height="20" fill="rgba(229, 232, 245, 0.85)"/>
         </g>
-        <path d="M25.8 25.0 C25.8 23.6 27.4 22.8 28.6 23.5 L37.8 29.0 C39.0 29.7 38.9 31.5 37.6 32.1 L28.2 36.8 C27.0 37.4 25.6 36.5 25.7 35.1 Z" transform="rotate(-8 32 30)" fill="url(#btBumpGold)"/>
-        <circle cx="56.5" cy="10.2" r="8.5" fill="url(#btBumpStarGlow)"/>
+        <path d="M25.8 25.0 C25.8 23.6 27.4 22.8 28.6 23.5 L37.8 29.0 C39.0 29.7 38.9 31.5 37.6 32.1 L28.2 36.8 C27.0 37.4 25.6 36.5 25.7 35.1 Z" transform="rotate(-8 32 30)" fill="#BDC5EE"/>
         <g class="ft-bili-star"${delayStyle(2.0)}>
-          <path d="M56.5 3.5 C56.5 8.5 58.2 10.2 63.2 10.2 C58.2 10.2 56.5 11.9 56.5 16.9 C56.5 11.9 54.8 10.2 49.8 10.2 C54.8 10.2 56.5 8.5 56.5 3.5 Z" fill="url(#btBumpGold)"/>
+          <path d="M56.5 3.5 C56.5 8.5 58.2 10.2 63.2 10.2 C58.2 10.2 56.5 11.9 56.5 16.9 C56.5 11.9 54.8 10.2 49.8 10.2 C54.8 10.2 56.5 8.5 56.5 3.5 Z" fill="#BDC5EE"/>
         </g>
       </svg>
     </div>
-    <div class="text-[13px] font-medium tracking-wider text-white/85">漏掉的课，补天帮你补回来</div>
-    <div class="w-32 h-[3px] rounded-full bg-white/10 overflow-hidden" aria-hidden="true">
-      <div class="ft-bumper-bar h-full w-12 rounded-full" style="${barStyle}"></div>
+    <div class="text-[12px] font-normal tracking-wide text-white/55">漏掉的课，补天帮你补回来</div>
+    <div class="w-24 h-[2px] rounded-full bg-white/10 overflow-hidden" aria-hidden="true">
+      <div class="ft-bumper-bar h-full w-10 rounded-full" style="${barStyle}"></div>
     </div>
   `;
 }
@@ -212,7 +196,7 @@ export function renderPlayerLoadingShell(opts: {
 
       <div class="flex-1 min-h-0 flex overflow-hidden">
         <div class="ft-player-stage-wrap flex-1 min-w-0 min-h-0 flex flex-col px-4 pt-1.5 pb-3 overflow-hidden">
-          <div class="flex-1 min-h-0 rounded-2xl overflow-hidden shadow-md ring-1 ring-black/10 dark:ring-white/10 flex flex-col items-center justify-center gap-4" style="background: radial-gradient(circle at 50% 44%, #1A1F38 0%, #0C0E18 52%, #07080F 100%);">
+          <div class="flex-1 min-h-0 rounded-2xl overflow-hidden shadow-md ring-1 ring-black/10 dark:ring-white/10 flex flex-col items-center justify-center gap-4" style="background: #0B0D14;">
             ${renderStageBumperInnerHtml()}
           </div>
         </div>
@@ -1139,8 +1123,8 @@ export class PlayerController {
                   <span>互换左右</span>
                 </button>
 
-                <!-- Modern Layered Cinema Buffering Bumper -->
-                <div id="pStageLoading" class="${this.opts.isDemo ? 'hidden' : ''} pointer-events-none absolute inset-0 z-15 flex flex-col items-center justify-center gap-4 transition-opacity duration-200" style="background: radial-gradient(circle at 50% 44%, #1A1F38 0%, #0C0E18 52%, #07080F 100%);">
+                <!-- Calm Monochrome Frosted Buffering Bumper -->
+                <div id="pStageLoading" class="${this.opts.isDemo ? 'hidden' : ''} pointer-events-none absolute inset-0 z-15 flex flex-col items-center justify-center gap-4 transition-opacity duration-200" style="background: #0B0D14;">
                   ${renderStageBumperInnerHtml(this.opts.loadingStartedAt)}
                 </div>
 
