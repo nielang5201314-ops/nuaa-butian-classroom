@@ -4,12 +4,44 @@ const base = (size: number, body: string, cls = '') =>
   `<svg class="${cls}" width="${size}" height="${size}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${body}</svg>`;
 
 export const icons = {
-  brand: (size = 24) =>
-    `<svg width="${size}" height="${size}" viewBox="0 0 28 28" fill="none" aria-hidden="true">
-      <rect width="28" height="28" rx="8" fill="currentColor" fill-opacity="0.10"/>
-      <path d="M5.6 15.8L14.3 19.3L22.1 14.3L12.6 24.1L5.6 15.8Z" fill="currentColor" fill-opacity="0.46"/>
-      <path d="M5.0 13.4L23.4 6.6L15.4 17.5L10.2 14.8L5.0 13.4Z" fill="currentColor"/>
-    </svg>`,
+  brand: (size = 32) => {
+    const uid = Math.round(size);
+    return `<svg width="${size}" height="${Math.round(size * 0.84)}" viewBox="0 0 64 54" fill="none" xmlns="http://www.w3.org/2000/svg" aria-hidden="true">
+      <defs>
+        <linearGradient id="btCloud_${uid}" x1="4" y1="48" x2="58" y2="8" gradientUnits="userSpaceOnUse">
+          <stop offset="0%" stop-color="#1E40AF"/>
+          <stop offset="52%" stop-color="#0284C7"/>
+          <stop offset="100%" stop-color="#00B4D8"/>
+        </linearGradient>
+        <linearGradient id="btGold_${uid}" x1="20" y1="40" x2="40" y2="20" gradientUnits="userSpaceOnUse">
+          <stop offset="0%" stop-color="#EA7B06"/>
+          <stop offset="52%" stop-color="#F59E0B"/>
+          <stop offset="100%" stop-color="#FDE047"/>
+        </linearGradient>
+        <mask id="btCut_${uid}">
+          <rect width="64" height="54" fill="#FFFFFF"/>
+          <path d="M18 52 C24 46 28 42 32 39" stroke="#000000" stroke-width="4.2" stroke-linecap="round"/>
+          <path d="M23.5 22.8 C23.5 20.6 26.0 19.3 27.9 20.4 L40.5 28.0 C42.4 29.1 42.3 31.8 40.3 32.8 L27.3 39.2 C25.4 40.2 23.2 38.8 23.3 36.6 Z" transform="rotate(-8 32 30)" fill="#000000"/>
+          <g transform="translate(37.5 16.5) rotate(22)">
+            <path d="M0 -4.8 L9.2 0 L0 4.8 L-9.2 0 Z" fill="#000000" stroke="#000000" stroke-width="1.4" stroke-linejoin="round"/>
+            <path d="M-4.8 1.2 L-4.8 5.0 C-2.4 7.0 2.4 7.0 4.8 5.0 L4.8 1.2 Z" fill="#000000"/>
+            <path d="M8.6 0.4 C9.6 2.8 9.6 4.8 9.2 6.8" stroke="#000000" stroke-width="1.4" stroke-linecap="round"/>
+            <circle cx="9.2" cy="7.2" r="1.4" fill="#000000"/>
+          </g>
+        </mask>
+      </defs>
+      <g mask="url(#btCut_${uid})">
+        <circle cx="17" cy="36.5" r="11.5" fill="url(#btCloud_${uid})"/>
+        <circle cx="23.5" cy="24.5" r="11" fill="url(#btCloud_${uid})"/>
+        <circle cx="37" cy="20" r="14.5" fill="url(#btCloud_${uid})"/>
+        <circle cx="49" cy="35.5" r="12.5" fill="url(#btCloud_${uid})"/>
+        <rect x="17" y="29" width="32" height="19" fill="url(#btCloud_${uid})"/>
+        <rect x="17" y="23" width="29" height="20" fill="url(#btCloud_${uid})"/>
+      </g>
+      <path d="M25.8 25.0 C25.8 23.6 27.4 22.8 28.6 23.5 L37.8 29.0 C39.0 29.7 38.9 31.5 37.6 32.1 L28.2 36.8 C27.0 37.4 25.6 36.5 25.7 35.1 Z" transform="rotate(-8 32 30)" fill="url(#btGold_${uid})"/>
+      <path d="M56.5 3.5 C56.5 8.5 58.2 10.2 63.2 10.2 C58.2 10.2 56.5 11.9 56.5 16.9 C56.5 11.9 54.8 10.2 49.8 10.2 C54.8 10.2 56.5 8.5 56.5 3.5 Z" fill="url(#btGold_${uid})"/>
+    </svg>`;
+  },
   playCircle: (size = 20) => base(size, '<circle cx="12" cy="12" r="9.5"/><path d="M10 8.8l5.5 3.2-5.5 3.2V8.8z" fill="currentColor" stroke="none"/>'),
   grid: (size = 20) => base(size, '<rect x="3.5" y="3.5" width="7" height="7" rx="1.8"/><rect x="13.5" y="3.5" width="7" height="7" rx="1.8"/><rect x="3.5" y="13.5" width="7" height="7" rx="1.8"/><rect x="13.5" y="13.5" width="7" height="7" rx="1.8"/>'),
   star: (size = 18, filled = false) =>

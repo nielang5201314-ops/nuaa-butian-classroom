@@ -28,8 +28,8 @@ export function renderLoginGate(
       <!-- Centered minimalist cardless welcome -->
       <main class="flex-1 flex flex-col items-center justify-center px-6 pb-12">
         <div class="w-full max-w-[420px] text-center space-y-6">
-          <div class="inline-flex items-center justify-center w-16 h-16 rounded-2xl bg-surface-container text-primary shadow-sm mx-auto">
-            ${icons.brand(38)}
+          <div class="inline-flex items-center justify-center w-20 h-20 rounded-3xl bg-surface-container shadow-sm mx-auto">
+            ${icons.brand(56)}
           </div>
 
           <div class="space-y-2">

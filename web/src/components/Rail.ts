@@ -31,7 +31,7 @@ export function renderRail(container: HTMLElement, props: RailProps): void {
       <!-- Top Brand + Nav -->
       <div class="flex flex-col items-center gap-5 w-full">
         <div class="flex flex-col items-center gap-1 text-primary mac-drag w-full py-1" title="补天云课堂">
-          ${icons.brand(28)}
+          ${icons.brand(34)}
           <span class="text-[12px] font-medium text-fg-muted">补天</span>
         </div>
 
