@@ -126,62 +126,52 @@ function renderStageBumperInnerHtml(startedAtMs?: number): string {
   const delayStyle = (periodSec: number) =>
     hasStart ? ` style="animation-delay: -${(elapsed % periodSec).toFixed(3)}s;"` : '';
   const barStyle = hasStart
-    ? `background: linear-gradient(90deg, #38BDF8 0%, #818CF8 50%, #E879F9 100%); animation-delay: -${(elapsed % 1.5).toFixed(3)}s;`
-    : `background: linear-gradient(90deg, #38BDF8 0%, #818CF8 50%, #E879F9 100%);`;
+    ? `background: linear-gradient(90deg, #38BDF8 0%, #818CF8 50%, #F59E0B 100%); animation-delay: -${(elapsed % 1.5).toFixed(3)}s;`
+    : `background: linear-gradient(90deg, #38BDF8 0%, #818CF8 50%, #F59E0B 100%);`;
 
   return `
     <div class="ft-bili-float relative flex items-center justify-center"${delayStyle(2.4)}>
-      <div class="absolute inset-0 -m-6 rounded-full blur-2xl opacity-45" style="background: radial-gradient(circle, rgba(129,140,248,0.45) 0%, rgba(232,121,249,0.22) 45%, rgba(56,189,248,0) 75%);"></div>
-      <svg class="relative" width="108" height="86" viewBox="0 0 108 86" fill="none" xmlns="http://www.w3.org/2000/svg" aria-hidden="true">
+      <div class="absolute inset-0 -m-6 rounded-full blur-2xl opacity-45" style="background: radial-gradient(circle, rgba(14,165,233,0.42) 0%, rgba(30,64,175,0.28) 48%, rgba(14,165,233,0) 76%);"></div>
+      <svg class="relative drop-shadow-[0_12px_28px_rgba(0,0,0,0.45)]" width="112" height="94" viewBox="0 0 64 54" fill="none" xmlns="http://www.w3.org/2000/svg" aria-hidden="true">
         <defs>
-          <linearGradient id="btScreenBg" x1="16" y1="22" x2="92" y2="72" gradientUnits="userSpaceOnUse">
-            <stop offset="0%" stop-color="#1E2440"/>
-            <stop offset="55%" stop-color="#13172B"/>
-            <stop offset="100%" stop-color="#0E1120"/>
+          <linearGradient id="btBumpCloud" x1="4" y1="48" x2="58" y2="8" gradientUnits="userSpaceOnUse">
+            <stop offset="0%" stop-color="#1E40AF"/>
+            <stop offset="48%" stop-color="#0284C7"/>
+            <stop offset="100%" stop-color="#22D3EE"/>
           </linearGradient>
-          <linearGradient id="btFrameRim" x1="14" y1="20" x2="94" y2="74" gradientUnits="userSpaceOnUse">
-            <stop offset="0%" stop-color="#E2E8FF" stop-opacity="0.72"/>
-            <stop offset="48%" stop-color="#9BA8E8" stop-opacity="0.34"/>
-            <stop offset="100%" stop-color="#FFFFFF" stop-opacity="0.16"/>
+          <linearGradient id="btBumpGold" x1="20" y1="40" x2="40" y2="20" gradientUnits="userSpaceOnUse">
+            <stop offset="0%" stop-color="#EA7B06"/>
+            <stop offset="52%" stop-color="#F59E0B"/>
+            <stop offset="100%" stop-color="#FDE047"/>
           </linearGradient>
-          <linearGradient id="btBumperGem" x1="38" y1="30" x2="70" y2="62" gradientUnits="userSpaceOnUse">
-            <stop offset="0%" stop-color="#38BDF8"/>
-            <stop offset="32%" stop-color="#818CF8"/>
-            <stop offset="60%" stop-color="#E879F9"/>
-            <stop offset="85%" stop-color="#FBBF24"/>
-            <stop offset="100%" stop-color="#34D399"/>
-          </linearGradient>
-          <linearGradient id="btGlassSheen" x1="20" y1="22" x2="64" y2="62" gradientUnits="userSpaceOnUse">
-            <stop offset="0%" stop-color="#FFFFFF" stop-opacity="0.32"/>
-            <stop offset="100%" stop-color="#FFFFFF" stop-opacity="0"/>
-          </linearGradient>
-          <radialGradient id="btStarHalo" cx="50%" cy="50%" r="50%">
-            <stop offset="0%" stop-color="#A78BFA" stop-opacity="0.42"/>
-            <stop offset="100%" stop-color="#A78BFA" stop-opacity="0"/>
+          <radialGradient id="btBumpStarGlow" cx="50%" cy="50%" r="50%">
+            <stop offset="0%" stop-color="#FDE047" stop-opacity="0.55"/>
+            <stop offset="100%" stop-color="#F59E0B" stop-opacity="0"/>
           </radialGradient>
-          <clipPath id="btScreenClip">
-            <rect x="20" y="26" width="68" height="44" rx="11"/>
-          </clipPath>
+          <mask id="btBumpCut">
+            <rect width="64" height="54" fill="#FFFFFF"/>
+            <path d="M18 52 C24 46 28 42 32 39" stroke="#000000" stroke-width="4.2" stroke-linecap="round"/>
+            <path d="M23.5 22.8 C23.5 20.6 26.0 19.3 27.9 20.4 L40.5 28.0 C42.4 29.1 42.3 31.8 40.3 32.8 L27.3 39.2 C25.4 40.2 23.2 38.8 23.3 36.6 Z" transform="rotate(-8 32 30)" fill="#000000"/>
+            <g transform="translate(37.5 16.5) rotate(22)">
+              <path d="M0 -4.8 L9.2 0 L0 4.8 L-9.2 0 Z" fill="#000000" stroke="#000000" stroke-width="1.4" stroke-linejoin="round"/>
+              <path d="M-4.8 1.2 L-4.8 5.0 C-2.4 7.0 2.4 7.0 4.8 5.0 L4.8 1.2 Z" fill="#000000"/>
+              <path d="M8.6 0.4 C9.6 2.8 9.6 4.8 9.2 6.8" stroke="#000000" stroke-width="1.4" stroke-linecap="round"/>
+              <circle cx="9.2" cy="7.2" r="1.4" fill="#000000"/>
+            </g>
+          </mask>
         </defs>
-        <path d="M36 9 L47 21 M72 9 L61 21" stroke="url(#btFrameRim)" stroke-width="2.4" stroke-linecap="round"/>
-        <circle cx="36" cy="9" r="2.6" fill="#38BDF8" fill-opacity="0.9"/>
-        <circle cx="72" cy="9" r="2.6" fill="#E879F9" fill-opacity="0.9"/>
-        <ellipse cx="54" cy="79" rx="30" ry="3.5" fill="#000000" fill-opacity="0.45"/>
-        <rect x="14" y="20" width="80" height="56" rx="16" fill="#171B2E" stroke="url(#btFrameRim)" stroke-width="1.6"/>
-        <rect x="20" y="26" width="68" height="44" rx="11" fill="url(#btScreenBg)" stroke="#FFFFFF" stroke-opacity="0.08" stroke-width="1"/>
-        <g clip-path="url(#btScreenClip)">
-          <path class="ft-bumper-sheen" d="M12 58 L54 16 L70 16 L24 68 Z" fill="url(#btGlassSheen)"/>
-          <circle cx="32" cy="36" r="1.2" fill="#E0E7FF" fill-opacity="0.55"/>
-          <circle cx="76" cy="35" r="1" fill="#BAE6FD" fill-opacity="0.5"/>
-          <circle cx="74" cy="60" r="1.3" fill="#FDE68A" fill-opacity="0.45"/>
-          <circle cx="54" cy="48" r="17" fill="url(#btStarHalo)"/>
-          <g class="ft-bumper-orbit"${delayStyle(4.2)}>
-            <circle cx="71" cy="46" r="2" fill="#E0E7FF" fill-opacity="0.9"/>
-          </g>
-          <g class="ft-bili-star"${delayStyle(2.0)}>
-            <path d="M54 33 C54 42.5 59.5 48 69 48 C59.5 48 54 53.5 54 63 C54 53.5 48.5 48 39 48 C48.5 48 54 42.5 54 33 Z" fill="url(#btBumperGem)"/>
-            <circle cx="54" cy="48" r="2.6" fill="#FFFFFF" fill-opacity="0.92"/>
-          </g>
+        <g mask="url(#btBumpCut)">
+          <circle cx="17" cy="36.5" r="11.5" fill="url(#btBumpCloud)"/>
+          <circle cx="23.5" cy="24.5" r="11" fill="url(#btBumpCloud)"/>
+          <circle cx="37" cy="20" r="14.5" fill="url(#btBumpCloud)"/>
+          <circle cx="49" cy="35.5" r="12.5" fill="url(#btBumpCloud)"/>
+          <rect x="17" y="29" width="32" height="19" fill="url(#btBumpCloud)"/>
+          <rect x="17" y="23" width="29" height="20" fill="url(#btBumpCloud)"/>
+        </g>
+        <path d="M25.8 25.0 C25.8 23.6 27.4 22.8 28.6 23.5 L37.8 29.0 C39.0 29.7 38.9 31.5 37.6 32.1 L28.2 36.8 C27.0 37.4 25.6 36.5 25.7 35.1 Z" transform="rotate(-8 32 30)" fill="url(#btBumpGold)"/>
+        <circle cx="56.5" cy="10.2" r="8.5" fill="url(#btBumpStarGlow)"/>
+        <g class="ft-bili-star"${delayStyle(2.0)}>
+          <path d="M56.5 3.5 C56.5 8.5 58.2 10.2 63.2 10.2 C58.2 10.2 56.5 11.9 56.5 16.9 C56.5 11.9 54.8 10.2 49.8 10.2 C54.8 10.2 56.5 8.5 56.5 3.5 Z" fill="url(#btBumpGold)"/>
         </g>
       </svg>
     </div>
@@ -880,6 +870,10 @@ export class PlayerController {
     if (this.sideTab === 'lectures' && !this.lectureBatchMode) {
       this.renderSidePanelContent();
     }
+  }
+
+  public updateProgressMap(map: Record<string, WatchProgressEntry>): void {
+    this.opts.progressMap = map;
   }
 
   public setFullscreenState(isFs: boolean): void {

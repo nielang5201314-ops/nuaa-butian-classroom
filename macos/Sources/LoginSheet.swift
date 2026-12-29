@@ -4,6 +4,7 @@ import WebKit
 final class LoginWindowController: NSWindowController, WKNavigationDelegate, NSWindowDelegate {
     private let webView: WKWebView
     private let onSuccess: () -> Void
+    private let onClose: (() -> Void)?
     private var checking = false
     private var didFinishLogin = false
     private var pollTimer: Timer?
@@ -11,8 +12,9 @@ final class LoginWindowController: NSWindowController, WKNavigationDelegate, NSW
     private let hintLabel = NSTextField(labelWithString: "登录成功后将自动跳转")
     private let spinner = NSProgressIndicator()
 
-    init(onSuccess: @escaping () -> Void) {
+    init(onSuccess: @escaping () -> Void, onClose: (() -> Void)? = nil) {
         self.onSuccess = onSuccess
+        self.onClose = onClose
 
         let config = WKWebViewConfiguration()
         config.websiteDataStore = .default()
@@ -48,6 +50,9 @@ final class LoginWindowController: NSWindowController, WKNavigationDelegate, NSW
     func windowWillClose(_ notification: Notification) {
         pollTimer?.invalidate()
         pollTimer = nil
+        if !didFinishLogin {
+            onClose?()
+        }
     }
 
     private func setupLayout(in window: NSWindow) {

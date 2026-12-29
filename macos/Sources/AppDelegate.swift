@@ -152,10 +152,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKSc
             existing.window?.makeKeyAndOrderFront(nil)
             return
         }
-        let wc = LoginWindowController { [weak self] in
-            self?.loginWC = nil
-            self?.webView.evaluateJavaScript("window.__feitianAuthUpdated && window.__feitianAuthUpdated();", completionHandler: nil)
-        }
+        let wc = LoginWindowController(
+            onSuccess: { [weak self] in
+                self?.loginWC = nil
+                self?.webView.evaluateJavaScript("window.__feitianAuthUpdated && window.__feitianAuthUpdated();", completionHandler: nil)
+            },
+            onClose: { [weak self] in
+                self?.loginWC = nil
+            }
+        )
         loginWC = wc
         wc.showWindow(nil)
         wc.window?.makeKeyAndOrderFront(nil)

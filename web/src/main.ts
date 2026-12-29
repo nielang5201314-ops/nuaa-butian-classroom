@@ -520,6 +520,7 @@ class FeitianApp {
   private saveProgress(entry: WatchProgressEntry): void {
     this.prefs.watchProgress[entry.courId] = entry;
     this.prefs.watchProgress = pruneWatchHistory(this.prefs.watchProgress, MAX_WATCH_HISTORY);
+    this.player?.updateProgressMap(this.prefs.watchProgress);
     // Update cached course summary
     const course = this.courses.find((c) => c.teclId === entry.teclId);
     if (course) {
@@ -1192,24 +1193,28 @@ class FeitianApp {
         void savePrefs(this.prefs);
       },
       onCreateNote: async (payload) => {
-        const note = await createNote(detail.courId, payload);
+        const courId = this.activeCourId || detail.courId;
+        const note = await createNote(courId, payload);
         void this.refreshAllNotes();
         return note;
       },
       onUpdateNote: async (noteId, text) => {
-        await updateNote(detail.courId, noteId, text);
+        const courId = this.activeCourId || detail.courId;
+        await updateNote(courId, noteId, text);
         const existing = this.allNotes.find((n) => n.id === noteId);
         if (existing) existing.text = text;
       },
       onDeleteNote: async (noteId) => {
-        await deleteNote(detail.courId, noteId);
+        const courId = this.activeCourId || detail.courId;
+        await deleteNote(courId, noteId);
         this.allNotes = this.allNotes.filter((n) => n.id !== noteId);
       },
       onExportPdf: async (filename, notes) => {
+        const meta = this.player?.getMiniMeta();
         const saved = await exportNotesPdfFile({
           filename,
-          courseName: detail.subjName || course.subjName,
-          lectureTitle: detail.title,
+          courseName: meta?.courseName || detail.subjName || course.subjName,
+          lectureTitle: meta?.lectureTitle || detail.title,
           teacherName: detail.teacherName || course.teacNames,
           notes,
         });

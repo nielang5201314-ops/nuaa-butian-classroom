@@ -3,7 +3,7 @@
 @tailwind utilities;
 
 /* =========================================================================
-   飞天云课堂 UI 2.0 Design Tokens
+   补天云课堂 UI 2.0 Design Tokens
    Exact values aligned with Stitch v2 DESIGN.md (Dark + Light + System)
    ========================================================================= */
 
@@ -388,9 +388,7 @@ html.dark mark.ft-mark {
   .ft-center-flash,
   .ft-bili-float,
   .ft-bili-star,
-  .ft-bumper-bar,
-  .ft-bumper-orbit,
-  .ft-bumper-sheen {
+  .ft-bumper-bar {
     animation: none !important;
   }
   .ft-layer,
@@ -540,24 +538,6 @@ input[type="range"].ft-range-light::-webkit-slider-thumb {
 @keyframes ftStarPulse {
   0%, 100% { transform: scale(0.94); opacity: 0.9; }
   50% { transform: scale(1.08); opacity: 1; }
-}
-
-.ft-bumper-orbit {
-  transform-box: view-box;
-  transform-origin: 52px 46px;
-  animation: ftBumperOrbit 4.2s linear infinite;
-}
-@keyframes ftBumperOrbit {
-  from { transform: rotate(0deg); }
-  to { transform: rotate(360deg); }
-}
-
-.ft-bumper-sheen {
-  animation: ftBumperSheen 3.2s ease-in-out infinite;
-}
-@keyframes ftBumperSheen {
-  0%, 100% { opacity: 0.14; }
-  50% { opacity: 0.28; }
 }
 
 .ft-bumper-bar {

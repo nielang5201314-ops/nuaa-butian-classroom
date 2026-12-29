@@ -79,6 +79,7 @@ export function renderSettingsView(container: HTMLElement, props: SettingsViewPr
     ['Esc', '退出缩放或关闭弹窗'],
     ['Tab', '多机位主副屏互换'],
     ['F', '切换全屏模式'],
+    ['⌘K', '搜索整门课知识点'],
     ['⌘,', '打开设置'],
   ];
 
@@ -89,7 +90,7 @@ export function renderSettingsView(container: HTMLElement, props: SettingsViewPr
       <header class="h-[52px] shrink-0 px-6 flex items-center justify-between gap-4">
         <div class="flex items-center gap-2.5">
           <h1 class="text-[16px] font-semibold text-fg">设置</h1>
-          <span class="px-2 py-0.5 rounded-full text-[11px] bg-surface-container text-fg-subtle">补天云课堂 v2.18</span>
+          <span class="px-2 py-0.5 rounded-full text-[11px] bg-surface-container text-fg-subtle">补天云课堂 v2.25</span>
         </div>
       </header>
 
@@ -286,7 +287,7 @@ export function renderSettingsView(container: HTMLElement, props: SettingsViewPr
           <section class="rounded-2xl bg-surface-container border border-hairline p-5 space-y-3.5">
             <div class="flex flex-wrap items-center justify-between gap-3">
               <div>
-                <div class="text-[14px] font-semibold text-fg">补天云课堂 · v2.18</div>
+                <div class="text-[14px] font-semibold text-fg">补天云课堂 · v2.25</div>
                 <div class="text-[12px] text-fg-muted mt-0.5">
                   ${
                     props.isDemo
