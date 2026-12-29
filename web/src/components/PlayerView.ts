@@ -2220,7 +2220,7 @@ export class PlayerController {
                         </button>
                         <button type="button" data-sub-copy="time" class="w-full px-3 py-2 rounded-xl text-left hover:bg-surface-highest space-y-0.5">
                           <div class="text-[12px] font-medium text-primary">复制带时间戳文稿</div>
-                          <div class="text-[11px] text-fg-subtle">每行附带 [00:10] 时间点</div>
+                          <div class="text-[11px] text-fg-subtle">每行附带对应时间点</div>
                         </button>
                       </div>
                     </div>
