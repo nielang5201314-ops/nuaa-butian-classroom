@@ -1,11 +1,12 @@
 export type ThemeMode = 'system' | 'dark' | 'light';
 export type ResolvedTheme = 'dark' | 'light';
 
-export type NavSection = 'continue' | 'courses' | 'favorites' | 'offline';
-export type HomeFilterChip = 'all' | 'recent' | 'fav' | 'ai' | 'offline';
+export type NavSection = 'courses' | 'history' | 'favorites' | 'offline';
 export type PlayerLayoutMode = 'pip' | 'split' | 'single';
 export type StreamRole = 'ppt' | 'teacher' | 'room';
 export type PlayerSideTab = 'lectures' | 'transcript' | 'notes';
+export type OfflineViewMode = 'ppt' | 'teacher' | 'dual';
+export type OfflineQuality = 'original' | '720p' | '540p' | '480p';
 
 export interface UserInfo {
   id: string;
@@ -33,6 +34,7 @@ export interface CourseItem {
   courPlayCount: number;
   hasAiTranscript: boolean;
   hasPptSlice: boolean;
+  coverUrl?: string;
   coverSeed: number;
   updateTime: string;
   // Local/derived state
@@ -126,6 +128,13 @@ export interface OfflineRecord {
   teacherName: string;
   fileName: string;
   localUrl: string;
+  secondaryFileName?: string;
+  secondaryLocalUrl?: string;
+  viewMode?: OfflineViewMode;
+  viewLabel?: string;
+  quality?: OfflineQuality;
+  qualityLabel?: string;
+  stage?: string;
   progress: number; // 0..1
   status: 'downloading' | 'done' | 'error';
   totalBytes: number;

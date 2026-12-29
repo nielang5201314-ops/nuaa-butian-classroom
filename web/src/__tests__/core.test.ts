@@ -2,8 +2,10 @@ import { describe, expect, it } from 'vitest';
 import {
   buildMarkdownExport,
   classifyStreamRole,
+  formatLectureTitle,
   formatSpeed,
   formatTime,
+  formatTranscriptForCopy,
   safeFilename,
 } from '../utils/format.ts';
 import {
@@ -36,12 +38,26 @@ describe('format helpers', () => {
   });
 
   it('classifies NUAA camera streams accurately', () => {
-    expect(classifyStreamRole(3, 'PPT画面').role).toBe('ppt');
+    expect(classifyStreamRole(5, 'PPT画面').role).toBe('ppt');
     expect(classifyStreamRole(2, '教师2').role).toBe('teacher');
-    expect(classifyStreamRole(5, '全景视角').role).toBe('room');
-    expect(classifyStreamRole(3).role).toBe('ppt');
+    expect(classifyStreamRole(3, '全景视角').role).toBe('room');
+    expect(classifyStreamRole(5).role).toBe('ppt');
     expect(classifyStreamRole(2).role).toBe('teacher');
-    expect(classifyStreamRole(5).role).toBe('room');
+    expect(classifyStreamRole(3).role).toBe('room');
+  });
+
+  it('formats lecture titles without duplicating course name', () => {
+    expect(formatLectureTitle('深度学习与计算物理', '深度学习与计算物理', '2026-12-29 10:15:00', 3, 'D1203')).toBe('12-29 10:15 · 第3节 · D1203');
+    expect(formatLectureTitle('第18周 周二 第3节', '深度学习与计算物理', '2026-12-29 10:15:00', 3, 'D1203')).toBe('第18周 周二 第3节');
+  });
+
+  it('formats transcripts for copy with or without timestamps', () => {
+    const sample: TranscriptLine[] = [
+      { bgMs: 10000, edMs: 20000, timeSec: 10, text: '第一句字幕' },
+      { bgMs: 65000, edMs: 70000, timeSec: 65, text: '第二句字幕' },
+    ];
+    expect(formatTranscriptForCopy(sample, false)).toBe('第一句字幕\n第二句字幕');
+    expect(formatTranscriptForCopy(sample, true)).toBe('[00:10] 第一句字幕\n[01:05] 第二句字幕');
   });
 
   it('exports notes sorted by timestamp as markdown', () => {

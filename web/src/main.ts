@@ -2,7 +2,6 @@ import './styles/tokens.css';
 import type {
   AppPrefs,
   CourseItem,
-  HomeFilterChip,
   LectureItem,
   NavSection,
   OfflineRecord,
@@ -25,6 +24,7 @@ import {
   getLastPlayCourId,
   getLectures,
   getOfflineRecords,
+  getRecentWatchRecords,
   getTerms,
   getTranscript,
   getVodDetail,
@@ -65,9 +65,9 @@ class FeitianApp {
   private terms: TermInfo[] = [];
   private selectedTermId = '';
   private courses: CourseItem[] = [];
+  private serverHistory: WatchProgressEntry[] = [];
   private offlineRecords: OfflineRecord[] = [];
-  private nav: NavSection = 'continue';
-  private filterChip: HomeFilterChip = 'all';
+  private nav: NavSection = 'courses';
   private searchQuery = '';
   private homeLoading = false;
   private player: PlayerController | null = null;
@@ -164,7 +164,9 @@ class FeitianApp {
       this.terms = await getTerms();
       const current = this.terms.find((t) => t.currentTerm) ?? this.terms[0];
       this.selectedTermId = current?.id ?? '';
-      this.offlineRecords = await getOfflineRecords();
+      const [offline, srvHist] = await Promise.all([getOfflineRecords(), getRecentWatchRecords()]);
+      this.offlineRecords = offline;
+      this.serverHistory = srvHist;
       this.screen = 'home';
       this.render();
       if (this.selectedTermId) {
@@ -297,7 +299,41 @@ class FeitianApp {
     }
   }
 
-  private async openCourse(course: CourseItem, preferredCourId?: string, offlineLocalUrl?: string): Promise<void> {
+  private getMergedHistory(): WatchProgressEntry[] {
+    const map = new Map<string, WatchProgressEntry>();
+    for (const item of this.serverHistory) {
+      map.set(item.courId, item);
+    }
+    for (const item of Object.values(this.prefs.watchProgress)) {
+      const prev = map.get(item.courId);
+      if (!prev || item.updatedAt >= prev.updatedAt) {
+        map.set(item.courId, item);
+      }
+    }
+    if (this.isDemo && map.size === 0) {
+      for (const c of this.courses.filter((x) => x.lastProgressSec > 0)) {
+        map.set(c.lastCourId, {
+          courId: c.lastCourId,
+          teclId: c.teclId,
+          courseName: c.subjName,
+          lectureTitle: c.lastLectureTitle,
+          teacherName: c.teacNames,
+          positionSec: c.lastProgressSec,
+          durationSec: c.lastDurationSec || 3300,
+          completed: c.lastDurationSec > 0 && c.lastProgressSec / c.lastDurationSec > 0.94,
+          updatedAt: Date.now() - Math.floor(Math.random() * 86400_000),
+        });
+      }
+    }
+    return [...map.values()].sort((a, b) => b.updatedAt - a.updatedAt);
+  }
+
+  private async openCourse(
+    course: CourseItem,
+    preferredCourId?: string,
+    offlineLocalUrl?: string,
+    offlineSecondaryUrl?: string
+  ): Promise<void> {
     this.destroyPlayer();
     this.screen = 'player';
     this.root.innerHTML = `<div class="h-full w-full flex flex-col items-center justify-center bg-bg text-fg-muted text-[13px] gap-3">
@@ -310,7 +346,7 @@ class FeitianApp {
         const lectures = getDemoLectures(course);
         const lecture = lectures.find((l) => l.courId === preferredCourId) ?? lectures[0];
         const detail = getDemoVodDetail(course, lecture);
-        this.mountPlayer(course, lectures, detail, DEMO_TRANSCRIPT, DEMO_HEATMAP, DEMO_NOTES, DEMO_SUMMARY, DEMO_COURSEWARE, offlineLocalUrl);
+        this.mountPlayer(course, lectures, detail, DEMO_TRANSCRIPT, DEMO_HEATMAP, DEMO_NOTES, DEMO_SUMMARY, DEMO_COURSEWARE, offlineLocalUrl, offlineSecondaryUrl);
         return;
       }
 
@@ -335,7 +371,7 @@ class FeitianApp {
         getCourseware(targetCourId),
       ]);
 
-      this.mountPlayer(course, lectures, detail, transcript, heatmap, notes, summary, courseware, offlineLocalUrl);
+      this.mountPlayer(course, lectures, detail, transcript, heatmap, notes, summary, courseware, offlineLocalUrl, offlineSecondaryUrl);
 
       this.keepAliveTimer = window.setInterval(() => {
         void sendKeepAlive(targetCourId);
@@ -362,7 +398,8 @@ class FeitianApp {
     notes: Awaited<ReturnType<typeof loadNotes>>,
     summary: Awaited<ReturnType<typeof getAiSummary>>,
     courseware: Awaited<ReturnType<typeof getCourseware>>,
-    offlineLocalUrl?: string
+    offlineLocalUrl?: string,
+    offlineSecondaryUrl?: string
   ): void {
     this.player = new PlayerController({
       container: this.root,
@@ -383,6 +420,7 @@ class FeitianApp {
       initialSidebarOpen: this.prefs.sidebarOpen,
       progressMap: this.prefs.watchProgress,
       offlineLocalUrl,
+      offlineSecondaryUrl,
       onBack: () => {
         this.destroyPlayer();
         this.screen = 'home';
@@ -429,12 +467,21 @@ class FeitianApp {
         const ok = await downloadPdfFile(file.url, file.name);
         this.toast(ok ? '课件已保存' : '课件下载失败或已取消', ok ? 'ok' : 'warn');
       },
-      onOfflineDownload: async (rawUrl) => {
+      onOfflineDownload: async ({ viewMode, quality }) => {
         if (this.isDemo) {
-          this.toast('演示模式：登录后即可离线缓存真实 MP4 回放');
+          this.toast(`演示模式：已模拟创建「${viewMode === 'ppt' ? '仅 PPT' : viewMode === 'teacher' ? '仅教师/黑板' : '双屏'} · ${quality.toUpperCase()}」缓存任务`);
           return;
         }
-        if (!rawUrl) {
+        const pptStream = detail.streams.find((s) => s.role === 'ppt');
+        const teacherStream = detail.streams.find((s) => s.role === 'teacher');
+        const primaryUrl =
+          viewMode === 'teacher'
+            ? (teacherStream?.rawUrl || pptStream?.rawUrl || '')
+            : (pptStream?.rawUrl || teacherStream?.rawUrl || detail.streams[0]?.rawUrl || '');
+        const secondaryUrl = viewMode === 'dual' ? teacherStream?.rawUrl : undefined;
+        const teacherAudioUrl = viewMode === 'ppt' ? teacherStream?.rawUrl : undefined;
+
+        if (!primaryUrl) {
           this.toast('未找到可缓存的视频地址', 'warn');
           return;
         }
@@ -444,7 +491,11 @@ class FeitianApp {
           courseName: detail.subjName || course.subjName,
           lectureTitle: detail.title,
           teacherName: detail.teacherName || course.teacNames,
-          rawUrl,
+          primaryUrl,
+          secondaryUrl,
+          teacherAudioUrl,
+          viewMode,
+          quality,
         });
         if (rec) {
           this.offlineRecords = [rec, ...this.offlineRecords.filter((r) => r.courId !== rec.courId)];
@@ -497,8 +548,7 @@ class FeitianApp {
         isDemo: this.isDemo,
         onSelectNav: (nav) => {
           this.nav = nav;
-          if (nav === 'favorites') this.filterChip = 'fav';
-          else if (nav === 'courses' || nav === 'continue') this.filterChip = 'all';
+          this.searchQuery = '';
           this.render();
         },
         onCycleTheme: () => this.cycleTheme(),
@@ -516,9 +566,9 @@ class FeitianApp {
         terms: this.terms,
         selectedTermId: this.selectedTermId,
         courses: this.courses,
+        history: this.getMergedHistory(),
         favorites: new Set(this.prefs.favorites),
         offlineRecords: this.offlineRecords,
-        filterChip: this.filterChip,
         searchQuery: this.searchQuery,
         resolvedTheme: themeController.getResolved(),
         isDemo: this.isDemo,
@@ -527,17 +577,42 @@ class FeitianApp {
           this.selectedTermId = termId;
           void this.loadCoursesForTerm(termId);
         },
-        onFilterChange: (chip) => {
-          this.filterChip = chip;
-          if (this.nav === 'favorites' && chip !== 'fav') this.nav = 'courses';
-          this.render();
-        },
         onSearchChange: (q) => {
           this.searchQuery = q;
           this.render();
         },
         onToggleFavorite: (teclId) => void this.toggleFavorite(teclId),
         onOpenCourse: (course, courId) => void this.openCourse(course, courId),
+        onOpenHistoryEntry: (entry) => {
+          const matchedCourse: CourseItem =
+            this.courses.find((c) => c.teclId === entry.teclId) ?? {
+              teclId: entry.teclId,
+              latestCourId: entry.courId,
+              subjName: entry.courseName,
+              teacNames: entry.teacherName,
+              clroName: '',
+              acteId: this.selectedTermId,
+              courTimes: 1,
+              courPlayCount: 0,
+              hasAiTranscript: false,
+              hasPptSlice: false,
+              coverSeed: 0,
+              updateTime: '',
+              watchedLectures: 0,
+              lastProgressSec: entry.positionSec,
+              lastDurationSec: entry.durationSec,
+              lastLectureTitle: entry.lectureTitle,
+              lastCourId: entry.courId,
+            };
+          void this.openCourse(matchedCourse, entry.courId);
+        },
+        onDeleteHistoryEntry: (courId) => {
+          delete this.prefs.watchProgress[courId];
+          this.serverHistory = this.serverHistory.filter((h) => h.courId !== courId);
+          void savePrefs(this.prefs);
+          this.render();
+          this.toast('已移除此条观看记录');
+        },
         onOpenOffline: (rec) => {
           const matchedCourse: CourseItem =
             this.courses.find((c) => c.teclId === rec.teclId) ?? {
@@ -559,7 +634,7 @@ class FeitianApp {
               lastLectureTitle: rec.lectureTitle,
               lastCourId: rec.courId,
             };
-          void this.openCourse(matchedCourse, rec.courId, rec.localUrl);
+          void this.openCourse(matchedCourse, rec.courId, rec.localUrl, rec.secondaryLocalUrl);
         },
         onDeleteOffline: (courId) => {
           void removeOfflineRecord(courId).then(() => {

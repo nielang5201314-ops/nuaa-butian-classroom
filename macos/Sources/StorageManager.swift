@@ -1,5 +1,6 @@
 import Foundation
 import Cocoa
+import AVFoundation
 
 final class CookieStore {
     static let shared = CookieStore()
@@ -108,12 +109,62 @@ struct OfflineRecordModel: Codable {
     var teacherName: String
     var fileName: String
     var localUrl: String
+    var secondaryFileName: String?
+    var secondaryLocalUrl: String?
+    var viewMode: String? // "ppt" | "teacher" | "dual"
+    var viewLabel: String? // "仅 PPT" | "仅教师/黑板" | "双屏"
+    var quality: String? // "original" | "720p" | "540p" | "480p"
+    var qualityLabel: String? // "原画" | "720P" | "540P" | "480P"
+    var stage: String? // "下载中" | "合成音轨中" | "压缩转码中" | "已完成"
     var progress: Double
     var status: String // "downloading" | "done" | "error"
     var totalBytes: Int64
     var receivedBytes: Int64
     var error: String?
     var createdAt: Double
+}
+
+private struct OfflineJob {
+    var courId: String
+    var role: String // "primary" | "secondary" | "audio"
+}
+
+private final class OfflineJobContext {
+    let courId: String
+    let viewMode: String
+    let quality: String
+    let primaryTemp: URL
+    var secondaryTemp: URL?
+    var audioTemp: URL?
+    var needPrimary: Bool = true
+    var needSecondary: Bool = false
+    var needAudio: Bool = false
+    var primaryDone = false
+    var secondaryDone = false
+    var audioDone = false
+    var primaryBytes: Int64 = 0
+    var secondaryBytes: Int64 = 0
+    var audioBytes: Int64 = 0
+    var primaryTotal: Int64 = 0
+    var secondaryTotal: Int64 = 0
+    var audioTotal: Int64 = 0
+    let primaryDest: URL
+    let secondaryDest: URL?
+
+    init(courId: String, viewMode: String, quality: String, primaryTemp: URL, primaryDest: URL, secondaryDest: URL?) {
+        self.courId = courId
+        self.viewMode = viewMode
+        self.quality = quality
+        self.primaryTemp = primaryTemp
+        self.primaryDest = primaryDest
+        self.secondaryDest = secondaryDest
+    }
+
+    var totalReceived: Int64 { primaryBytes + secondaryBytes + audioBytes }
+    var totalExpected: Int64 { primaryTotal + secondaryTotal + audioTotal }
+    var allDownloadsFinished: Bool {
+        (!needPrimary || primaryDone) && (!needSecondary || secondaryDone) && (!needAudio || audioDone)
+    }
 }
 
 final class StorageManager: NSObject, URLSessionDownloadDelegate {
@@ -127,7 +178,9 @@ final class StorageManager: NSObject, URLSessionDownloadDelegate {
 
     private let ioLock = NSLock()
     private var offlineRecords: [String: OfflineRecordModel] = [:]
-    private var activeTasks: [Int: String] = [:] // taskIdentifier -> courId
+    private var activeTasks: [Int: OfflineJob] = [:] // taskIdentifier -> job
+    private var jobContexts: [String: OfflineJobContext] = [:] // courId -> context
+    private let processQueue = DispatchQueue(label: "edu.nuaa.feitian.offline-process", attributes: .concurrent)
     private lazy var downloadSession: URLSession = {
         let cfg = URLSessionConfiguration.default
         cfg.timeoutIntervalForRequest = 60
@@ -372,14 +425,52 @@ final class StorageManager: NSObject, URLSessionDownloadDelegate {
     }
 
     func startOfflineDownload(payload: [String: Any]) -> OfflineRecordModel? {
-        guard let courId = payload["courId"] as? String,
-              let rawUrl = payload["rawUrl"] as? String,
-              let url = URL(string: rawUrl),
-              Self.isAllowedNuaaURL(url) else {
+        guard let courId = payload["courId"] as? String else { return nil }
+        let primaryUrlStr = (payload["primaryUrl"] as? String) ?? (payload["rawUrl"] as? String) ?? ""
+        guard let primaryURL = URL(string: primaryUrlStr), Self.isAllowedNuaaURL(primaryURL) else {
             return nil
         }
 
-        let fileName = "\(Self.sanitizeToken(courId)).mp4"
+        let viewMode = (payload["viewMode"] as? String) ?? "ppt"
+        let quality = (payload["quality"] as? String) ?? "720p"
+        let viewLabel = viewMode == "dual" ? "双屏" : (viewMode == "teacher" ? "仅教师/黑板" : "仅 PPT")
+        let qualityLabel: String
+        switch quality {
+        case "original": qualityLabel = "原画"
+        case "540p": qualityLabel = "540P"
+        case "480p": qualityLabel = "480P"
+        default: qualityLabel = "720P"
+        }
+
+        let baseToken = Self.sanitizeToken(courId)
+        let suffix = viewMode == "dual" ? "dual_ppt" : (viewMode == "teacher" ? "teacher" : "ppt")
+        let fileName = "\(baseToken)_\(suffix)_\(quality).mp4"
+        let primaryDest = offlineDir.appendingPathComponent(fileName)
+
+        var secondaryFileName: String?
+        var secondaryLocalUrl: String?
+        var secondaryURL: URL?
+        var secondaryDest: URL?
+        if viewMode == "dual",
+           let secStr = payload["secondaryUrl"] as? String,
+           let sURL = URL(string: secStr),
+           Self.isAllowedNuaaURL(sURL) {
+            let sName = "\(baseToken)_dual_teacher_\(quality).mp4"
+            secondaryFileName = sName
+            secondaryLocalUrl = "/local/offline-video/\(sName)"
+            secondaryURL = sURL
+            secondaryDest = offlineDir.appendingPathComponent(sName)
+        }
+
+        var audioURL: URL?
+        if viewMode == "ppt",
+           let aStr = payload["teacherAudioUrl"] as? String,
+           let aURL = URL(string: aStr),
+           aURL.absoluteString != primaryURL.absoluteString,
+           Self.isAllowedNuaaURL(aURL) {
+            audioURL = aURL
+        }
+
         let record = OfflineRecordModel(
             courId: courId,
             teclId: (payload["teclId"] as? String) ?? "",
@@ -388,6 +479,13 @@ final class StorageManager: NSObject, URLSessionDownloadDelegate {
             teacherName: (payload["teacherName"] as? String) ?? "",
             fileName: fileName,
             localUrl: "/local/offline-video/\(fileName)",
+            secondaryFileName: secondaryFileName,
+            secondaryLocalUrl: secondaryLocalUrl,
+            viewMode: viewMode,
+            viewLabel: viewLabel,
+            quality: quality,
+            qualityLabel: qualityLabel,
+            stage: "下载中",
             progress: 0,
             status: "downloading",
             totalBytes: 0,
@@ -396,19 +494,57 @@ final class StorageManager: NSObject, URLSessionDownloadDelegate {
             createdAt: Date().timeIntervalSince1970 * 1000
         )
 
-        var req = URLRequest(url: url)
-        req.setValue("https://ft.nuaa.edu.cn/", forHTTPHeaderField: "Referer")
-        if let cookie = CookieStore.shared.header(for: url) {
-            req.setValue(cookie, forHTTPHeaderField: "Cookie")
+        let tmpBase = offlineDir.appendingPathComponent(".tmp_\(baseToken)_\(Int(Date().timeIntervalSince1970))")
+        let ctx = OfflineJobContext(
+            courId: courId,
+            viewMode: viewMode,
+            quality: quality,
+            primaryTemp: URL(fileURLWithPath: tmpBase.path + "_primary.mp4"),
+            primaryDest: primaryDest,
+            secondaryDest: secondaryDest
+        )
+        if secondaryURL != nil {
+            ctx.needSecondary = true
+            ctx.secondaryTemp = URL(fileURLWithPath: tmpBase.path + "_secondary.mp4")
+        }
+        if audioURL != nil {
+            ctx.needAudio = true
+            ctx.audioTemp = URL(fileURLWithPath: tmpBase.path + "_audio_src.mp4")
         }
 
-        let task = downloadSession.downloadTask(with: req)
+        func makeReq(_ url: URL) -> URLRequest {
+            var req = URLRequest(url: url)
+            req.setValue("https://ft.nuaa.edu.cn/", forHTTPHeaderField: "Referer")
+            if let cookie = CookieStore.shared.header(for: url) {
+                req.setValue(cookie, forHTTPHeaderField: "Cookie")
+            }
+            return req
+        }
+
+        let pTask = downloadSession.downloadTask(with: makeReq(primaryURL))
         ioLock.lock()
         offlineRecords[courId] = record
-        activeTasks[task.taskIdentifier] = courId
+        jobContexts[courId] = ctx
+        activeTasks[pTask.taskIdentifier] = OfflineJob(courId: courId, role: "primary")
         saveOfflineIndex()
         ioLock.unlock()
-        task.resume()
+        pTask.resume()
+
+        if let sURL = secondaryURL {
+            let sTask = downloadSession.downloadTask(with: makeReq(sURL))
+            ioLock.lock()
+            activeTasks[sTask.taskIdentifier] = OfflineJob(courId: courId, role: "secondary")
+            ioLock.unlock()
+            sTask.resume()
+        }
+        if let aURL = audioURL {
+            let aTask = downloadSession.downloadTask(with: makeReq(aURL))
+            ioLock.lock()
+            activeTasks[aTask.taskIdentifier] = OfflineJob(courId: courId, role: "audio")
+            ioLock.unlock()
+            aTask.resume()
+        }
+
         return record
     }
 
@@ -417,6 +553,11 @@ final class StorageManager: NSObject, URLSessionDownloadDelegate {
         if let rec = offlineRecords.removeValue(forKey: courId) {
             let fileURL = offlineDir.appendingPathComponent(URL(fileURLWithPath: rec.fileName).lastPathComponent)
             try? FileManager.default.removeItem(at: fileURL)
+            if let sec = rec.secondaryFileName {
+                let secURL = offlineDir.appendingPathComponent(URL(fileURLWithPath: sec).lastPathComponent)
+                try? FileManager.default.removeItem(at: secURL)
+            }
+            jobContexts.removeValue(forKey: courId)
             saveOfflineIndex()
         }
         ioLock.unlock()
@@ -432,58 +573,250 @@ final class StorageManager: NSObject, URLSessionDownloadDelegate {
     // URLSessionDownloadDelegate
     func urlSession(_ session: URLSession, downloadTask: URLSessionDownloadTask, didWriteData bytesWritten: Int64, totalBytesWritten: Int64, totalBytesExpectedToWrite: Int64) {
         ioLock.lock()
-        if let courId = activeTasks[downloadTask.taskIdentifier], var rec = offlineRecords[courId] {
-            rec.receivedBytes = totalBytesWritten
-            rec.totalBytes = max(0, totalBytesExpectedToWrite)
-            rec.progress = totalBytesExpectedToWrite > 0 ? Double(totalBytesWritten) / Double(totalBytesExpectedToWrite) : 0
-            offlineRecords[courId] = rec
+        if let job = activeTasks[downloadTask.taskIdentifier],
+           let ctx = jobContexts[job.courId],
+           var rec = offlineRecords[job.courId] {
+            if job.role == "primary" {
+                ctx.primaryBytes = totalBytesWritten
+                ctx.primaryTotal = max(0, totalBytesExpectedToWrite)
+            } else if job.role == "secondary" {
+                ctx.secondaryBytes = totalBytesWritten
+                ctx.secondaryTotal = max(0, totalBytesExpectedToWrite)
+            } else {
+                ctx.audioBytes = totalBytesWritten
+                ctx.audioTotal = max(0, totalBytesExpectedToWrite)
+            }
+            rec.receivedBytes = ctx.totalReceived
+            rec.totalBytes = ctx.totalExpected
+            rec.stage = "下载中"
+            let rawProg = ctx.totalExpected > 0 ? Double(ctx.totalReceived) / Double(ctx.totalExpected) : 0
+            rec.progress = ctx.quality == "original" ? rawProg * 0.92 : rawProg * 0.65
+            offlineRecords[job.courId] = rec
         }
         ioLock.unlock()
     }
 
     func urlSession(_ session: URLSession, downloadTask: URLSessionDownloadTask, didFinishDownloadingTo location: URL) {
         ioLock.lock()
-        guard let courId = activeTasks[downloadTask.taskIdentifier], var rec = offlineRecords[courId] else {
+        guard let job = activeTasks.removeValue(forKey: downloadTask.taskIdentifier),
+              let ctx = jobContexts[job.courId] else {
             ioLock.unlock()
             return
         }
-        let dest = offlineDir.appendingPathComponent(URL(fileURLWithPath: rec.fileName).lastPathComponent)
+        let tempDest: URL
+        if job.role == "primary" { tempDest = ctx.primaryTemp }
+        else if job.role == "secondary", let st = ctx.secondaryTemp { tempDest = st }
+        else if job.role == "audio", let at = ctx.audioTemp { tempDest = at }
+        else { ioLock.unlock(); return }
         ioLock.unlock()
 
         let fm = FileManager.default
-        try? fm.removeItem(at: dest)
+        try? fm.removeItem(at: tempDest)
         do {
-            try fm.moveItem(at: location, to: dest)
-            let size = ((try? fm.attributesOfItem(atPath: dest.path)[.size]) as? Int64) ?? rec.receivedBytes
-            ioLock.lock()
-            rec.status = "done"
-            rec.progress = 1.0
-            rec.receivedBytes = size
-            rec.totalBytes = size
-            offlineRecords[courId] = rec
-            activeTasks.removeValue(forKey: downloadTask.taskIdentifier)
-            saveOfflineIndex()
-            ioLock.unlock()
+            try fm.moveItem(at: location, to: tempDest)
         } catch {
-            ioLock.lock()
-            rec.status = "error"
-            rec.error = error.localizedDescription
-            offlineRecords[courId] = rec
-            activeTasks.removeValue(forKey: downloadTask.taskIdentifier)
-            saveOfflineIndex()
-            ioLock.unlock()
+            markOfflineError(courId: job.courId, message: error.localizedDescription)
+            return
+        }
+
+        ioLock.lock()
+        if job.role == "primary" { ctx.primaryDone = true }
+        else if job.role == "secondary" { ctx.secondaryDone = true }
+        else if job.role == "audio" { ctx.audioDone = true }
+        let ready = ctx.allDownloadsFinished
+        if ready {
+            jobContexts.removeValue(forKey: job.courId)
+        }
+        ioLock.unlock()
+
+        if ready {
+            processQueue.async { [weak self] in
+                self?.finalizeOfflineJob(ctx)
+            }
         }
     }
 
     func urlSession(_ session: URLSession, task: URLSessionTask, didCompleteWithError error: Error?) {
         guard let error = error else { return }
         ioLock.lock()
-        if let courId = activeTasks.removeValue(forKey: task.taskIdentifier), var rec = offlineRecords[courId] {
+        if let job = activeTasks.removeValue(forKey: task.taskIdentifier) {
+            jobContexts.removeValue(forKey: job.courId)
+            ioLock.unlock()
+            markOfflineError(courId: job.courId, message: error.localizedDescription)
+            return
+        }
+        ioLock.unlock()
+    }
+
+    private func markOfflineError(courId: String, message: String) {
+        ioLock.lock()
+        if var rec = offlineRecords[courId] {
             rec.status = "error"
-            rec.error = error.localizedDescription
+            rec.error = message
+            rec.stage = "失败"
             offlineRecords[courId] = rec
             saveOfflineIndex()
         }
         ioLock.unlock()
+    }
+
+    private func updateOfflineStage(courId: String, stage: String, progress: Double) {
+        ioLock.lock()
+        if var rec = offlineRecords[courId] {
+            rec.stage = stage
+            rec.progress = max(0, min(0.99, progress))
+            offlineRecords[courId] = rec
+        }
+        ioLock.unlock()
+    }
+
+    private func presetName(for quality: String) -> String? {
+        switch quality {
+        case "720p": return AVAssetExportPreset1280x720
+        case "540p": return AVAssetExportPreset960x540
+        case "480p": return AVAssetExportPreset640x480
+        default: return nil
+        }
+    }
+
+    private func finalizeOfflineJob(_ ctx: OfflineJobContext) {
+        let fm = FileManager.default
+        defer {
+            try? fm.removeItem(at: ctx.primaryTemp)
+            if let s = ctx.secondaryTemp { try? fm.removeItem(at: s) }
+            if let a = ctx.audioTemp { try? fm.removeItem(at: a) }
+        }
+
+        let targetPreset = presetName(for: ctx.quality)
+
+        // 1. Export primary (with auto audio muxing if PPT lacks audio track)
+        let primaryOK: Bool
+        if let audioTmp = ctx.audioTemp, fm.fileExists(atPath: audioTmp.path) {
+            let pAsset = AVURLAsset(url: ctx.primaryTemp)
+            let pAudioTracks = pAsset.tracks(withMediaType: .audio)
+            if pAudioTracks.isEmpty {
+                updateOfflineStage(courId: ctx.courId, stage: "合成人声音轨", progress: 0.68)
+                primaryOK = exportWithMuxedAudio(
+                    videoURL: ctx.primaryTemp,
+                    audioSourceURL: audioTmp,
+                    destURL: ctx.primaryDest,
+                    preset: targetPreset ?? AVAssetExportPresetPassthrough,
+                    courId: ctx.courId,
+                    baseProgress: 0.68,
+                    progressSpan: ctx.needSecondary ? 0.16 : 0.30
+                )
+            } else if let preset = targetPreset {
+                updateOfflineStage(courId: ctx.courId, stage: "压缩转码中", progress: 0.66)
+                primaryOK = exportAsset(sourceURL: ctx.primaryTemp, destURL: ctx.primaryDest, preset: preset, courId: ctx.courId, baseProgress: 0.66, progressSpan: ctx.needSecondary ? 0.17 : 0.32)
+            } else {
+                primaryOK = moveReplace(from: ctx.primaryTemp, to: ctx.primaryDest)
+            }
+        } else if let preset = targetPreset {
+            updateOfflineStage(courId: ctx.courId, stage: "压缩转码中", progress: 0.66)
+            primaryOK = exportAsset(sourceURL: ctx.primaryTemp, destURL: ctx.primaryDest, preset: preset, courId: ctx.courId, baseProgress: 0.66, progressSpan: ctx.needSecondary ? 0.17 : 0.32)
+        } else {
+            primaryOK = moveReplace(from: ctx.primaryTemp, to: ctx.primaryDest)
+        }
+
+        if !primaryOK {
+            markOfflineError(courId: ctx.courId, message: "视频导出失败")
+            return
+        }
+
+        // 2. Export secondary if dual mode
+        var secondarySize: Int64 = 0
+        if ctx.needSecondary, let sTmp = ctx.secondaryTemp, let sDest = ctx.secondaryDest {
+            let secOK: Bool
+            if let preset = targetPreset {
+                updateOfflineStage(courId: ctx.courId, stage: "压缩教师画面", progress: 0.84)
+                secOK = exportAsset(sourceURL: sTmp, destURL: sDest, preset: preset, courId: ctx.courId, baseProgress: 0.84, progressSpan: 0.14)
+            } else {
+                secOK = moveReplace(from: sTmp, to: sDest)
+            }
+            if secOK {
+                secondarySize = ((try? fm.attributesOfItem(atPath: sDest.path)[.size]) as? Int64) ?? 0
+            }
+        }
+
+        let primarySize = ((try? fm.attributesOfItem(atPath: ctx.primaryDest.path)[.size]) as? Int64) ?? 0
+        let totalSize = primarySize + secondarySize
+
+        ioLock.lock()
+        if var rec = offlineRecords[ctx.courId] {
+            rec.status = "done"
+            rec.stage = "已完成"
+            rec.progress = 1.0
+            rec.receivedBytes = totalSize
+            rec.totalBytes = totalSize
+            offlineRecords[ctx.courId] = rec
+            saveOfflineIndex()
+        }
+        ioLock.unlock()
+    }
+
+    private func moveReplace(from: URL, to: URL) -> Bool {
+        let fm = FileManager.default
+        try? fm.removeItem(at: to)
+        return (try? fm.moveItem(at: from, to: to)) != nil
+    }
+
+    private func exportWithMuxedAudio(
+        videoURL: URL,
+        audioSourceURL: URL,
+        destURL: URL,
+        preset: String,
+        courId: String,
+        baseProgress: Double,
+        progressSpan: Double
+    ) -> Bool {
+        let composition = AVMutableComposition()
+        let vAsset = AVURLAsset(url: videoURL)
+        let aAsset = AVURLAsset(url: audioSourceURL)
+
+        guard let srcVideo = vAsset.tracks(withMediaType: .video).first,
+              let compVideo = composition.addMutableTrack(withMediaType: .video, preferredTrackID: kCMPersistentTrackID_Invalid) else {
+            return moveReplace(from: videoURL, to: destURL)
+        }
+        let duration = vAsset.duration
+        do {
+            try compVideo.insertTimeRange(CMTimeRange(start: .zero, duration: duration), of: srcVideo, at: .zero)
+            compVideo.preferredTransform = srcVideo.preferredTransform
+            if let srcAudio = aAsset.tracks(withMediaType: .audio).first,
+               let compAudio = composition.addMutableTrack(withMediaType: .audio, preferredTrackID: kCMPersistentTrackID_Invalid) {
+                let aDur = CMTimeMinimum(duration, aAsset.duration)
+                try compAudio.insertTimeRange(CMTimeRange(start: .zero, duration: aDur), of: srcAudio, at: .zero)
+            }
+        } catch {
+            return moveReplace(from: videoURL, to: destURL)
+        }
+
+        return runExportSession(asset: composition, destURL: destURL, preset: preset, courId: courId, baseProgress: baseProgress, progressSpan: progressSpan)
+    }
+
+    private func exportAsset(sourceURL: URL, destURL: URL, preset: String, courId: String, baseProgress: Double, progressSpan: Double) -> Bool {
+        let asset = AVURLAsset(url: sourceURL)
+        return runExportSession(asset: asset, destURL: destURL, preset: preset, courId: courId, baseProgress: baseProgress, progressSpan: progressSpan)
+    }
+
+    private func runExportSession(asset: AVAsset, destURL: URL, preset: String, courId: String, baseProgress: Double, progressSpan: Double) -> Bool {
+        let chosenPreset = AVAssetExportSession.exportPresets(compatibleWith: asset).contains(preset)
+            ? preset
+            : AVAssetExportPresetHighestQuality
+        guard let session = AVAssetExportSession(asset: asset, presetName: chosenPreset) else {
+            return false
+        }
+        try? FileManager.default.removeItem(at: destURL)
+        session.outputURL = destURL
+        session.outputFileType = .mp4
+        session.shouldOptimizeForNetworkUse = true
+
+        let sem = DispatchSemaphore(value: 0)
+        session.exportAsynchronously {
+            sem.signal()
+        }
+        while sem.wait(timeout: .now() + 0.4) == .timedOut {
+            updateOfflineStage(courId: courId, stage: "压缩转码中", progress: baseProgress + Double(session.progress) * progressSpan)
+        }
+        return session.status == .completed
     }
 }

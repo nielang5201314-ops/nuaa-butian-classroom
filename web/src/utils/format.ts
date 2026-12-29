@@ -1,4 +1,4 @@
-import type { LectureNote, StreamRole } from '../types/api.ts';
+import type { LectureNote, StreamRole, TranscriptLine } from '../types/api.ts';
 
 export const SPEED_STEPS = [0.5, 0.75, 1, 1.25, 1.5, 2, 2.5, 3] as const;
 
@@ -58,7 +58,11 @@ export function formatBytes(bytes: number): string {
 
 /**
  * Classify NUAA smart classroom camera viewNum / message into semantic roles.
- * Based on verified API observation: viewNum 2/3/5 correspond to Teacher, PPT, and Room views.
+ * Verified against live ft.nuaa.edu.cn API & user playback screenshots:
+ *   - viewNum 5 => PPT / computer screen
+ *   - viewNum 2 => Teacher / blackboard camera
+ *   - viewNum 3 => Classroom panoramic view
+ *   - viewNum 1 => Teacher / blackboard fallback
  */
 export function classifyStreamRole(
   viewNum: number,
@@ -72,18 +76,52 @@ export function classifyStreamRole(
   if (msg.includes('教室') || msg.includes('全景') || msg.includes('学生')) {
     return { role: 'room', label: '教室' };
   }
-  if (msg.includes('教师') || msg.includes('老师') || msg.includes('主讲')) {
-    return { role: 'teacher', label: '老师' };
+  if (msg.includes('教师') || msg.includes('老师') || msg.includes('主讲') || msg.includes('黑板')) {
+    return { role: 'teacher', label: '教师/黑板' };
   }
 
-  // Fallback by NUAA recorded viewNum conventions observed from API
-  if (viewNum === 3) return { role: 'ppt', label: 'PPT' };
-  if (viewNum === 2) return { role: 'teacher', label: '老师' };
-  if (viewNum === 5) return { role: 'room', label: '教室' };
+  // Fallback by verified NUAA recorded viewNum conventions
+  if (viewNum === 5) return { role: 'ppt', label: 'PPT' };
+  if (viewNum === 2) return { role: 'teacher', label: '教师/黑板' };
+  if (viewNum === 3) return { role: 'room', label: '教室' };
+  if (viewNum === 1) return { role: 'teacher', label: '教师/黑板' };
 
   if (index === 0) return { role: 'ppt', label: 'PPT' };
-  if (index === 1) return { role: 'teacher', label: '老师' };
+  if (index === 1) return { role: 'teacher', label: '教师/黑板' };
   return { role: 'room', label: '教室' };
+}
+
+/**
+ * Formats a clean, non-redundant lecture title.
+ * Prevents "深度学习与计算物理 · 深度学习与计算物理" when courName repeats subjName.
+ */
+export function formatLectureTitle(
+  courName: string,
+  subjName: string,
+  courBeginTime: string,
+  letiNumber: number,
+  clroName: string
+): string {
+  const cleanCour = (courName || '').trim();
+  const cleanSubj = (subjName || '').trim();
+  if (cleanCour && cleanCour !== cleanSubj) {
+    return cleanCour;
+  }
+  const parts: string[] = [];
+  const shortDate = formatShortDate(courBeginTime);
+  if (shortDate) parts.push(shortDate);
+  if (letiNumber > 0) parts.push(`第${letiNumber}节`);
+  const cleanRoom = (clroName || '').trim();
+  if (cleanRoom) parts.push(cleanRoom);
+  return parts.length > 0 ? parts.join(' · ') : `第${letiNumber || 1}节`;
+}
+
+export function formatTranscriptForCopy(lines: TranscriptLine[], includeTimestamps: boolean): string {
+  if (!lines.length) return '';
+  if (includeTimestamps) {
+    return lines.map((l) => `[${formatTime(l.timeSec)}] ${l.text.trim()}`).join('\n');
+  }
+  return lines.map((l) => l.text.trim()).join('\n');
 }
 
 export function hashString(str: string): number {

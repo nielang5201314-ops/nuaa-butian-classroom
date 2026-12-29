@@ -14,8 +14,8 @@ export interface RailProps {
 
 export function renderRail(container: HTMLElement, props: RailProps): void {
   const navItems: Array<{ id: NavSection; label: string; icon: string }> = [
-    { id: 'continue', label: '继续看', icon: icons.playCircle(20) },
     { id: 'courses', label: '我的课程', icon: icons.grid(20) },
+    { id: 'history', label: '观看历史', icon: icons.clock(20) },
     { id: 'favorites', label: '收藏', icon: icons.star(20, props.activeNav === 'favorites') },
     { id: 'offline', label: '离线', icon: icons.download(20) },
   ];
@@ -61,7 +61,7 @@ export function renderRail(container: HTMLElement, props: RailProps): void {
         </nav>
       </div>
 
-      <!-- Bottom Pinned Controls (Always visible inside 900px / 800px!) -->
+      <!-- Bottom Pinned Controls -->
       <div class="flex flex-col items-center gap-2.5 w-full px-2">
         <button
           id="railThemeBtn"

@@ -126,6 +126,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKScriptMessageHandler
             if let mode = dict["mode"] as? String {
                 setAppearance(mode)
             }
+        case "copyText":
+            if let text = dict["text"] as? String {
+                let pb = NSPasteboard.general
+                pb.clearContents()
+                pb.setString(text, forType: .string)
+            }
         case "toggleFullscreen":
             mainWindow?.toggleFullScreen(nil)
         case "openExternal":

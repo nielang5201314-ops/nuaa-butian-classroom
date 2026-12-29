@@ -29,6 +29,7 @@ swiftc \
   -target arm64-apple-macosx14.0 \
   -framework Cocoa \
   -framework WebKit \
+  -framework AVFoundation \
   "$ROOT/macos/Sources/StorageManager.swift" \
   "$ROOT/macos/Sources/LocalServer.swift" \
   "$ROOT/macos/Sources/LoginSheet.swift" \

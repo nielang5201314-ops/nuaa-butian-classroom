@@ -5,6 +5,8 @@ import type {
   HeatmapPoint,
   LectureItem,
   LectureNote,
+  OfflineQuality,
+  OfflineViewMode,
   PlayerLayoutMode,
   PlayerSideTab,
   ResolvedTheme,
@@ -21,9 +23,11 @@ import {
   formatShortDate,
   formatSpeed,
   formatTime,
+  formatTranscriptForCopy,
   safeFilename,
   SPEED_STEPS,
 } from '../utils/format.ts';
+import { postNative } from '../services/theme.ts';
 import {
   clampSplitPercent,
   countTranscriptMatches,
@@ -54,6 +58,7 @@ export interface PlayerControllerOptions {
   initialSidebarOpen: boolean;
   progressMap: Record<string, WatchProgressEntry>;
   offlineLocalUrl?: string;
+  offlineSecondaryUrl?: string;
   onBack: () => void;
   onSwitchLecture: (lecture: LectureItem) => void;
   onToggleFavorite: () => void;
@@ -66,7 +71,7 @@ export interface PlayerControllerOptions {
   onDeleteNote: (noteId: string) => Promise<void>;
   onExportMarkdown: (filename: string, content: string) => Promise<void>;
   onDownloadPdf: (file: CoursewareFile) => Promise<void>;
-  onOfflineDownload: (rawUrl: string) => Promise<void>;
+  onOfflineDownload: (opts: { viewMode: OfflineViewMode; quality: OfflineQuality }) => Promise<void>;
   onToast: (message: string, tone?: 'ok' | 'warn' | 'error') => void;
   onToggleFullscreen: () => void;
 }
@@ -137,6 +142,7 @@ export class PlayerController {
     this.keyHandler = (e) => this.handleKeyDown(e);
     this.docClickHandler = () => {
       this.opts.container.querySelector('#pSpeedMenu')?.classList.add('hidden');
+      this.opts.container.querySelector('#pAudioMenu')?.classList.add('hidden');
     };
 
     this.mount();
@@ -239,7 +245,7 @@ export class PlayerController {
             <!-- Stream / Camera Selector -->
             <div class="hidden md:inline-flex items-center rounded-full p-0.5 bg-surface-container text-[12px]">
               <button type="button" data-cam="ppt" class="px-2.5 py-1 rounded-full font-medium transition-colors">PPT</button>
-              ${hasTeacher ? `<button type="button" data-cam="teacher" class="px-2.5 py-1 rounded-full font-medium transition-colors">老师</button>` : ''}
+              ${hasTeacher ? `<button type="button" data-cam="teacher" class="px-2.5 py-1 rounded-full font-medium transition-colors">教师</button>` : ''}
               ${hasRoom ? `<button type="button" data-cam="room" class="px-2.5 py-1 rounded-full font-medium transition-colors">教室</button>` : ''}
             </div>
 
@@ -329,16 +335,6 @@ export class PlayerController {
                   </div>
 
                   <div class="flex items-center gap-1.5">
-                    <!-- Audio Channel Selector (Smart NUAA mic selector) -->
-                    ${
-                      this.opts.detail.streams.length >= 2
-                        ? `<button id="pAudioRoleBtn" type="button" class="hidden sm:inline-flex items-center gap-1 px-2 py-1 rounded-md text-[12px] text-fg-muted hover:text-fg hover:bg-surface-high transition-colors" title="切换音频声道（通常老师机位含麦克风声音）">
-                            ${icons.headphones(14)}
-                            <span id="pAudioRoleLabel">${this.roleLabel(this.audioRole)}声道</span>
-                          </button>`
-                        : ''
-                    }
-
                     <!-- Speed Dropdown -->
                     <div class="relative">
                       <button id="pSpeedBtn" type="button" class="px-2.5 py-1 rounded-md text-[12px] font-mono font-medium tabular-nums text-fg hover:bg-surface-high transition-colors" title="倍速 ([ / ])">
@@ -361,10 +357,38 @@ export class PlayerController {
                       ${icons.subtitles(16)}
                     </button>
 
-                    <!-- Volume -->
-                    <button id="pMuteBtn" type="button" class="w-8 h-8 rounded-full flex items-center justify-center text-fg-muted hover:text-fg hover:bg-surface-high transition-colors" title="静音">
-                      ${icons.volumeOn(16)}
-                    </button>
+                    <!-- Volume + Subtle Audio Source Popover (only when multi-stream) -->
+                    <div class="relative flex items-center gap-0.5">
+                      <button id="pMuteBtn" type="button" class="w-8 h-8 rounded-full flex items-center justify-center text-fg-muted hover:text-fg hover:bg-surface-high transition-colors" title="静音">
+                        ${icons.volumeOn(16)}
+                      </button>
+                      ${
+                        this.opts.detail.streams.length >= 2 && !this.opts.offlineLocalUrl
+                          ? `<button id="pAudioMenuBtn" type="button" class="w-5 h-7 rounded-md flex items-center justify-center text-fg-subtle hover:text-fg hover:bg-surface-high transition-colors" title="声音来源（若听不到声音点这里切换）">
+                              ${icons.chevronDown(12)}
+                            </button>
+                            <div id="pAudioMenu" class="hidden absolute bottom-9 right-0 w-[236px] rounded-xl bg-surface-high border border-hairline shadow-xl p-2 z-40 space-y-1">
+                              <div class="px-2 pt-1 pb-1">
+                                <div class="text-[12px] font-semibold text-fg">声音来源</div>
+                                <div class="text-[12px] text-fg-subtle leading-snug mt-0.5">学校麦克风通常录在「教师/黑板」画面中，若无声可切换</div>
+                              </div>
+                              ${this.opts.detail.streams
+                                .map((s) => {
+                                  const label =
+                                    s.role === 'teacher'
+                                      ? '教师/黑板麦克风（推荐）'
+                                      : s.role === 'ppt'
+                                        ? 'PPT 电脑声音'
+                                        : '教室全景声音';
+                                  return `<button type="button" data-audio-role="${s.role}" class="w-full px-2.5 py-1.5 rounded-lg text-left text-[12px] flex items-center justify-between hover:bg-surface-highest transition-colors ${
+                                    s.role === this.audioRole ? 'text-primary font-medium' : 'text-fg-muted'
+                                  }"><span>${label}</span>${s.role === this.audioRole ? icons.check(13) : ''}</button>`;
+                                })
+                                .join('')}
+                            </div>`
+                          : ''
+                      }
+                    </div>
                     <input id="pVolSlider" type="range" min="0" max="100" value="85" class="ft-range hidden sm:block w-16" aria-label="音量" />
 
                     <!-- Fullscreen -->
@@ -462,7 +486,7 @@ export class PlayerController {
   }
 
   private roleLabel(role: StreamRole): string {
-    return role === 'ppt' ? 'PPT' : role === 'teacher' ? '老师' : '教室';
+    return role === 'ppt' ? 'PPT' : role === 'teacher' ? '教师/黑板' : '教室';
   }
 
   private createVideoEl(streamUrl: string, isMaster: boolean, role: StreamRole): HTMLVideoElement {
@@ -519,6 +543,10 @@ export class PlayerController {
       this.videoPpt = this.createVideoEl(this.opts.offlineLocalUrl, true, 'ppt');
       this.audioRole = 'ppt';
       this.videoPpt.muted = this.muted;
+      if (this.opts.offlineSecondaryUrl) {
+        this.videoTeacher = this.createVideoEl(this.opts.offlineSecondaryUrl, false, 'teacher');
+        this.videoTeacher.muted = true;
+      }
       return;
     }
 
@@ -915,7 +943,7 @@ export class PlayerController {
       const q = this.transcriptQuery.trim();
 
       body.innerHTML = `
-        <div class="shrink-0 px-3 pb-2.5">
+        <div class="shrink-0 px-3 pb-2 space-y-2">
           <div class="relative flex items-center">
             <span class="absolute left-3 text-fg-subtle pointer-events-none">${icons.search(15)}</span>
             <input
@@ -927,6 +955,22 @@ export class PlayerController {
             />
             ${q ? `<span class="absolute right-3 text-[12px] text-fg-subtle tabular-nums">${matchCount} 处</span>` : ''}
           </div>
+          ${
+            this.opts.transcript.length > 0
+              ? `<div class="flex items-center justify-between gap-2 px-0.5">
+                  <span class="text-[12px] text-fg-subtle tabular-nums">共 ${this.opts.transcript.length} 条</span>
+                  <div class="flex items-center gap-1.5">
+                    <button id="pCopySubPlainBtn" type="button" class="inline-flex items-center gap-1 px-2.5 py-1 rounded-full text-[12px] bg-surface-container text-fg-muted hover:text-fg hover:bg-surface-high transition-colors">
+                      ${icons.copy(12)}
+                      <span>复制全部</span>
+                    </button>
+                    <button id="pCopySubTimeBtn" type="button" class="inline-flex items-center gap-1 px-2.5 py-1 rounded-full text-[12px] bg-surface-container text-fg-muted hover:text-fg hover:bg-surface-high transition-colors">
+                      <span>带时间复制</span>
+                    </button>
+                  </div>
+                </div>`
+              : ''
+          }
         </div>
         <div id="pTrList" class="flex-1 overflow-y-auto ft-scroll px-3 pb-3 space-y-1">
           ${
@@ -981,6 +1025,22 @@ export class PlayerController {
       body.querySelectorAll<HTMLButtonElement>('[data-tr-time]').forEach((btn) => {
         btn.addEventListener('click', () => this.seekTo(Number(btn.dataset.trTime)));
       });
+
+      const copyAll = (withTime: boolean) => {
+        const text = formatTranscriptForCopy(this.opts.transcript, withTime);
+        if (!text) return;
+        postNative({ type: 'copyText', text });
+        if (navigator.clipboard?.writeText) {
+          navigator.clipboard.writeText(text).catch(() => { /* native handled */ });
+        }
+        this.opts.onToast(
+          withTime
+            ? `已复制带时间轴字幕（共 ${this.opts.transcript.length} 条）`
+            : `已复制全部字幕（共 ${this.opts.transcript.length} 条）`
+        );
+      };
+      body.querySelector('#pCopySubPlainBtn')?.addEventListener('click', () => copyAll(false));
+      body.querySelector('#pCopySubTimeBtn')?.addEventListener('click', () => copyAll(true));
 
       this.bindQuickNoteComposer(body);
       return;
@@ -1234,16 +1294,30 @@ export class PlayerController {
       tl.addEventListener('click', (e) => this.seekTo(ratioFromEvent(e) * this.duration));
     }
 
-    // Audio channel toggle
-    c.querySelector('#pAudioRoleBtn')?.addEventListener('click', () => {
-      const roles = this.opts.detail.streams.map((s) => s.role);
-      if (roles.length < 2) return;
-      const idx = roles.indexOf(this.audioRole);
-      this.audioRole = roles[(idx + 1) % roles.length];
-      const lbl = c.querySelector('#pAudioRoleLabel');
-      if (lbl) lbl.textContent = `${this.roleLabel(this.audioRole)}声道`;
-      this.setVolume(this.volume, this.muted);
-      this.opts.onToast(`已切换至「${this.roleLabel(this.audioRole)}」声道`);
+    // Audio Source Popover
+    const audioMenuBtn = c.querySelector('#pAudioMenuBtn');
+    const audioMenu = c.querySelector('#pAudioMenu');
+    audioMenuBtn?.addEventListener('click', (e) => {
+      e.stopPropagation();
+      audioMenu?.classList.toggle('hidden');
+      c.querySelector('#pSpeedMenu')?.classList.add('hidden');
+    });
+    c.querySelectorAll<HTMLButtonElement>('[data-audio-role]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const role = btn.dataset.audioRole as StreamRole;
+        this.audioRole = role;
+        this.setVolume(this.volume, this.muted);
+        c.querySelectorAll<HTMLButtonElement>('[data-audio-role]').forEach((b) => {
+          const active = b.dataset.audioRole === role;
+          b.className = `w-full px-2.5 py-1.5 rounded-lg text-left text-[12px] flex items-center justify-between hover:bg-surface-highest transition-colors ${
+            active ? 'text-primary font-medium' : 'text-fg-muted'
+          }`;
+          const span = b.querySelector('span')?.outerHTML || '';
+          b.innerHTML = `${span}${active ? icons.check(13) : ''}`;
+        });
+        audioMenu?.classList.add('hidden');
+        this.opts.onToast(`声音来源已切换为：${this.roleLabel(role)}`);
+      });
     });
 
     // Speed dropdown
@@ -1342,8 +1416,7 @@ export class PlayerController {
         this.opts.onToast('当前已在播放本地离线视频');
         return;
       }
-      const best = this.opts.detail.streams.find((s) => s.role === 'teacher') || this.opts.detail.streams[0];
-      void this.opts.onOfflineDownload(best?.rawUrl || '');
+      this.openOfflineModal();
     });
 
     // Right sidebar tabs
@@ -1466,6 +1539,91 @@ export class PlayerController {
     } else if (e.key.toLowerCase() === 'f') {
       this.opts.onToggleFullscreen();
     }
+  }
+
+  private openOfflineModal(): void {
+    const hasPpt = this.opts.detail.streams.some((s) => s.role === 'ppt');
+    const hasTeacher = this.opts.detail.streams.some((s) => s.role === 'teacher');
+    let selectedView: OfflineViewMode = hasPpt ? 'ppt' : 'teacher';
+    let selectedQuality: OfflineQuality = '720p';
+
+    const renderViewBtn = (mode: OfflineViewMode, title: string, desc: string, disabled = false) => `
+      <button type="button" data-off-view="${mode}" ${disabled ? 'disabled' : ''} class="w-full text-left p-3 rounded-xl border transition-colors ${
+        disabled
+          ? 'opacity-40 cursor-not-allowed border-hairline bg-surface-high'
+          : selectedView === mode
+            ? 'border-primary bg-secondary-container'
+            : 'border-hairline bg-surface-high hover:border-outline-variant'
+      }">
+        <div class="text-[13px] font-medium text-fg">${title}</div>
+        <div class="text-[12px] text-fg-muted mt-0.5">${desc}</div>
+      </button>
+    `;
+
+    const renderQualBtn = (q: OfflineQuality, title: string, desc: string) => `
+      <button type="button" data-off-qual="${q}" class="p-2.5 rounded-xl border text-left transition-colors ${
+        selectedQuality === q
+          ? 'border-primary bg-secondary-container'
+          : 'border-hairline bg-surface-high hover:border-outline-variant'
+      }">
+        <div class="text-[13px] font-medium text-fg">${title}</div>
+        <div class="text-[12px] text-fg-muted mt-0.5">${desc}</div>
+      </button>
+    `;
+
+    const draw = () => {
+      this.openModal(
+        '离线缓存设置',
+        `<div class="space-y-4">
+          <div class="space-y-2">
+            <div class="text-[12px] font-medium text-fg-muted">选择要缓存的画面</div>
+            <div class="space-y-2">
+              ${renderViewBtn('ppt', '仅 PPT（推荐 · 自动合成老师人声）', '只存清晰的 PPT 画面并保留完整讲课声音，最省硬盘空间', !hasPpt)}
+              ${renderViewBtn('teacher', '仅教师 / 黑板', '适合以板书推演为主的数学/物理课', !hasTeacher)}
+              ${renderViewBtn('dual', '双屏（PPT + 教师/黑板）', '同时保存两路视频，占用空间约翻倍', !(hasPpt && hasTeacher))}
+            </div>
+          </div>
+
+          <div class="space-y-2">
+            <div class="text-[12px] font-medium text-fg-muted">选择清晰度（Mac 硬件加速压缩）</div>
+            <div class="grid grid-cols-2 gap-2">
+              ${renderQualBtn('720p', '720P 高清（推荐）', 'PPT 文字清晰，省约 50% 空间')}
+              ${renderQualBtn('540p', '540P 省流', '体积更小，适合复习囤课')}
+              ${renderQualBtn('480p', '480P 极小', '极端省空间')}
+              ${renderQualBtn('original', '原画（不压缩）', '下载最快，体积较大')}
+            </div>
+          </div>
+
+          <div class="pt-2 flex items-center justify-end gap-2">
+            <button id="offCancelBtn" type="button" class="px-4 py-2 rounded-full text-[12px] font-medium text-fg-muted hover:bg-surface-high">取消</button>
+            <button id="offStartBtn" type="button" class="px-5 py-2 rounded-full bg-primary text-primary-fg text-[12px] font-semibold hover:opacity-90">开始缓存</button>
+          </div>
+        </div>`
+      );
+
+      const body = this.opts.container.querySelector('#pModalBody');
+      body?.querySelectorAll<HTMLButtonElement>('[data-off-view]').forEach((b) => {
+        b.addEventListener('click', () => {
+          selectedView = b.dataset.offView as OfflineViewMode;
+          draw();
+        });
+      });
+      body?.querySelectorAll<HTMLButtonElement>('[data-off-qual]').forEach((b) => {
+        b.addEventListener('click', () => {
+          selectedQuality = b.dataset.offQual as OfflineQuality;
+          draw();
+        });
+      });
+      body?.querySelector('#offCancelBtn')?.addEventListener('click', () => {
+        this.opts.container.querySelector('#pModal')?.classList.add('hidden');
+      });
+      body?.querySelector('#offStartBtn')?.addEventListener('click', () => {
+        this.opts.container.querySelector('#pModal')?.classList.add('hidden');
+        void this.opts.onOfflineDownload({ viewMode: selectedView, quality: selectedQuality });
+      });
+    };
+
+    draw();
   }
 
   private saveProgressNow(completed = false): void {

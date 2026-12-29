@@ -5,7 +5,9 @@ import type {
   HeatmapPoint,
   LectureItem,
   LectureNote,
+  OfflineQuality,
   OfflineRecord,
+  OfflineViewMode,
   SummarySection,
   TermInfo,
   TranscriptLine,
@@ -14,7 +16,36 @@ import type {
   VodStream,
   WatchProgressEntry,
 } from '../types/api.ts';
-import { classifyStreamRole, getTermLabel, hashString } from '../utils/format.ts';
+import { classifyStreamRole, formatLectureTitle, getTermLabel, hashString } from '../utils/format.ts';
+
+let cachedMediaHost = 'https://vodserver.nuaa.edu.cn';
+let mediaHostFetched = false;
+
+async function ensureMediaHost(): Promise<string> {
+  if (mediaHostFetched) return cachedMediaHost;
+  mediaHostFetched = true;
+  try {
+    const raw = await fetchJson<unknown>('/api/v1/config/vodNmediaConfigInfo?keyList[]=TyVodNmedia');
+    const d = unwrapPayload<Record<string, unknown>>(raw);
+    const val = d?.TyVodNmedia ?? (Array.isArray(d) ? (d[0] as Record<string, unknown>)?.value : undefined);
+    if (typeof val === 'string' && val.trim().startsWith('http')) {
+      cachedMediaHost = val.trim().replace(/\/+$/, '');
+    }
+  } catch {
+    // Keep default https://vodserver.nuaa.edu.cn
+  }
+  return cachedMediaHost;
+}
+
+function resolveCoverUrl(rawCover: unknown, mediaHost: string): string | undefined {
+  if (typeof rawCover !== 'string') return undefined;
+  const trimmed = rawCover.trim();
+  if (!trimmed) return undefined;
+  const abs = trimmed.startsWith('http://') || trimmed.startsWith('https://')
+    ? trimmed
+    : `${mediaHost.replace(/\/+$/, '')}${trimmed.startsWith('/') ? '' : '/'}${trimmed}`;
+  return rewriteMediaUrl(abs);
+}
 
 export class AuthRequiredError extends Error {
   constructor(message = '需要登录统一身份认证') {
@@ -115,6 +146,7 @@ export async function getCourseList(
   acteId: string,
   progressMap: Record<string, WatchProgressEntry>
 ): Promise<CourseItem[]> {
+  const mediaHost = await ensureMediaHost();
   const params = new URLSearchParams({
     acteId,
     'page.pageIndex': '1',
@@ -147,6 +179,7 @@ export async function getCourseList(
       courPlayCount: Number(r.courPlayCount ?? r.playCount ?? 0),
       hasAiTranscript: Boolean(r.courTransferFlag),
       hasPptSlice: Number(r.coursePptSliceCount ?? 0) > 0,
+      coverUrl: resolveCoverUrl(r.teclImgUrl, mediaHost),
       coverSeed: hashString(teclId || subjName),
       updateTime: String(r.updateTime ?? ''),
       watchedLectures: Math.min(courTimes || watchedLectures, watchedLectures),
@@ -156,6 +189,48 @@ export async function getCourseList(
       lastCourId: latest?.courId ?? String(r.id ?? ''),
     };
   });
+}
+
+export async function getRecentWatchRecords(): Promise<WatchProgressEntry[]> {
+  try {
+    const raw = await fetchJson<unknown>('/api/v1/list/recentWatchRecord', {
+      method: 'POST',
+      body: JSON.stringify({ pageNum: 1, pageSize: 30 }),
+    });
+    const d = unwrapPayload<{ list?: Array<Record<string, unknown>> }>(raw);
+    const list = Array.isArray(d?.list) ? d.list : [];
+    const results: WatchProgressEntry[] = [];
+    for (const dayGroup of list) {
+      const infoList = Array.isArray(dayGroup.courseInfoList)
+        ? (dayGroup.courseInfoList as Array<Record<string, unknown>>)
+        : [];
+      for (const info of infoList) {
+        const dto = (info.courseOfEsDto as Record<string, unknown> | undefined) ?? info;
+        const courId = String(info.courId ?? dto.id ?? '');
+        if (!courId) continue;
+        const subjName = String(dto.subjName ?? dto.courName ?? '课程回放');
+        const teclId = String(dto.teclId ?? '');
+        const begin = String(dto.courBeginTime ?? '');
+        const letiNum = Number(dto.letiNumber ?? 0);
+        const clro = String(dto.clroName ?? '');
+        const title = formatLectureTitle(String(dto.courName ?? ''), subjName, begin, letiNum, clro);
+        results.push({
+          courId,
+          teclId,
+          courseName: subjName,
+          lectureTitle: title,
+          teacherName: String(dto.teacNames ?? dto.teacherName ?? ''),
+          positionSec: Number(info.playTime ?? info.lastPlayTime ?? dto.lastPlayTime ?? 0),
+          durationSec: Number(info.vodTime ?? dto.vodTime ?? 3300),
+          completed: false,
+          updatedAt: Number(info.updateTime ?? info.watchTime ?? Date.now()),
+        });
+      }
+    }
+    return results;
+  } catch {
+    return [];
+  }
 }
 
 export async function getLastPlayCourId(teclId: string): Promise<string | null> {
@@ -195,14 +270,21 @@ export async function getLectures(teclId: string): Promise<LectureItem[]> {
       }
     }
     const letiNumber = Number(r.letiNumber ?? records.length - idx);
+    const clroName = String(r.clroName ?? '');
     return {
       courId: String(r.id ?? ''),
       teclId,
-      title: String(r.courName ?? r.letiName ?? `第${letiNumber}节`),
+      title: formatLectureTitle(
+        String(r.courName ?? r.letiName ?? ''),
+        String(r.subjName ?? ''),
+        begin,
+        letiNumber,
+        clroName
+      ),
       letiNumber,
       courBeginTime: begin,
       courEndTime: end,
-      clroName: String(r.clroName ?? ''),
+      clroName,
       durationSec,
       hasAi: Boolean(r.courTransferFlag),
       hasPpt: Number(r.coursePptSliceStatus ?? 0) > 0,
@@ -228,7 +310,7 @@ export async function getVodDetail(courId: string, fallbackTeacher = ''): Promis
       let { role, label } = classifyStreamRole(viewNum, String(item.message ?? ''), idx);
       if (usedRoles.has(role)) {
         if (!usedRoles.has('ppt')) { role = 'ppt'; label = 'PPT'; }
-        else if (!usedRoles.has('teacher')) { role = 'teacher'; label = '老师'; }
+        else if (!usedRoles.has('teacher')) { role = 'teacher'; label = '教师/黑板'; }
         else { role = 'room'; label = '教室'; }
       }
       usedRoles.add(role);
@@ -249,13 +331,23 @@ export async function getVodDetail(courId: string, fallbackTeacher = ''): Promis
   streams.sort((a, b) => (order[a.role] ?? 9) - (order[b.role] ?? 9));
 
   const durationSec = Math.max(0, ...streams.map((s) => s.durationSec));
+  const subjName = String(d.subjName ?? '');
+  const beginTime = String(d.courBeginTime ?? '');
+  const clroName = String(d.classRoomName ?? '');
+  const letiNumber = Number(d.letiNumber ?? 0);
   return {
     courId: String(d.id ?? courId),
-    subjName: String(d.subjName ?? ''),
-    title: String(d.courName ?? d.letiName ?? '课程回放'),
+    subjName,
+    title: formatLectureTitle(
+      String(d.courName ?? d.letiName ?? ''),
+      subjName,
+      beginTime,
+      letiNumber,
+      clroName
+    ),
     teacherName: String(d.teacherName ?? fallbackTeacher ?? ''),
-    clroName: String(d.classRoomName ?? ''),
-    beginTime: String(d.courBeginTime ?? ''),
+    clroName,
+    beginTime,
     endTime: String(d.courEndTime ?? ''),
     durationSec,
     lastPlayTime: Number(d.lastPlayTime ?? 0),
@@ -539,7 +631,11 @@ export async function startOfflineDownload(payload: {
   courseName: string;
   lectureTitle: string;
   teacherName: string;
-  rawUrl: string;
+  primaryUrl: string;
+  secondaryUrl?: string;
+  teacherAudioUrl?: string;
+  viewMode: OfflineViewMode;
+  quality: OfflineQuality;
 }): Promise<OfflineRecord | null> {
   try {
     const res = await fetchJson<{ record: OfflineRecord }>('/local/offline/download', {

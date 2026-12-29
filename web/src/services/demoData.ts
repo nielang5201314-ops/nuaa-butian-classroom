@@ -188,10 +188,15 @@ export const DEMO_OFFLINE: OfflineRecord[] = [
     teacherName: '李野',
     fileName: 'demo-dlcp-14.mp4',
     localUrl: '',
+    viewMode: 'ppt',
+    viewLabel: '仅 PPT',
+    quality: '720p',
+    qualityLabel: '720P',
+    stage: '已完成',
     progress: 1,
     status: 'done',
-    totalBytes: 428_000_000,
-    receivedBytes: 428_000_000,
+    totalBytes: 142_000_000,
+    receivedBytes: 142_000_000,
     createdAt: Date.now() - 3600_000,
   },
 ];
@@ -238,9 +243,9 @@ export function getDemoVodDetail(course: CourseItem, lecture: LectureItem): VodD
     lastPlayTime: course.lastProgressSec > 0 ? course.lastProgressSec : 0,
     hasAiTranscript: course.hasAiTranscript,
     streams: [
-      { role: 'ppt', label: 'PPT', viewNum: 3, vodId: 'demo-ppt', rawUrl: '', playUrl: '', durationSec: lecture.durationSec, isHls: false },
-      { role: 'teacher', label: '老师', viewNum: 2, vodId: 'demo-teacher', rawUrl: '', playUrl: '', durationSec: lecture.durationSec, isHls: false },
-      { role: 'room', label: '教室', viewNum: 5, vodId: 'demo-room', rawUrl: '', playUrl: '', durationSec: lecture.durationSec, isHls: false },
+      { role: 'ppt', label: 'PPT', viewNum: 5, vodId: 'demo-ppt', rawUrl: '', playUrl: '', durationSec: lecture.durationSec, isHls: false },
+      { role: 'teacher', label: '教师/黑板', viewNum: 2, vodId: 'demo-teacher', rawUrl: '', playUrl: '', durationSec: lecture.durationSec, isHls: false },
+      { role: 'room', label: '教室', viewNum: 3, vodId: 'demo-room', rawUrl: '', playUrl: '', durationSec: lecture.durationSec, isHls: false },
     ],
   };
 }
