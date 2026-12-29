@@ -146,6 +146,10 @@ function renderStageBumperInnerHtml(): string {
             <stop offset="0%" stop-color="#FFFFFF" stop-opacity="0.32"/>
             <stop offset="100%" stop-color="#FFFFFF" stop-opacity="0"/>
           </linearGradient>
+          <radialGradient id="btStarHalo" cx="50%" cy="50%" r="50%">
+            <stop offset="0%" stop-color="#A78BFA" stop-opacity="0.42"/>
+            <stop offset="100%" stop-color="#A78BFA" stop-opacity="0"/>
+          </radialGradient>
           <clipPath id="btScreenClip">
             <rect x="20" y="26" width="68" height="44" rx="11"/>
           </clipPath>
@@ -161,7 +165,7 @@ function renderStageBumperInnerHtml(): string {
           <circle cx="32" cy="36" r="1.2" fill="#E0E7FF" fill-opacity="0.55"/>
           <circle cx="76" cy="35" r="1" fill="#BAE6FD" fill-opacity="0.5"/>
           <circle cx="74" cy="60" r="1.3" fill="#FDE68A" fill-opacity="0.45"/>
-          <circle cx="54" cy="48" r="14" fill="url(#btBumperGem)" fill-opacity="0.22"/>
+          <circle cx="54" cy="48" r="17" fill="url(#btStarHalo)"/>
           <g class="ft-bumper-orbit">
             <circle cx="71" cy="46" r="2" fill="#E0E7FF" fill-opacity="0.9"/>
           </g>
