@@ -17,10 +17,11 @@ import {
   findActiveTranscriptIndex,
   getSubtitleChunkForTime,
   nextSpeedStep,
+  pruneWatchHistory,
   resolveTheme,
   shouldResyncSlave,
 } from '../utils/sync.ts';
-import type { LectureNote, TranscriptLine } from '../types/api.ts';
+import type { LectureNote, TranscriptLine, WatchProgressEntry } from '../types/api.ts';
 
 describe('format helpers', () => {
   it('formats mm:ss and hh:mm:ss cleanly', () => {
@@ -141,5 +142,33 @@ describe('sync & theme helpers', () => {
     expect(startChunk).not.toBe(endChunk);
     expect(startChunk).toContain('吐槽');
     expect(endChunk).toContain('文章');
+  });
+
+  it('caps watch history to the 20 newest entries', () => {
+    const map: Record<string, WatchProgressEntry> = {};
+    for (let i = 1; i <= 25; i++) {
+      map[`c-${i}`] = {
+        courId: `c-${i}`,
+        teclId: 't-1',
+        courseName: '测试课程',
+        lectureTitle: `第${i}节`,
+        teacherName: '老师',
+        positionSec: i * 10,
+        durationSec: 3300,
+        completed: false,
+        updatedAt: i * 1000,
+      };
+    }
+    const pruned = pruneWatchHistory(map, 20);
+    const keys = Object.keys(pruned);
+    expect(keys).toHaveLength(20);
+    expect(pruned['c-25']).toBeDefined();
+    expect(pruned['c-6']).toBeDefined();
+    expect(pruned['c-5']).toBeUndefined();
+    expect(pruned['c-1']).toBeUndefined();
+
+    // Small maps are preserved completely
+    const small = pruneWatchHistory({ 'c-1': map['c-1'], 'c-2': map['c-2'] }, 20);
+    expect(Object.keys(small)).toHaveLength(2);
   });
 });

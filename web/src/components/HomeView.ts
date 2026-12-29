@@ -19,6 +19,8 @@ export interface HomeViewProps {
   history: WatchProgressEntry[];
   favorites: Set<string>;
   favoriteLectures: FavoriteLectureEntry[];
+  favGroupMode: 'course' | 'time';
+  favCourseFilter: string;
   courseRemarks: Record<string, string>;
   offlineRecords: OfflineRecord[];
   searchQuery: string;
@@ -33,6 +35,8 @@ export interface HomeViewProps {
   onOpenFavoriteLecture: (fav: FavoriteLectureEntry) => void;
   onEditFavoriteLectureRemark: (fav: FavoriteLectureEntry) => void;
   onRemoveFavoriteLecture: (courId: string) => void;
+  onFavGroupModeChange: (mode: 'course' | 'time') => void;
+  onFavCourseFilterChange: (courseName: string) => void;
   onOpenHistoryEntry: (entry: WatchProgressEntry) => void;
   onDeleteHistoryEntry: (courId: string) => void;
   onOpenOffline: (record: OfflineRecord) => void;
@@ -40,11 +44,17 @@ export interface HomeViewProps {
   onOpenLogin: () => void;
 }
 
+let activeTermAbort: AbortController | null = null;
+
 /**
  * Renders HomeView with a dedicated 28px macOS titlebar drag strip ABOVE the
  * interactive header bar so NSTitlebarContainerView never intercepts search clicks!
  */
 export function renderHomeView(container: HTMLElement, props: HomeViewProps): void {
+  activeTermAbort?.abort();
+  activeTermAbort = new AbortController();
+  const { signal } = activeTermAbort;
+
   const sectionTitle =
     props.nav === 'courses'
       ? '我的课程'
@@ -56,6 +66,8 @@ export function renderHomeView(container: HTMLElement, props: HomeViewProps): vo
 
   const showTermSelector = props.nav === 'courses' || props.nav === 'favorites';
   const showSearch = props.nav !== 'offline';
+  const activeTerm = props.terms.find((t) => t.id === props.selectedTermId) ?? props.terms[0];
+  const activeTermLabel = activeTerm?.label ?? '全部学期';
 
   container.innerHTML = `
     <div class="flex-1 min-w-0 h-full flex flex-col bg-bg overflow-hidden">
@@ -94,17 +106,42 @@ export function renderHomeView(container: HTMLElement, props: HomeViewProps): vo
         ${
           showTermSelector
             ? `
-          <div class="relative shrink-0">
-            <div class="inline-flex items-center gap-2 h-9 px-3.5 rounded-full bg-surface-container hover:bg-surface-high transition-colors text-[12px] font-medium text-fg">
+          <div class="relative shrink-0" id="homeTermWrap">
+            <button
+              id="homeTermBtn"
+              type="button"
+              aria-haspopup="listbox"
+              aria-expanded="false"
+              class="inline-flex items-center gap-2 h-9 px-3.5 rounded-full bg-surface-container hover:bg-surface-high transition-colors text-[12px] font-medium text-fg whitespace-nowrap"
+            >
               ${icons.calendar(14)}
-              <select id="homeTermSelect" aria-label="选择学期" class="bg-transparent text-fg outline-none cursor-pointer pr-1">
-                ${props.terms
-                  .map(
-                    (t) =>
-                      `<option value="${escapeHtml(t.id)}" ${t.id === props.selectedTermId ? 'selected' : ''}>${escapeHtml(t.label)}</option>`
-                  )
-                  .join('')}
-              </select>
+              <span id="homeTermLabel">${escapeHtml(activeTermLabel)}</span>
+              ${icons.chevronDown(13)}
+            </button>
+            <div
+              id="homeTermMenu"
+              role="listbox"
+              class="hidden absolute right-0 top-11 min-w-[200px] max-h-[320px] overflow-y-auto ft-scroll rounded-2xl bg-surface-high border border-hairline shadow-xl p-1.5 z-50 space-y-0.5 ft-fade-in"
+            >
+              ${props.terms
+                .map((t) => {
+                  const selected = t.id === props.selectedTermId;
+                  return `<button
+                    type="button"
+                    role="option"
+                    aria-selected="${selected}"
+                    data-term-opt="${escapeHtml(t.id)}"
+                    class="w-full px-3 py-2 rounded-xl text-left text-[12px] flex items-center justify-between gap-3 transition-colors whitespace-nowrap ${
+                      selected
+                        ? 'bg-secondary-container text-primary font-medium'
+                        : 'text-fg-muted hover:text-fg hover:bg-surface-highest'
+                    }"
+                  >
+                    <span>${escapeHtml(t.label)}</span>
+                    ${selected ? icons.check(13) : ''}
+                  </button>`;
+                })
+                .join('')}
             </div>
           </div>`
             : `<div class="min-w-[100px]"></div>`
@@ -135,9 +172,38 @@ export function renderHomeView(container: HTMLElement, props: HomeViewProps): vo
     });
   }
 
-  container.querySelector<HTMLSelectElement>('#homeTermSelect')?.addEventListener('change', (e) => {
-    props.onSelectTerm((e.target as HTMLSelectElement).value);
-  });
+  // Custom UI 2.0 term popover dropdown
+  const termBtn = container.querySelector<HTMLButtonElement>('#homeTermBtn');
+  const termMenu = container.querySelector<HTMLElement>('#homeTermMenu');
+  if (termBtn && termMenu) {
+    const closeMenu = () => {
+      termMenu.classList.add('hidden');
+      termBtn.setAttribute('aria-expanded', 'false');
+    };
+    termBtn.addEventListener('click', (e) => {
+      e.stopPropagation();
+      const willOpen = termMenu.classList.contains('hidden');
+      termMenu.classList.toggle('hidden', !willOpen);
+      termBtn.setAttribute('aria-expanded', String(willOpen));
+    });
+    termMenu.querySelectorAll<HTMLButtonElement>('[data-term-opt]').forEach((opt) => {
+      opt.addEventListener('click', () => {
+        const nextId = opt.dataset.termOpt || '';
+        closeMenu();
+        if (nextId && nextId !== props.selectedTermId) {
+          props.onSelectTerm(nextId);
+        }
+      });
+    });
+    document.addEventListener('click', closeMenu, { signal });
+    window.addEventListener(
+      'keydown',
+      (e) => {
+        if (e.key === 'Escape') closeMenu();
+      },
+      { signal }
+    );
+  }
 
   container.querySelector('#homeDemoLoginBtn')?.addEventListener('click', props.onOpenLogin);
 
@@ -270,6 +336,20 @@ export function updateHomeMain(container: HTMLElement, props: HomeViewProps): vo
     });
   });
 
+  mainEl.querySelectorAll<HTMLButtonElement>('[data-fav-mode]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      const mode = btn.dataset.favMode === 'time' ? 'time' : 'course';
+      if (mode !== props.favGroupMode) props.onFavGroupModeChange(mode);
+    });
+  });
+
+  mainEl.querySelectorAll<HTMLButtonElement>('[data-fav-course-filter]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      const nextCourse = btn.dataset.favCourseFilter || 'ALL';
+      props.onFavCourseFilterChange(nextCourse);
+    });
+  });
+
   mainEl.querySelectorAll<HTMLButtonElement>('[data-history-play]').forEach((btn) => {
     btn.addEventListener('click', () => {
       const entry = props.history.find((h) => h.courId === btn.dataset.historyPlay);
@@ -298,25 +378,78 @@ export function updateHomeMain(container: HTMLElement, props: HomeViewProps): vo
   });
 }
 
+function favAccentColor(seedStr: string): string {
+  const palette = ['#6366F1', '#0EA5E9', '#10B981', '#F59E0B', '#EC4899', '#8B5CF6'];
+  let h = 0;
+  for (let i = 0; i < seedStr.length; i++) h = (h * 31 + seedStr.charCodeAt(i)) >>> 0;
+  return palette[h % palette.length];
+}
+
+function renderFavLectureRow(f: FavoriteLectureEntry, showCourseName: boolean): string {
+  const dur = f.durationSec || 3300;
+  const pct = Math.min(100, Math.round(((f.positionSec || 0) / dur) * 100));
+  return `
+    <div class="rounded-xl bg-surface-low hover:bg-surface-high transition-colors px-3.5 py-3 flex flex-col sm:flex-row sm:items-center justify-between gap-3 border border-hairline">
+      <div class="min-w-0 space-y-1 flex-1">
+        <div class="flex items-center gap-2 flex-wrap">
+          <span class="text-star shrink-0">${icons.star(14, true)}</span>
+          ${
+            showCourseName
+              ? `<span class="text-[13px] font-semibold text-fg truncate">${escapeHtml(f.courseName)}</span>`
+              : ''
+          }
+          <span class="text-[13px] ${showCourseName ? 'px-2 py-0.5 rounded-full text-[12px] bg-surface-highest text-fg-muted' : 'font-medium text-fg'}">${escapeHtml(f.lectureTitle)}</span>
+        </div>
+        ${
+          f.remark
+            ? `<div class="text-[12px] text-fg leading-relaxed bg-surface-container px-2.5 py-1.5 rounded-lg">备注：${escapeHtml(f.remark)}</div>`
+            : `<div class="text-[12px] text-fg-subtle">暂无备注（点击右侧铅笔图标添加）</div>`
+        }
+        <div class="text-[12px] text-fg-subtle tabular-nums">
+          ${showCourseName && f.teacherName ? `${escapeHtml(f.teacherName)} · ` : ''}${f.positionSec > 0 ? `上次看到 ${formatTime(f.positionSec)} (${pct}%)` : '尚未开始观看'}
+        </div>
+      </div>
+      <div class="flex items-center gap-1.5 shrink-0">
+        <button type="button" data-favlec-play="${escapeHtml(f.courId)}" class="px-3.5 py-1.5 rounded-full bg-primary text-primary-fg text-[12px] font-medium hover:opacity-90">播放</button>
+        <button type="button" data-favlec-edit="${escapeHtml(f.courId)}" class="p-2 rounded-full text-fg-muted hover:text-fg hover:bg-surface-highest transition-colors" title="编辑备注">${icons.edit(14)}</button>
+        <button type="button" data-favlec-del="${escapeHtml(f.courId)}" class="p-2 rounded-full text-fg-muted hover:text-danger hover:bg-surface-highest transition-colors" title="取消收藏">${icons.trash(14)}</button>
+      </div>
+    </div>
+  `;
+}
+
 function renderFavoritesSection(
   props: HomeViewProps,
   pinnedCourses: CourseItem[],
   offlineDoneSet: Set<string>
 ): string {
   const q = props.searchQuery.trim().toLowerCase();
-  const favLectures = [...props.favoriteLectures]
-    .sort((a, b) => b.savedAt - a.savedAt)
-    .filter((f) => {
-      if (!q) return true;
-      return (
-        f.courseName.toLowerCase().includes(q) ||
-        f.lectureTitle.toLowerCase().includes(q) ||
-        f.teacherName.toLowerCase().includes(q) ||
-        (f.remark || '').toLowerCase().includes(q)
-      );
-    });
+  const baseFavLectures = props.favoriteLectures.filter((f) => {
+    if (!q) return true;
+    return (
+      f.courseName.toLowerCase().includes(q) ||
+      f.lectureTitle.toLowerCase().includes(q) ||
+      f.teacherName.toLowerCase().includes(q) ||
+      (f.remark || '').toLowerCase().includes(q)
+    );
+  });
 
-  if (!favLectures.length && !pinnedCourses.length) {
+  // Collect course counts for quick filter pills
+  const courseCounts = new Map<string, number>();
+  for (const f of baseFavLectures) {
+    const key = f.courseName || '未分类课程';
+    courseCounts.set(key, (courseCounts.get(key) ?? 0) + 1);
+  }
+  const activeFilter =
+    props.favCourseFilter !== 'ALL' && courseCounts.has(props.favCourseFilter)
+      ? props.favCourseFilter
+      : 'ALL';
+
+  const favLectures = baseFavLectures.filter(
+    (f) => activeFilter === 'ALL' || (f.courseName || '未分类课程') === activeFilter
+  );
+
+  if (!baseFavLectures.length && !pinnedCourses.length) {
     return `
       <div class="py-20 text-center rounded-2xl bg-surface-container space-y-2">
         <div class="inline-flex items-center justify-center w-12 h-12 rounded-full bg-surface-high text-fg-muted mx-auto mb-1">
@@ -328,45 +461,113 @@ function renderFavoritesSection(
     `;
   }
 
+  const groupMode = props.favGroupMode || 'course';
+  const courseGroups = new Map<string, FavoriteLectureEntry[]>();
+  for (const f of favLectures) {
+    const key = f.courseName || '未分类课程';
+    const arr = courseGroups.get(key) ?? [];
+    arr.push(f);
+    courseGroups.set(key, arr);
+  }
+
   return `
     <div class="space-y-6">
       ${
-        favLectures.length
+        baseFavLectures.length
           ? `
-        <section class="space-y-3">
-          <div class="text-[13px] font-semibold text-fg">收藏的课次（${favLectures.length}）</div>
-          <div class="space-y-2.5">
-            ${favLectures
-              .map((f) => {
-                const dur = f.durationSec || 3300;
-                const pct = Math.min(100, Math.round(((f.positionSec || 0) / dur) * 100));
-                return `
-                  <div class="rounded-2xl bg-surface-container hover:bg-surface-high transition-colors p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
-                    <div class="min-w-0 space-y-1.5 flex-1">
-                      <div class="flex items-center gap-2 flex-wrap">
-                        <span class="text-star">${icons.star(15, true)}</span>
-                        <span class="text-[14px] font-semibold text-fg truncate">${escapeHtml(f.courseName)}</span>
-                        <span class="px-2 py-0.5 rounded-full text-[12px] bg-surface-highest text-fg-muted">${escapeHtml(f.lectureTitle)}</span>
-                      </div>
-                      ${
-                        f.remark
-                          ? `<div class="rounded-xl bg-surface-low px-3 py-2 text-[12px] text-fg leading-relaxed border border-hairline">备注：${escapeHtml(f.remark)}</div>`
-                          : `<div class="text-[12px] text-fg-subtle">暂无备注（点击右侧铅笔图标添加）</div>`
-                      }
-                      <div class="text-[12px] text-fg-subtle tabular-nums">
-                        ${f.teacherName ? `${escapeHtml(f.teacherName)} · ` : ''}${f.positionSec > 0 ? `上次看到 ${formatTime(f.positionSec)} (${pct}%)` : '尚未开始观看'}
-                      </div>
-                    </div>
-                    <div class="flex items-center gap-2 shrink-0">
-                      <button type="button" data-favlec-play="${escapeHtml(f.courId)}" class="px-4 py-1.5 rounded-full bg-primary text-primary-fg text-[12px] font-medium hover:opacity-90">播放</button>
-                      <button type="button" data-favlec-edit="${escapeHtml(f.courId)}" class="p-2 rounded-full text-fg-muted hover:text-fg hover:bg-surface-highest transition-colors" title="编辑备注">${icons.edit(14)}</button>
-                      <button type="button" data-favlec-del="${escapeHtml(f.courId)}" class="p-2 rounded-full text-fg-muted hover:text-danger hover:bg-surface-highest transition-colors" title="取消收藏">${icons.trash(14)}</button>
-                    </div>
-                  </div>
-                `;
-              })
-              .join('')}
+        <section class="space-y-3.5">
+          <!-- Mode toggle & count -->
+          <div class="flex flex-wrap items-center justify-between gap-3">
+            <div class="text-[13px] font-semibold text-fg">收藏的课次（${favLectures.length}）</div>
+            <div class="inline-flex items-center rounded-full p-0.5 bg-surface-container text-[12px]">
+              <button
+                type="button"
+                data-fav-mode="course"
+                class="px-3 py-1 rounded-full font-medium transition-colors ${
+                  groupMode === 'course' ? 'text-fg shadow-sm' : 'text-fg-muted hover:text-fg'
+                }"
+                style="background: ${groupMode === 'course' ? (props.resolvedTheme === 'dark' ? 'var(--surface-highest)' : 'var(--surface-lowest)') : 'transparent'};"
+              >按课程分组</button>
+              <button
+                type="button"
+                data-fav-mode="time"
+                class="px-3 py-1 rounded-full font-medium transition-colors ${
+                  groupMode === 'time' ? 'text-fg shadow-sm' : 'text-fg-muted hover:text-fg'
+                }"
+                style="background: ${groupMode === 'time' ? (props.resolvedTheme === 'dark' ? 'var(--surface-highest)' : 'var(--surface-lowest)') : 'transparent'};"
+              >按收藏时间</button>
+            </div>
           </div>
+
+          <!-- Quick course filter pills when >= 2 courses have bookmarks -->
+          ${
+            courseCounts.size >= 2
+              ? `
+            <div class="flex items-center gap-2 overflow-x-auto pb-0.5">
+              <button
+                type="button"
+                data-fav-course-filter="ALL"
+                class="px-3 py-1 rounded-full text-[12px] font-medium transition-colors whitespace-nowrap ${
+                  activeFilter === 'ALL'
+                    ? 'bg-secondary-container text-primary'
+                    : 'bg-surface-container text-fg-muted hover:text-fg hover:bg-surface-high'
+                }"
+              >全部 (${baseFavLectures.length})</button>
+              ${[...courseCounts.entries()]
+                .map(
+                  ([courseName, count]) => `
+                <button
+                  type="button"
+                  data-fav-course-filter="${escapeHtml(courseName)}"
+                  class="px-3 py-1 rounded-full text-[12px] font-medium transition-colors whitespace-nowrap ${
+                    activeFilter === courseName
+                      ? 'bg-secondary-container text-primary'
+                      : 'bg-surface-container text-fg-muted hover:text-fg hover:bg-surface-high'
+                  }"
+                >${escapeHtml(courseName)} (${count})</button>`
+                )
+                .join('')}
+            </div>`
+              : ''
+          }
+
+          ${
+            groupMode === 'course'
+              ? `
+            <div class="space-y-4">
+              ${[...courseGroups.entries()]
+                .map(([courseName, items]) => {
+                  const sortedItems = [...items].sort((a, b) =>
+                    a.lectureTitle.localeCompare(b.lectureTitle, 'zh-CN')
+                  );
+                  const teacher = sortedItems.find((x) => x.teacherName)?.teacherName || '';
+                  const accent = favAccentColor(courseName);
+                  return `
+                    <div class="rounded-2xl bg-surface-container p-4 space-y-3">
+                      <div class="flex items-center justify-between gap-2">
+                        <div class="flex items-center gap-2.5 min-w-0">
+                          <span class="w-2.5 h-2.5 rounded-full shrink-0" style="background: ${accent};"></span>
+                          <span class="text-[14px] font-semibold text-fg truncate">${escapeHtml(courseName)}</span>
+                          ${teacher ? `<span class="text-[12px] text-fg-muted truncate">${escapeHtml(teacher)}</span>` : ''}
+                        </div>
+                        <span class="px-2 py-0.5 rounded-full text-[12px] bg-surface-high text-fg-muted tabular-nums shrink-0">${sortedItems.length} 节</span>
+                      </div>
+                      <div class="space-y-2">
+                        ${sortedItems.map((f) => renderFavLectureRow(f, false)).join('')}
+                      </div>
+                    </div>
+                  `;
+                })
+                .join('')}
+            </div>`
+              : `
+            <div class="space-y-2.5">
+              ${[...favLectures]
+                .sort((a, b) => b.savedAt - a.savedAt)
+                .map((f) => renderFavLectureRow(f, true))
+                .join('')}
+            </div>`
+          }
         </section>`
           : ''
       }
@@ -455,10 +656,13 @@ function renderCard(
       data-course-id="${escapeHtml(course.teclId)}"
       class="ft-course-card cursor-pointer group flex flex-col gap-2 min-w-0"
     >
-      <div class="relative w-full aspect-video rounded-2xl overflow-hidden bg-surface-container border border-hairline">
+      <div
+        class="relative w-full aspect-video rounded-2xl overflow-hidden bg-surface-container border border-hairline group-hover:shadow-lg transition-shadow duration-150"
+        style="isolation: isolate; -webkit-mask-image: -webkit-radial-gradient(white, black);"
+      >
         ${renderCourseCover(course.coverSeed, theme, course.subjName, course.teacNames)}
 
-        <div class="ft-card-play-badge absolute inset-0 flex items-center justify-center pointer-events-none" style="background: rgba(13,14,18,0.18);">
+        <div class="ft-card-play-badge absolute inset-0 flex items-center justify-center pointer-events-none">
           <div class="w-11 h-11 rounded-full bg-white/92 text-[#181920] flex items-center justify-center shadow-lg">
             ${icons.play(18)}
           </div>
@@ -536,7 +740,7 @@ function renderHistorySection(
 
   return `
     <div class="space-y-3">
-      <div class="text-[12px] text-fg-subtle">共 ${list.length} 条记录（按最近观看排序）</div>
+      <div class="text-[12px] text-fg-subtle">共 ${list.length} 条记录（最多保留最近 20 条）</div>
       <div class="space-y-2.5">
         ${list
           .map((item) => {

@@ -1,5 +1,17 @@
-import type { ResolvedTheme, ThemeMode, TranscriptLine } from '../types/api.ts';
+import type { ResolvedTheme, ThemeMode, TranscriptLine, WatchProgressEntry } from '../types/api.ts';
 import { SPEED_STEPS } from './format.ts';
+
+export const MAX_WATCH_HISTORY = 20;
+
+export function pruneWatchHistory(
+  map: Record<string, WatchProgressEntry>,
+  limit = MAX_WATCH_HISTORY
+): Record<string, WatchProgressEntry> {
+  const entries = Object.entries(map || {});
+  if (entries.length <= limit) return { ...map };
+  entries.sort((a, b) => (b[1]?.updatedAt || 0) - (a[1]?.updatedAt || 0));
+  return Object.fromEntries(entries.slice(0, limit));
+}
 
 export function resolveTheme(mode: ThemeMode, systemPrefersDark: boolean): ResolvedTheme {
   if (mode === 'dark') return 'dark';

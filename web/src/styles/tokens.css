@@ -155,9 +155,9 @@ html.dark {
   border-color: var(--outline-variant);
 }
 
-/* Course card subtle hover elevation */
+/* Course card subtle hover elevation (shadow applied directly on rounded thumbnail) */
 .ft-course-card {
-  transition: transform 160ms cubic-bezier(0.2, 0, 0, 1), background-color 140ms ease-out;
+  transition: transform 160ms cubic-bezier(0.2, 0, 0, 1);
 }
 .ft-course-card:hover {
   transform: translateY(-2px);
@@ -277,4 +277,31 @@ html.dark mark.ft-mark {
     opacity: 1;
     transform: translateY(0);
   }
+}
+
+/* Smooth macOS-style layer transitions between Home and Player */
+.ft-layer {
+  position: absolute;
+  inset: 0;
+  transition: opacity 210ms cubic-bezier(0.22, 1, 0.36, 1),
+              transform 210ms cubic-bezier(0.22, 1, 0.36, 1);
+  will-change: opacity, transform;
+}
+.ft-layer-active {
+  opacity: 1;
+  transform: scale(1);
+  pointer-events: auto;
+  z-index: 2;
+}
+.ft-layer-hidden {
+  opacity: 0;
+  transform: scale(0.985);
+  pointer-events: none;
+  z-index: 1;
+}
+.ft-layer-player-hidden {
+  opacity: 0;
+  transform: scale(1.015);
+  pointer-events: none;
+  z-index: 1;
 }

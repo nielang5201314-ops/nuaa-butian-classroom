@@ -19,6 +19,7 @@ import {
   downloadPdfFile,
   exportMarkdownFile,
   getAiSummary,
+  getAllTermsCourseList,
   getCourseList,
   getCourseware,
   getCurrentUser,
@@ -37,6 +38,7 @@ import {
   sendKeepAlive,
   startOfflineDownload,
 } from './services/api.ts';
+import { MAX_WATCH_HISTORY, pruneWatchHistory } from './utils/sync.ts';
 import {
   DEMO_COURSES,
   DEMO_COURSEWARE,
@@ -70,6 +72,8 @@ class FeitianApp {
   private serverHistory: WatchProgressEntry[] = [];
   private offlineRecords: OfflineRecord[] = [];
   private nav: NavSection = 'courses';
+  private favGroupMode: 'course' | 'time' = 'course';
+  private favCourseFilter = 'ALL';
   private searchQuery = '';
   private homeLoading = false;
   private player: PlayerController | null = null;
@@ -87,9 +91,10 @@ class FeitianApp {
     this.root.className = 'relative w-full h-full overflow-hidden bg-bg';
 
     this.homeLayer = document.createElement('div');
-    this.homeLayer.className = 'w-full h-full';
+    this.homeLayer.className = 'ft-layer ft-layer-active bg-bg';
     this.playerLayer = document.createElement('div');
-    this.playerLayer.className = 'w-full h-full hidden';
+    this.playerLayer.className = 'ft-layer ft-layer-player-hidden bg-bg';
+    this.playerLayer.setAttribute('aria-hidden', 'true');
     this.root.appendChild(this.homeLayer);
     this.root.appendChild(this.playerLayer);
 
@@ -183,8 +188,32 @@ class FeitianApp {
     this.toastTimer = window.setTimeout(() => this.hideToast(), action ? 4200 : 3000);
   }
 
+  private showHomeLayer(): void {
+    this.homeLayer.classList.remove('ft-layer-hidden');
+    this.homeLayer.classList.add('ft-layer-active');
+    this.homeLayer.setAttribute('aria-hidden', 'false');
+    this.playerLayer.classList.remove('ft-layer-active');
+    this.playerLayer.classList.add('ft-layer-player-hidden');
+    this.playerLayer.setAttribute('aria-hidden', 'true');
+  }
+
+  private showPlayerLayer(): void {
+    this.playerLayer.classList.remove('ft-layer-player-hidden');
+    this.playerLayer.classList.add('ft-layer-active');
+    this.playerLayer.setAttribute('aria-hidden', 'false');
+    this.homeLayer.classList.remove('ft-layer-active');
+    this.homeLayer.classList.add('ft-layer-hidden');
+    this.homeLayer.setAttribute('aria-hidden', 'true');
+  }
+
+  private withAllTerm(list: TermInfo[]): TermInfo[] {
+    const rest = list.filter((t) => t.id !== 'ALL');
+    return [{ id: 'ALL', acyeCode: '', acteTerm: 0, currentTerm: false, label: '全部学期' }, ...rest];
+  }
+
   private async initWithDemo(openPlayer: boolean, themeOverride: AppPrefs['theme'] | null): Promise<void> {
     this.prefs = await loadPrefs();
+    this.prefs.watchProgress = pruneWatchHistory(this.prefs.watchProgress, MAX_WATCH_HISTORY);
     if (themeOverride === 'dark' || themeOverride === 'light' || themeOverride === 'system') {
       this.prefs.theme = themeOverride;
     }
@@ -196,6 +225,11 @@ class FeitianApp {
     clearSessionCache();
     this.destroyPlayer();
     this.prefs = await loadPrefs();
+    const rawCount = Object.keys(this.prefs.watchProgress || {}).length;
+    this.prefs.watchProgress = pruneWatchHistory(this.prefs.watchProgress, MAX_WATCH_HISTORY);
+    if (Object.keys(this.prefs.watchProgress).length !== rawCount) {
+      void savePrefs(this.prefs);
+    }
     themeController.setMode(this.prefs.theme, true);
     this.screen = 'loading';
     this.render();
@@ -203,9 +237,10 @@ class FeitianApp {
     try {
       this.user = await getCurrentUser();
       this.isDemo = false;
-      this.terms = await getTerms();
-      const current = this.terms.find((t) => t.currentTerm) ?? this.terms[0];
-      this.selectedTermId = current?.id ?? '';
+      const apiTerms = await getTerms();
+      this.terms = this.withAllTerm(apiTerms);
+      const current = apiTerms.find((t) => t.currentTerm) ?? apiTerms[0];
+      this.selectedTermId = current?.id ?? 'ALL';
       const [offline, srvHist] = await Promise.all([getOfflineRecords(), getRecentWatchRecords()]);
       this.offlineRecords = offline;
       this.serverHistory = srvHist;
@@ -229,7 +264,7 @@ class FeitianApp {
   private enterDemoMode(openPlayer = false): void {
     this.isDemo = true;
     this.user = DEMO_USER;
-    this.terms = DEMO_TERMS;
+    this.terms = this.withAllTerm(DEMO_TERMS);
     this.selectedTermId = DEMO_TERMS[0].id;
     this.offlineRecords = [...DEMO_OFFLINE];
     if (!this.prefs.favorites.length) {
@@ -245,14 +280,17 @@ class FeitianApp {
 
   private async loadCoursesForTerm(termId: string): Promise<void> {
     if (this.isDemo) {
-      this.courses = DEMO_COURSES.filter((c) => c.acteId === termId);
+      this.courses = termId === 'ALL' ? [...DEMO_COURSES] : DEMO_COURSES.filter((c) => c.acteId === termId);
       this.render();
       return;
     }
     this.homeLoading = true;
     this.render();
     try {
-      this.courses = await getCourseList(termId, this.prefs.watchProgress);
+      this.courses =
+        termId === 'ALL'
+          ? await getAllTermsCourseList(this.terms, this.prefs.watchProgress)
+          : await getCourseList(termId, this.prefs.watchProgress);
     } catch (err) {
       if (err instanceof AuthRequiredError) {
         this.screen = 'login';
@@ -387,6 +425,7 @@ class FeitianApp {
 
   private saveProgress(entry: WatchProgressEntry): void {
     this.prefs.watchProgress[entry.courId] = entry;
+    this.prefs.watchProgress = pruneWatchHistory(this.prefs.watchProgress, MAX_WATCH_HISTORY);
     // Update cached course summary
     const course = this.courses.find((c) => c.teclId === entry.teclId);
     if (course) {
@@ -414,8 +453,7 @@ class FeitianApp {
     }
     this.activeCourId = '';
     this.playerLayer.innerHTML = '';
-    this.playerLayer.classList.add('hidden');
-    this.homeLayer.classList.remove('hidden');
+    this.showHomeLayer();
   }
 
   private getMergedHistory(): WatchProgressEntry[] {
@@ -444,7 +482,7 @@ class FeitianApp {
         });
       }
     }
-    return [...map.values()].sort((a, b) => b.updatedAt - a.updatedAt);
+    return [...map.values()].sort((a, b) => b.updatedAt - a.updatedAt).slice(0, MAX_WATCH_HISTORY);
   }
 
   private async openCourse(
@@ -463,8 +501,7 @@ class FeitianApp {
       !offlineLocalUrl
     ) {
       this.screen = 'player';
-      this.homeLayer.classList.add('hidden');
-      this.playerLayer.classList.remove('hidden');
+      this.showPlayerLayer();
       this.player.updateBookmarkState(
         this.prefs.favoriteLectures.some((f) => f.courId === this.activeCourId),
         this.prefs.favoriteLectures.find((f) => f.courId === this.activeCourId)?.remark || ''
@@ -476,8 +513,7 @@ class FeitianApp {
 
     this.destroyPlayer();
     this.screen = 'player';
-    this.homeLayer.classList.add('hidden');
-    this.playerLayer.classList.remove('hidden');
+    this.showPlayerLayer();
     this.playerLayer.innerHTML = `<div class="h-full w-full flex flex-col items-center justify-center bg-bg text-fg-muted text-[13px] gap-3">
       <div class="w-6 h-6 rounded-full border-2 border-primary border-t-transparent animate-spin"></div>
       <span>正在加载《${course.subjName}》...</span>
@@ -500,8 +536,7 @@ class FeitianApp {
       if (!targetCourId) {
         this.toast('该课程暂时没有回放录像', 'warn');
         this.screen = 'home';
-        this.playerLayer.classList.add('hidden');
-        this.homeLayer.classList.remove('hidden');
+        this.showHomeLayer();
         this.render();
         return;
       }
@@ -522,8 +557,7 @@ class FeitianApp {
         void sendKeepAlive(targetCourId);
       }, 60_000);
     } catch (err) {
-      this.playerLayer.classList.add('hidden');
-      this.homeLayer.classList.remove('hidden');
+      this.showHomeLayer();
       if (err instanceof AuthRequiredError) {
         this.screen = 'login';
         this.render();
@@ -576,11 +610,9 @@ class FeitianApp {
       offlineSecondaryUrl,
       offlineRecord: this.offlineRecords.find((r) => r.courId === detail.courId),
       onBack: () => {
-        // Keep PlayerController alive for 0ms instant re-entry!
+        // Keep PlayerController alive for 0ms instant re-entry with smooth transition!
         this.player?.pauseForBackground();
         this.screen = 'home';
-        this.playerLayer.classList.add('hidden');
-        this.homeLayer.classList.remove('hidden');
         this.render();
       },
       onSwitchLecture: (lec) => {
@@ -722,8 +754,6 @@ class FeitianApp {
               this.player?.pauseForBackground();
               this.nav = 'offline';
               this.screen = 'home';
-              this.playerLayer.classList.add('hidden');
-              this.homeLayer.classList.remove('hidden');
               this.render();
             },
           });
@@ -745,6 +775,8 @@ class FeitianApp {
       history: this.getMergedHistory(),
       favorites: new Set(this.prefs.favorites),
       favoriteLectures: this.prefs.favoriteLectures,
+      favGroupMode: this.favGroupMode,
+      favCourseFilter: this.favCourseFilter,
       courseRemarks: this.prefs.courseRemarks,
       offlineRecords: this.offlineRecords,
       searchQuery: this.searchQuery,
@@ -754,6 +786,16 @@ class FeitianApp {
       onSelectTerm: (termId: string) => {
         this.selectedTermId = termId;
         void this.loadCoursesForTerm(termId);
+      },
+      onFavGroupModeChange: (mode: 'course' | 'time') => {
+        this.favGroupMode = mode;
+        const homeSlot = this.homeLayer.querySelector<HTMLElement>('#homeSlot');
+        if (homeSlot) this.refreshHomeMainOnly(homeSlot);
+      },
+      onFavCourseFilterChange: (courseName: string) => {
+        this.favCourseFilter = courseName;
+        const homeSlot = this.homeLayer.querySelector<HTMLElement>('#homeSlot');
+        if (homeSlot) this.refreshHomeMainOnly(homeSlot);
       },
       onSearchChange: (q: string) => {
         this.searchQuery = q;
@@ -890,8 +932,7 @@ class FeitianApp {
   }
 
   private render(): void {
-    this.homeLayer.classList.remove('hidden');
-    this.playerLayer.classList.add('hidden');
+    this.showHomeLayer();
 
     if (this.screen === 'loading') {
       this.homeLayer.innerHTML = `<div class="h-full w-full flex flex-col items-center justify-center bg-bg text-fg-muted text-[13px] gap-3">

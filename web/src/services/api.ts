@@ -218,6 +218,36 @@ export async function getCourseList(
   });
 }
 
+export async function getAllTermsCourseList(
+  terms: TermInfo[],
+  progressMap: Record<string, WatchProgressEntry>
+): Promise<CourseItem[]> {
+  const realTerms = terms
+    .filter((t) => t.id && t.id !== 'ALL')
+    .sort((a, b) => {
+      const yearCmp = b.acyeCode.localeCompare(a.acyeCode);
+      if (yearCmp !== 0) return yearCmp;
+      return (b.acteTerm || 0) - (a.acteTerm || 0);
+    });
+  if (!realTerms.length) return [];
+
+  const settled = await Promise.allSettled(
+    realTerms.map((t) => getCourseList(t.id, progressMap))
+  );
+
+  const seen = new Set<string>();
+  const merged: CourseItem[] = [];
+  for (const res of settled) {
+    if (res.status !== 'fulfilled') continue;
+    for (const course of res.value) {
+      if (!course.teclId || seen.has(course.teclId)) continue;
+      seen.add(course.teclId);
+      merged.push(course);
+    }
+  }
+  return merged;
+}
+
 export async function getRecentWatchRecords(): Promise<WatchProgressEntry[]> {
   try {
     const raw = await fetchJson<unknown>('/api/v1/list/recentWatchRecord', {
