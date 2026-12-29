@@ -354,6 +354,33 @@ final class LocalServer {
             return
         }
 
+        if path == "/local/export-text-batch" && method == "POST" {
+            guard let obj = (try? JSONSerialization.jsonObject(with: body)) as? [String: Any],
+                  let folderName = obj["folderName"] as? String,
+                  let rawFiles = obj["files"] as? [[String: Any]],
+                  !rawFiles.isEmpty else {
+                sendJSON(fd: fd, status: 400, obj: ["error": "invalid payload"])
+                return
+            }
+            let files: [(name: String, content: String)] = rawFiles.compactMap { entry in
+                guard let name = entry["filename"] as? String,
+                      let content = entry["content"] as? String else { return nil }
+                return (name, content)
+            }
+            guard !files.isEmpty else {
+                sendJSON(fd: fd, status: 400, obj: ["error": "empty files"])
+                return
+            }
+            let title = (obj["title"] as? String) ?? "批量导出字幕"
+            let savedCount = StorageManager.shared.saveTextFilesToFolderWithPanel(
+                folderName: folderName,
+                files: files,
+                title: title
+            )
+            sendJSON(fd: fd, status: 200, obj: ["savedCount": savedCount])
+            return
+        }
+
         if path == "/local/offline/open-folder" && method == "POST" {
             let obj = (try? JSONSerialization.jsonObject(with: body)) as? [String: Any]
             let fileName = obj?["fileName"] as? String

@@ -2,6 +2,8 @@ import { describe, expect, it } from 'vitest';
 import {
   buildMarkdownExport,
   classifyStreamRole,
+  formatLectureDateGroup,
+  formatLectureTimeRange,
   formatLectureTitle,
   formatShortDate,
   formatCompactHours,
@@ -164,6 +166,10 @@ describe('sync & theme helpers', () => {
     expect(out).toMatch(/^\d{2}-\d{2} \d{2}:\d{2}$/);
     expect(out).not.toContain('1793775300000');
     expect(formatShortDate('2026-12-29 10:15:00')).toBe('12-29 10:15');
+    expect(formatLectureDateGroup('2026-12-18 08:55:00')).toBe('12月18日 · 周五');
+    expect(formatLectureDateGroup('')).toBe('其他课次');
+    expect(formatLectureTimeRange('2026-12-18 08:55:00', '2026-12-18 09:40:00')).toBe('08:55–09:40');
+    expect(formatLectureTimeRange('2026-12-18 08:55:00', '')).toBe('08:55');
     expect(formatSpeedBytes(2.5 * 1024 * 1024)).toBe('2.5 MB/s');
   });
 

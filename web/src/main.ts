@@ -7,6 +7,7 @@ import type {
   LectureNote,
   NavSection,
   OfflineRecord,
+  OfflineViewMode,
   TermInfo,
   UserInfo,
   WatchProgressEntry,
@@ -19,6 +20,7 @@ import {
   deleteNote,
   downloadPdfFile,
   exportNotesPdfFile,
+  exportTextBatchFiles,
   exportTextFile,
   getAiSummary,
   getAllTermsCourseList,
@@ -45,7 +47,7 @@ import {
   startOfflineDownload,
   updateNote,
 } from './services/api.ts';
-import { safeFilename } from './utils/format.ts';
+import { formatTranscriptAsSrt, formatTranscriptForCopy, safeFilename } from './utils/format.ts';
 import { icons } from './components/icons.ts';
 import { MAX_WATCH_HISTORY, pruneWatchHistory } from './utils/sync.ts';
 import {
@@ -368,6 +370,7 @@ class FeitianApp {
       // Update active player pill live
       if (this.player && this.activeCourId) {
         this.player.updateOfflineStatus(next.find((r) => r.courId === this.activeCourId));
+        this.player.updateCachedCourIds(new Set(next.filter((r) => r.status === 'done').map((r) => r.courId)));
       }
       // Update ONLY offline view or rail badge — NEVER destroy active search input!
       if (this.screen === 'home') {
@@ -861,6 +864,7 @@ class FeitianApp {
       offlineLocalUrl,
       offlineSecondaryUrl,
       offlineRecord: this.offlineRecords.find((r) => r.courId === detail.courId),
+      cachedCourIds: new Set(this.offlineRecords.filter((r) => r.status === 'done').map((r) => r.courId)),
       onBack: () => {
         // Keep playback running inside Bilibili-style floating mini-player on Home!
         this.screen = 'home';
@@ -1034,6 +1038,157 @@ class FeitianApp {
           });
         } else {
           this.toast('启动离线下载失败', 'error');
+        }
+      },
+      onBatchOfflineDownload: async (lectures, { viewMode, quality }) => {
+        if (this.isDemo) {
+          this.toast(`演示模式：已模拟将 ${lectures.length} 节课加入下载队列`);
+          return;
+        }
+        const existingActiveOrDone = new Set(
+          this.offlineRecords
+            .filter((r) => r.status === 'done' || r.status === 'downloading')
+            .map((r) => r.courId)
+        );
+        const pending = lectures.filter((l) => !existingActiveOrDone.has(l.courId));
+        if (!pending.length) {
+          this.toast('所选课次均已缓存或正在下载中', 'warn');
+          return;
+        }
+
+        let queued = 0;
+        let failed = 0;
+        const concurrency = 3;
+        let idx = 0;
+        const worker = async () => {
+          while (idx < pending.length) {
+            const lec = pending[idx++];
+            try {
+              const d = await getVodDetail(lec.courId, course.teacNames);
+              const pptStream = d.streams.find((s) => s.role === 'ppt');
+              const teacherStream = d.streams.find((s) => s.role === 'teacher');
+              const isSingle = d.streams.length <= 1;
+              const effectiveView: OfflineViewMode = isSingle
+                ? (pptStream ? 'ppt' : 'teacher')
+                : viewMode;
+              const primaryUrl =
+                effectiveView === 'teacher'
+                  ? (teacherStream?.rawUrl || pptStream?.rawUrl || d.streams[0]?.rawUrl || '')
+                  : (pptStream?.rawUrl || teacherStream?.rawUrl || d.streams[0]?.rawUrl || '');
+              if (!primaryUrl) {
+                failed++;
+                continue;
+              }
+              const rec = await startOfflineDownload({
+                courId: d.courId,
+                teclId: course.teclId,
+                courseName: d.subjName || course.subjName,
+                lectureTitle: d.title || lec.title,
+                teacherName: d.teacherName || course.teacNames,
+                primaryUrl,
+                secondaryUrl: effectiveView === 'dual' ? teacherStream?.rawUrl : undefined,
+                teacherAudioUrl: effectiveView === 'ppt' ? teacherStream?.rawUrl : undefined,
+                viewMode: effectiveView,
+                quality,
+              });
+              if (rec) {
+                this.offlineRecords = [rec, ...this.offlineRecords.filter((r) => r.courId !== rec.courId)];
+                queued++;
+              } else {
+                failed++;
+              }
+            } catch {
+              failed++;
+            }
+          }
+        };
+
+        this.toast(`正在加入 ${pending.length} 节下载队列...`, 'ok');
+        await Promise.all(Array.from({ length: Math.min(concurrency, pending.length) }, () => worker()));
+        if (this.player && this.activeCourId) {
+          this.player.updateOfflineStatus(this.offlineRecords.find((r) => r.courId === this.activeCourId));
+        }
+        const skipped = lectures.length - pending.length;
+        const msg =
+          queued > 0
+            ? `已加入 ${queued} 节下载队列${skipped > 0 ? `（跳过 ${skipped} 节）` : ''}${failed > 0 ? `，${failed} 节失败` : ''}`
+            : `未能加入下载队列（${failed} 节失败）`;
+        this.toast(msg, queued > 0 ? 'ok' : 'error', queued > 0 ? {
+          label: '查看离线进度 →',
+          onClick: () => {
+            this.nav = 'offline';
+            this.screen = 'home';
+            this.render();
+            this.showMiniPlayer();
+          },
+        } : undefined);
+      },
+      onBatchExportSubtitles: async (lectures, format) => {
+        const sorted = [...lectures].sort((a, b) =>
+          (a.courBeginTime || '').localeCompare(b.courBeginTime || '')
+        );
+        const ext = format === 'srt' ? 'srt' : 'txt';
+        const usedNames = new Set<string>();
+        const files: Array<{ filename: string; content: string }> = [];
+        let doneCount = 0;
+
+        this.toast(`正在获取字幕 0/${sorted.length}...`, 'ok');
+        const concurrency = 4;
+        let idx = 0;
+        const results: Array<{ lec: LectureItem; content: string } | null> = new Array(sorted.length).fill(null);
+        const worker = async () => {
+          while (idx < sorted.length) {
+            const cur = idx++;
+            const lec = sorted[cur];
+            try {
+              const tr = this.isDemo
+                ? { paragraphs: DEMO_TRANSCRIPT, cues: DEMO_TRANSCRIPT }
+                : await getTranscriptData(lec.courId);
+              const src = format === 'srt' ? (tr.cues.length > 0 ? tr.cues : tr.paragraphs) : tr.paragraphs;
+              const content =
+                format === 'srt'
+                  ? formatTranscriptAsSrt(src)
+                  : formatTranscriptForCopy(src, format === 'txt-time');
+              if (content.trim()) {
+                results[cur] = { lec, content };
+              }
+            } catch {
+              // Skip failed lecture silently
+            }
+            doneCount++;
+            if (doneCount < sorted.length && doneCount % 2 === 0) {
+              this.toast(`正在获取字幕 ${doneCount}/${sorted.length}...`, 'ok');
+            }
+          }
+        };
+        await Promise.all(Array.from({ length: Math.min(concurrency, sorted.length) }, () => worker()));
+
+        results.forEach((item, i) => {
+          if (!item) return;
+          const prefix = String(i + 1).padStart(2, '0');
+          const clean = safeFilename(item.lec.title);
+          let filename = `${prefix}_${clean}.${ext}`;
+          let dup = 2;
+          while (usedNames.has(filename)) {
+            filename = `${prefix}_${clean}_${dup++}.${ext}`;
+          }
+          usedNames.add(filename);
+          files.push({ filename, content: item.content });
+        });
+
+        if (!files.length) {
+          this.toast('所选课次暂无可导出的 AI 字幕', 'warn');
+          return;
+        }
+        const savedCount = await exportTextBatchFiles({
+          folderName: `${safeFilename(course.subjName)}_字幕`,
+          title: '选择字幕导出文件夹',
+          files,
+        });
+        if (savedCount > 0) {
+          this.toast(`已导出 ${savedCount} 个字幕文件`);
+        } else {
+          this.toast('已取消批量导出字幕', 'warn');
         }
       },
       onToast: (msg, tone) => this.toast(msg, tone),

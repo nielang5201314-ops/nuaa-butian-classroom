@@ -228,9 +228,10 @@ final class StorageManager: NSObject, URLSessionDownloadDelegate {
     private var taskMap: [Int: URLSessionDownloadTask] = [:] // taskIdentifier -> live task
     private var resumeDataMap: [String: [String: Data]] = [:] // courId -> [role: resumeData]
     private var jobContexts: [String: OfflineJobContext] = [:] // courId -> context
-    private let processQueue = DispatchQueue(label: "edu.nuaa.feitian.offline-process", attributes: .concurrent)
+    private let processQueue = DispatchQueue(label: "edu.nuaa.feitian.offline-process")
     private lazy var downloadSession: URLSession = {
         let cfg = URLSessionConfiguration.default
+        cfg.httpMaximumConnectionsPerHost = 2
         cfg.timeoutIntervalForRequest = 60
         cfg.timeoutIntervalForResource = 3600
         return URLSession(configuration: cfg, delegate: self, delegateQueue: nil)
@@ -564,6 +565,56 @@ final class StorageManager: NSObject, URLSessionDownloadDelegate {
         }
         if Thread.isMainThread { run() } else { DispatchQueue.main.sync(execute: run) }
         return saved
+    }
+
+    func saveTextFilesToFolderWithPanel(folderName: String, files: [(name: String, content: String)], title: String) -> Int {
+        guard !files.isEmpty else { return 0 }
+        let safeFolder = folderName
+            .replacingOccurrences(of: "/", with: "_")
+            .replacingOccurrences(of: ":", with: "_")
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        let baseFolderName = safeFolder.isEmpty ? "字幕导出" : safeFolder
+
+        var chosenParent: URL?
+        let pick = {
+            let panel = NSOpenPanel()
+            panel.canChooseFiles = false
+            panel.canChooseDirectories = true
+            panel.canCreateDirectories = true
+            panel.allowsMultipleSelection = false
+            panel.prompt = "导出到此文件夹"
+            panel.title = title
+            panel.message = "将在此目录下新建「\(baseFolderName)」文件夹并保存 \(files.count) 个文件"
+            if panel.runModal() == .OK {
+                chosenParent = panel.url
+            }
+        }
+        if Thread.isMainThread { pick() } else { DispatchQueue.main.sync(execute: pick) }
+        guard let parentURL = chosenParent else { return 0 }
+
+        let fm = FileManager.default
+        let targetDir = parentURL.appendingPathComponent(baseFolderName, isDirectory: true)
+        do {
+            try fm.createDirectory(at: targetDir, withIntermediateDirectories: true)
+        } catch {
+            return 0
+        }
+
+        var written = 0
+        for item in files {
+            let safeName = URL(fileURLWithPath: item.name).lastPathComponent
+            guard !safeName.isEmpty else { continue }
+            let dest = targetDir.appendingPathComponent(safeName)
+            if (try? Data(item.content.utf8).write(to: dest, options: .atomic)) != nil {
+                written += 1
+            }
+        }
+        if written > 0 {
+            DispatchQueue.main.async {
+                NSWorkspace.shared.activateFileViewerSelecting([targetDir])
+            }
+        }
+        return written
     }
 
     func openOfflineFolder(fileName: String?) -> Bool {

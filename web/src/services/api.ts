@@ -1038,6 +1038,25 @@ export async function exportNotesPdfFile(payload: {
   }
 }
 
+export async function exportTextBatchFiles(payload: {
+  folderName: string;
+  title?: string;
+  files: Array<{ filename: string; content: string }>;
+}): Promise<number> {
+  try {
+    const res = await fetch('/local/export-text-batch', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload),
+    });
+    if (!res.ok) return 0;
+    const d = (await res.json()) as { savedCount?: number };
+    return Number(d.savedCount ?? 0);
+  } catch {
+    return 0;
+  }
+}
+
 export async function exportNotesHtmlFile(payload: {
   filename: string;
   courseName: string;

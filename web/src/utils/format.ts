@@ -41,6 +41,42 @@ export function formatShortDate(raw: string | number): string {
   return str.slice(0, 16);
 }
 
+export function parseDateLike(raw: string | number): Date | null {
+  if (raw === null || raw === undefined) return null;
+  const str = String(raw).trim();
+  if (!str) return null;
+  if (/^\d{10,13}$/.test(str)) {
+    const num = Number(str);
+    const ms = str.length === 10 ? num * 1000 : num;
+    const d = new Date(ms);
+    return Number.isNaN(d.getTime()) ? null : d;
+  }
+  const normalized = str.replace(/-/g, '/');
+  const parsed = Date.parse(normalized);
+  if (!Number.isFinite(parsed)) return null;
+  const d = new Date(parsed);
+  return Number.isNaN(d.getTime()) ? null : d;
+}
+
+const WEEKDAYS_ZH = ['周日', '周一', '周二', '周三', '周四', '周五', '周六'] as const;
+
+export function formatLectureDateGroup(raw: string | number): string {
+  const d = parseDateLike(raw);
+  if (!d) return '其他课次';
+  const mm = String(d.getMonth() + 1).padStart(2, '0');
+  const dd = String(d.getDate()).padStart(2, '0');
+  return `${mm}月${dd}日 · ${WEEKDAYS_ZH[d.getDay()]}`;
+}
+
+export function formatLectureTimeRange(begin: string | number, end: string | number): string {
+  const b = parseDateLike(begin);
+  if (!b) return '';
+  const fmtHm = (dt: Date) =>
+    `${String(dt.getHours()).padStart(2, '0')}:${String(dt.getMinutes()).padStart(2, '0')}`;
+  const e = parseDateLike(end);
+  return e ? `${fmtHm(b)}–${fmtHm(e)}` : fmtHm(b);
+}
+
 export function formatSpeedBytes(bytesPerSec: number): string {
   if (!Number.isFinite(bytesPerSec) || bytesPerSec <= 0) return '';
   if (bytesPerSec < 1024) return `${Math.round(bytesPerSec)} B/s`;

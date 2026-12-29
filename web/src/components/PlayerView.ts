@@ -22,6 +22,9 @@ import type {
 import {
   escapeHtml,
   escapeRegex,
+  formatCompactHours,
+  formatLectureDateGroup,
+  formatLectureTimeRange,
   formatShortDate,
   formatSpeed,
   formatTime,
@@ -76,6 +79,7 @@ export interface PlayerControllerOptions {
   offlineLocalUrl?: string;
   offlineSecondaryUrl?: string;
   offlineRecord?: OfflineRecord;
+  cachedCourIds?: Set<string>;
   onBack: () => void;
   onSwitchLecture: (lecture: LectureItem) => void;
   onToggleBookmarkLecture: (positionSec: number, durationSec: number) => void;
@@ -102,6 +106,8 @@ export interface PlayerControllerOptions {
   onExportSubtitles: (filename: string, content: string) => Promise<void>;
   onDownloadPdf: (file: CoursewareFile) => Promise<void>;
   onOfflineDownload: (opts: { viewMode: OfflineViewMode; quality: OfflineQuality }) => Promise<void>;
+  onBatchOfflineDownload: (lectures: LectureItem[], opts: { viewMode: OfflineViewMode; quality: OfflineQuality }) => Promise<void>;
+  onBatchExportSubtitles: (lectures: LectureItem[], format: 'srt' | 'txt-time' | 'txt') => Promise<void>;
   onToast: (message: string, tone?: 'ok' | 'warn' | 'error') => void;
   onToggleFullscreen: () => void;
 }
@@ -155,6 +161,9 @@ export class PlayerController {
   private userPickedSideTab = false;
   private openModalKind: 'summary' | 'courseware' | 'offline' | null = null;
   private stageLoadingHidden = false;
+  private lectureBatchMode = false;
+  private selectedLectureIds = new Set<string>();
+  private cachedCourIds: Set<string>;
 
   // Persistent media elements (never recreated on layout switch!)
   private videoPpt: HTMLVideoElement | null = null;
@@ -171,6 +180,7 @@ export class PlayerController {
     this.subtitlesOn = opts.initialSubtitles;
     this.sidebarOpen = opts.initialSidebarOpen;
     this.notes = [...opts.notes];
+    this.cachedCourIds = new Set(opts.cachedCourIds ?? []);
     this.duration = opts.detail.durationSec || 3301;
 
     if (typeof opts.initialSeekSec === 'number' && Number.isFinite(opts.initialSeekSec) && opts.initialSeekSec >= 0) {
@@ -306,6 +316,13 @@ export class PlayerController {
     this.updateTimeDisplay();
     if (this.wasPlayingBeforePause && !this.playing) {
       this.togglePlay();
+    }
+  }
+
+  public updateCachedCourIds(ids: Set<string>): void {
+    this.cachedCourIds = new Set(ids);
+    if (this.sideTab === 'lectures' && !this.lectureBatchMode) {
+      this.renderSidePanelContent();
     }
   }
 
@@ -1526,40 +1543,164 @@ export class PlayerController {
         </div>`;
         return;
       }
+
+      const lectures = this.opts.lectures;
+      const allSelected = lectures.length > 0 && lectures.every((l) => this.selectedLectureIds.has(l.courId));
+      const selectedCount = this.selectedLectureIds.size;
+
+      // Group consecutive lectures by calendar date
+      const groups: Array<{ label: string; items: LectureItem[] }> = [];
+      for (const lec of lectures) {
+        const label = formatLectureDateGroup(lec.courBeginTime);
+        const last = groups[groups.length - 1];
+        if (last && last.label === label) {
+          last.items.push(lec);
+        } else {
+          groups.push({ label, items: [lec] });
+        }
+      }
+
       body.innerHTML = `
-        <div class="flex-1 overflow-y-auto ft-scroll p-3 space-y-1.5">
-          ${this.opts.lectures
-            .map((lec) => {
-              const isCurrent = lec.courId === this.opts.detail.courId;
-              const p = this.opts.progressMap[lec.courId];
-              const pct = p && p.durationSec > 0 ? Math.min(100, Math.round((p.positionSec / p.durationSec) * 100)) : 0;
-              return `
-                <button type="button" data-lec-id="${escapeHtml(lec.courId)}" class="w-full text-left p-3 rounded-xl transition-colors ${
-                  isCurrent ? 'bg-surface-high' : 'hover:bg-surface-container'
-                }">
-                  <div class="flex items-center justify-between gap-2">
-                    <span class="text-[13px] font-medium ${isCurrent ? 'text-primary' : 'text-fg'} truncate">${escapeHtml(lec.title)}</span>
-                    ${lec.hasAi ? `<span class="text-[12px] text-primary shrink-0 opacity-80">AI</span>` : ''}
-                  </div>
-                  <div class="mt-1 flex items-center justify-between text-[12px] text-fg-subtle tabular-nums">
-                    <span>${formatShortDate(lec.courBeginTime)} · ${escapeHtml(lec.clroName)}</span>
-                    <span>${pct >= 95 ? '已看完' : pct > 0 ? `${pct}%` : ''}</span>
-                  </div>
-                  ${
-                    pct > 0
-                      ? `<div class="mt-2 h-[2px] rounded-full overflow-hidden bg-surface-highest"><div class="h-full bg-primary" style="width:${pct}%;"></div></div>`
-                      : ''
-                  }
-                </button>
-              `;
-            })
+        <div class="shrink-0 px-3 pb-2 flex items-center justify-between gap-2">
+          ${
+            this.lectureBatchMode
+              ? `<div class="flex items-center gap-2 text-[12px]">
+                  <button id="pLecSelectAllBtn" type="button" class="ft-press px-2.5 py-1 rounded-full bg-surface-container text-primary hover:bg-surface-high font-medium">${allSelected ? '取消全选' : '全选'}</button>
+                  <span class="text-fg-subtle tabular-nums">已选 ${selectedCount} 节</span>
+                </div>
+                <button id="pLecBatchDoneBtn" type="button" class="ft-press px-2.5 py-1 rounded-full bg-surface-container text-fg-muted hover:text-fg hover:bg-surface-high text-[12px]">完成</button>`
+              : `<span class="text-[12px] text-fg-subtle tabular-nums">共 ${lectures.length} 节</span>
+                ${
+                  lectures.length > 0
+                    ? `<button id="pLecBatchToggleBtn" type="button" class="ft-press inline-flex items-center gap-1 px-2.5 py-1 rounded-full text-[12px] font-medium bg-surface-container text-primary hover:bg-surface-high">
+                        ${icons.download(12)}
+                        <span>批量下载</span>
+                      </button>`
+                    : ''
+                }`
+          }
+        </div>
+        <div class="flex-1 overflow-y-auto ft-scroll px-3 pb-3 space-y-3">
+          ${groups
+            .map(
+              (grp) => `
+            <div class="space-y-1.5">
+              <div class="flex items-center justify-between px-1 pt-1 text-[11px] font-medium text-fg-subtle tracking-wide">
+                <span>${escapeHtml(grp.label)}</span>
+                <span class="tabular-nums opacity-80">${grp.items.length} 节</span>
+              </div>
+              <div class="space-y-2">
+                ${grp.items
+                  .map((lec) => {
+                    const isCurrent = lec.courId === this.opts.detail.courId;
+                    const isSelected = this.selectedLectureIds.has(lec.courId);
+                    const isCached = this.cachedCourIds.has(lec.courId);
+                    const p = this.opts.progressMap[lec.courId];
+                    const pct = p && p.durationSec > 0 ? Math.min(100, Math.round((p.positionSec / p.durationSec) * 100)) : 0;
+                    const cleanTitle = lec.title.replace(/^\d{2}-\d{2}\s+\d{2}:\d{2}\s*·\s*/, '');
+                    const timeRange = formatLectureTimeRange(lec.courBeginTime, lec.courEndTime) || formatShortDate(lec.courBeginTime);
+                    const durText = formatCompactHours(lec.durationSec || 0);
+
+                    const cardCls = isSelected && this.lectureBatchMode
+                      ? 'bg-secondary-container/60 border-primary/60'
+                      : isCurrent
+                        ? 'bg-secondary-container/65 border-primary/50'
+                        : 'bg-surface-container border-hairline hover:bg-surface-high hover:border-outline-variant';
+
+                    return `
+                      <button type="button" data-lec-id="${escapeHtml(lec.courId)}" class="w-full text-left px-3 py-2.5 rounded-xl border transition-colors ${cardCls}">
+                        <div class="flex items-start gap-2.5">
+                          ${
+                            this.lectureBatchMode
+                              ? `<span class="mt-0.5 w-4 h-4 rounded-md border flex items-center justify-center shrink-0 transition-colors ${
+                                  isSelected
+                                    ? 'bg-primary border-primary text-primary-fg'
+                                    : 'border-outline bg-surface-low'
+                                }">${isSelected ? icons.check(11) : ''}</span>`
+                              : ''
+                          }
+                          <div class="min-w-0 flex-1 space-y-1">
+                            <div class="flex items-center justify-between gap-2">
+                              <span class="text-[13px] font-medium ${isCurrent ? 'text-primary' : 'text-fg'} truncate">${escapeHtml(cleanTitle)}</span>
+                              <div class="flex items-center gap-1 shrink-0">
+                                ${isCurrent ? `<span class="px-1.5 py-0.5 rounded text-[11px] font-medium bg-primary/15 text-primary">播放中</span>` : ''}
+                                ${isCached ? `<span class="px-1.5 py-0.5 rounded text-[11px] font-medium bg-surface-high text-success">已缓存</span>` : ''}
+                                ${lec.hasAi ? `<span class="px-1.5 py-0.5 rounded text-[11px] text-primary bg-surface-high/70">AI</span>` : ''}
+                              </div>
+                            </div>
+                            <div class="flex items-center justify-between gap-2 text-[12px] text-fg-subtle tabular-nums">
+                              <span class="truncate">${escapeHtml(timeRange)}${durText ? ` · ${durText}` : ''}</span>
+                              <span class="shrink-0">${pct >= 95 ? '已看完' : pct > 0 ? `${pct}%` : ''}</span>
+                            </div>
+                            ${
+                              pct > 0
+                                ? `<div class="pt-0.5"><div class="h-[2.5px] rounded-full overflow-hidden bg-surface-highest"><div class="h-full bg-primary" style="width:${pct}%;"></div></div></div>`
+                                : ''
+                            }
+                          </div>
+                        </div>
+                      </button>
+                    `;
+                  })
+                  .join('')}
+              </div>
+            </div>`
+            )
             .join('')}
         </div>
+        ${
+          this.lectureBatchMode
+            ? `<div class="shrink-0 p-3 pt-2 border-t border-hairline bg-surface-low grid grid-cols-2 gap-2">
+                <button id="pBatchVideoBtn" type="button" ${selectedCount === 0 ? 'disabled' : ''} class="ft-press h-9 px-3 rounded-full bg-primary text-primary-fg text-[12px] font-semibold inline-flex items-center justify-center gap-1.5 disabled:opacity-40 disabled:cursor-not-allowed hover:opacity-90">
+                  ${icons.download(13)}
+                  <span class="tabular-nums">下载视频 (${selectedCount})</span>
+                </button>
+                <button id="pBatchSubBtn" type="button" ${selectedCount === 0 ? 'disabled' : ''} class="ft-press h-9 px-3 rounded-full bg-surface-container border border-hairline text-fg text-[12px] font-medium inline-flex items-center justify-center gap-1.5 disabled:opacity-40 disabled:cursor-not-allowed hover:bg-surface-high">
+                  ${icons.subtitles(13)}
+                  <span class="tabular-nums">下载字幕 (${selectedCount})</span>
+                </button>
+              </div>`
+            : ''
+        }
       `;
+
+      body.querySelector('#pLecBatchToggleBtn')?.addEventListener('click', () => {
+        this.lectureBatchMode = true;
+        this.selectedLectureIds.clear();
+        this.renderSidePanelContent();
+      });
+      body.querySelector('#pLecBatchDoneBtn')?.addEventListener('click', () => {
+        this.lectureBatchMode = false;
+        this.selectedLectureIds.clear();
+        this.renderSidePanelContent();
+      });
+      body.querySelector('#pLecSelectAllBtn')?.addEventListener('click', () => {
+        if (allSelected) {
+          this.selectedLectureIds.clear();
+        } else {
+          for (const l of lectures) this.selectedLectureIds.add(l.courId);
+        }
+        this.renderSidePanelContent();
+      });
+      body.querySelector('#pBatchVideoBtn')?.addEventListener('click', () => {
+        const picked = lectures.filter((l) => this.selectedLectureIds.has(l.courId));
+        if (picked.length) this.openBatchOfflineModal(picked);
+      });
+      body.querySelector('#pBatchSubBtn')?.addEventListener('click', () => {
+        const picked = lectures.filter((l) => this.selectedLectureIds.has(l.courId));
+        if (picked.length) this.openBatchSubtitleModal(picked);
+      });
       body.querySelectorAll<HTMLButtonElement>('[data-lec-id]').forEach((btn) => {
         btn.addEventListener('click', () => {
-          const lec = this.opts.lectures.find((l) => l.courId === btn.dataset.lecId);
-          if (lec && lec.courId !== this.opts.detail.courId) this.opts.onSwitchLecture(lec);
+          const lec = lectures.find((l) => l.courId === btn.dataset.lecId);
+          if (!lec) return;
+          if (this.lectureBatchMode) {
+            if (this.selectedLectureIds.has(lec.courId)) this.selectedLectureIds.delete(lec.courId);
+            else this.selectedLectureIds.add(lec.courId);
+            this.renderSidePanelContent();
+            return;
+          }
+          if (lec.courId !== this.opts.detail.courId) this.opts.onSwitchLecture(lec);
         });
       });
       return;
@@ -2855,6 +2996,158 @@ export class PlayerController {
         this.openModalKind = null;
         this.opts.container.querySelector('#pModal')?.classList.add('hidden');
         void this.opts.onOfflineDownload({ viewMode: selectedView, quality: selectedQuality });
+      });
+    };
+
+    draw();
+  }
+
+  private openBatchOfflineModal(lectures: LectureItem[]): void {
+    let selectedView: OfflineViewMode = 'ppt';
+    let selectedQuality: OfflineQuality = 'original';
+    const alreadyCachedCount = lectures.filter((l) => this.cachedCourIds.has(l.courId)).length;
+
+    const renderViewBtn = (mode: OfflineViewMode, title: string, desc: string) => `
+      <button type="button" data-boff-view="${mode}" class="w-full text-left p-3 rounded-xl border transition-colors ${
+        selectedView === mode
+          ? 'border-primary bg-secondary-container'
+          : 'border-hairline bg-surface-high hover:border-outline-variant'
+      }">
+        <div class="text-[13px] font-medium text-fg">${title}</div>
+        <div class="text-[12px] text-fg-muted mt-0.5">${desc}</div>
+      </button>
+    `;
+
+    const renderQualBtn = (q: OfflineQuality, title: string, desc: string) => `
+      <button type="button" data-boff-qual="${q}" class="p-2.5 rounded-xl border text-left transition-colors ${
+        selectedQuality === q
+          ? 'border-primary bg-secondary-container'
+          : 'border-hairline bg-surface-high hover:border-outline-variant'
+      }">
+        <div class="text-[13px] font-medium text-fg">${title}</div>
+        <div class="text-[12px] text-fg-muted mt-0.5">${desc}</div>
+      </button>
+    `;
+
+    const draw = () => {
+      this.openModal(
+        `批量离线缓存（已选 ${lectures.length} 节）`,
+        `<div class="space-y-4">
+          ${
+            alreadyCachedCount > 0
+              ? `<div class="px-3 py-2 rounded-xl bg-surface-high text-[12px] text-fg-muted">其中 ${alreadyCachedCount} 节已缓存，将自动跳过。</div>`
+              : ''
+          }
+          <div class="space-y-2">
+            <div class="text-[12px] font-medium text-fg-muted">画面偏好（单机位课次自动按原画面下载）</div>
+            <div class="space-y-2">
+              ${renderViewBtn('ppt', '仅 PPT（推荐 · 自动合成老师人声）', '只存清晰 PPT 画面并保留讲课声音，最省硬盘')}
+              ${renderViewBtn('teacher', '仅教师 / 黑板', '适合以板书推演为主的课程')}
+              ${renderViewBtn('dual', '双屏（PPT + 教师/黑板）', '同时保存两路视频，占用空间约翻倍')}
+            </div>
+          </div>
+
+          <div class="space-y-2">
+            <div class="text-[12px] font-medium text-fg-muted">清晰度</div>
+            <div class="grid grid-cols-2 gap-2">
+              ${renderQualBtn('original', '原画（推荐）', '无损直存，下载最快')}
+              ${renderQualBtn('720p', '720P 均衡', '每节约 300–450 MB')}
+              ${renderQualBtn('540p', '540P 省空间', '每节约 200–280 MB')}
+              ${renderQualBtn('480p', '480P 极小', '每节约 150–200 MB')}
+            </div>
+          </div>
+
+          <div class="text-[12px] text-fg-subtle">系统会自动排队并发 2 路下载，避免占满网速与 CPU。</div>
+
+          <div class="pt-1 flex items-center justify-end gap-2">
+            <button id="boffCancelBtn" type="button" class="px-4 py-2 rounded-full text-[12px] font-medium text-fg-muted hover:bg-surface-high">取消</button>
+            <button id="boffStartBtn" type="button" class="px-5 py-2 rounded-full bg-primary text-primary-fg text-[12px] font-semibold hover:opacity-90">加入下载队列</button>
+          </div>
+        </div>`,
+        'offline'
+      );
+
+      const body = this.opts.container.querySelector('#pModalBody');
+      body?.querySelectorAll<HTMLButtonElement>('[data-boff-view]').forEach((b) => {
+        b.addEventListener('click', () => {
+          selectedView = b.dataset.boffView as OfflineViewMode;
+          draw();
+        });
+      });
+      body?.querySelectorAll<HTMLButtonElement>('[data-boff-qual]').forEach((b) => {
+        b.addEventListener('click', () => {
+          selectedQuality = b.dataset.boffQual as OfflineQuality;
+          draw();
+        });
+      });
+      body?.querySelector('#boffCancelBtn')?.addEventListener('click', () => {
+        this.openModalKind = null;
+        this.opts.container.querySelector('#pModal')?.classList.add('hidden');
+      });
+      body?.querySelector('#boffStartBtn')?.addEventListener('click', () => {
+        this.openModalKind = null;
+        this.opts.container.querySelector('#pModal')?.classList.add('hidden');
+        this.lectureBatchMode = false;
+        this.selectedLectureIds.clear();
+        this.renderSidePanelContent();
+        void this.opts.onBatchOfflineDownload(lectures, { viewMode: selectedView, quality: selectedQuality });
+      });
+    };
+
+    draw();
+  }
+
+  private openBatchSubtitleModal(lectures: LectureItem[]): void {
+    let selectedFmt: 'srt' | 'txt-time' | 'txt' = 'srt';
+    const noAiCount = lectures.filter((l) => !l.hasAi).length;
+
+    const renderFmtBtn = (fmt: 'srt' | 'txt-time' | 'txt', title: string, desc: string) => `
+      <button type="button" data-bsub-fmt="${fmt}" class="w-full text-left p-3 rounded-xl border transition-colors ${
+        selectedFmt === fmt
+          ? 'border-primary bg-secondary-container'
+          : 'border-hairline bg-surface-high hover:border-outline-variant'
+      }">
+        <div class="text-[13px] font-medium text-fg">${title}</div>
+        <div class="text-[12px] text-fg-muted mt-0.5">${desc}</div>
+      </button>
+    `;
+
+    const draw = () => {
+      this.openModal(
+        `批量导出字幕（已选 ${lectures.length} 节）`,
+        `<div class="space-y-4">
+          <div class="text-[12px] text-fg-muted">将统一保存到一个新建文件夹中${noAiCount > 0 ? `（其中 ${noAiCount} 节未标注 AI 字幕，无字幕将自动跳过）` : ''}。</div>
+          <div class="space-y-2">
+            ${renderFmtBtn('srt', '.srt 字幕文件（推荐）', '兼容本地播放器挂载字幕，精确到毫秒')}
+            ${renderFmtBtn('txt-time', '.txt 文稿（带时间戳）', '适合丢给 AI 总结或复习检索')}
+            ${renderFmtBtn('txt', '.txt 文稿（纯文本）', '干净连续正文，方便阅读与复制')}
+          </div>
+          <div class="pt-1 flex items-center justify-end gap-2">
+            <button id="bsubCancelBtn" type="button" class="px-4 py-2 rounded-full text-[12px] font-medium text-fg-muted hover:bg-surface-high">取消</button>
+            <button id="bsubStartBtn" type="button" class="px-5 py-2 rounded-full bg-primary text-primary-fg text-[12px] font-semibold hover:opacity-90">选择文件夹并导出</button>
+          </div>
+        </div>`,
+        'offline'
+      );
+
+      const body = this.opts.container.querySelector('#pModalBody');
+      body?.querySelectorAll<HTMLButtonElement>('[data-bsub-fmt]').forEach((b) => {
+        b.addEventListener('click', () => {
+          selectedFmt = b.dataset.bsubFmt as 'srt' | 'txt-time' | 'txt';
+          draw();
+        });
+      });
+      body?.querySelector('#bsubCancelBtn')?.addEventListener('click', () => {
+        this.openModalKind = null;
+        this.opts.container.querySelector('#pModal')?.classList.add('hidden');
+      });
+      body?.querySelector('#bsubStartBtn')?.addEventListener('click', () => {
+        this.openModalKind = null;
+        this.opts.container.querySelector('#pModal')?.classList.add('hidden');
+        this.lectureBatchMode = false;
+        this.selectedLectureIds.clear();
+        this.renderSidePanelContent();
+        void this.opts.onBatchExportSubtitles(lectures, selectedFmt);
       });
     };
 
