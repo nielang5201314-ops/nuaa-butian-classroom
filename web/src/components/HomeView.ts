@@ -954,9 +954,10 @@ function renderCard(
       >
         ${renderCourseCover(course.coverSeed, theme, course.subjName, course.teacNames)}
 
-        <div class="ft-card-play-badge absolute inset-0 flex items-center justify-center pointer-events-none">
-          <div class="w-11 h-11 rounded-full bg-white/92 text-[#181920] flex items-center justify-center shadow-lg">
-            ${icons.play(18)}
+        <div class="ft-card-play-badge absolute bottom-2.5 left-3 pointer-events-none">
+          <div class="inline-flex items-center gap-1 px-2.5 py-1 rounded-full bg-primary text-primary-fg text-[12px] font-semibold shadow-md">
+            ${icons.play(12)}
+            <span>播放</span>
           </div>
         </div>
 

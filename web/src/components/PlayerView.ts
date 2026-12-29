@@ -119,6 +119,118 @@ export interface PlayerControllerOptions {
   onToggleFullscreen: () => void;
 }
 
+function renderStageBumperInnerHtml(): string {
+  return `
+    <div class="ft-bili-float relative flex items-center justify-center">
+      <div class="absolute inset-0 -m-6 rounded-full blur-2xl opacity-45" style="background: radial-gradient(circle, rgba(129,140,248,0.45) 0%, rgba(232,121,249,0.22) 45%, rgba(56,189,248,0) 75%);"></div>
+      <svg class="relative" width="108" height="86" viewBox="0 0 108 86" fill="none" xmlns="http://www.w3.org/2000/svg" aria-hidden="true">
+        <defs>
+          <linearGradient id="btScreenBg" x1="16" y1="22" x2="92" y2="72" gradientUnits="userSpaceOnUse">
+            <stop offset="0%" stop-color="#1E2440"/>
+            <stop offset="55%" stop-color="#13172B"/>
+            <stop offset="100%" stop-color="#0E1120"/>
+          </linearGradient>
+          <linearGradient id="btFrameRim" x1="14" y1="20" x2="94" y2="74" gradientUnits="userSpaceOnUse">
+            <stop offset="0%" stop-color="#E2E8FF" stop-opacity="0.72"/>
+            <stop offset="48%" stop-color="#9BA8E8" stop-opacity="0.34"/>
+            <stop offset="100%" stop-color="#FFFFFF" stop-opacity="0.16"/>
+          </linearGradient>
+          <linearGradient id="btBumperGem" x1="38" y1="30" x2="70" y2="62" gradientUnits="userSpaceOnUse">
+            <stop offset="0%" stop-color="#38BDF8"/>
+            <stop offset="32%" stop-color="#818CF8"/>
+            <stop offset="60%" stop-color="#E879F9"/>
+            <stop offset="85%" stop-color="#FBBF24"/>
+            <stop offset="100%" stop-color="#34D399"/>
+          </linearGradient>
+          <linearGradient id="btGlassSheen" x1="20" y1="22" x2="64" y2="62" gradientUnits="userSpaceOnUse">
+            <stop offset="0%" stop-color="#FFFFFF" stop-opacity="0.32"/>
+            <stop offset="100%" stop-color="#FFFFFF" stop-opacity="0"/>
+          </linearGradient>
+          <clipPath id="btScreenClip">
+            <rect x="20" y="26" width="68" height="44" rx="11"/>
+          </clipPath>
+        </defs>
+        <path d="M36 9 L47 21 M72 9 L61 21" stroke="url(#btFrameRim)" stroke-width="2.4" stroke-linecap="round"/>
+        <circle cx="36" cy="9" r="2.6" fill="#38BDF8" fill-opacity="0.9"/>
+        <circle cx="72" cy="9" r="2.6" fill="#E879F9" fill-opacity="0.9"/>
+        <ellipse cx="54" cy="79" rx="30" ry="3.5" fill="#000000" fill-opacity="0.45"/>
+        <rect x="14" y="20" width="80" height="56" rx="16" fill="#171B2E" stroke="url(#btFrameRim)" stroke-width="1.6"/>
+        <rect x="20" y="26" width="68" height="44" rx="11" fill="url(#btScreenBg)" stroke="#FFFFFF" stroke-opacity="0.08" stroke-width="1"/>
+        <g clip-path="url(#btScreenClip)">
+          <path class="ft-bumper-sheen" d="M12 58 L54 16 L70 16 L24 68 Z" fill="url(#btGlassSheen)"/>
+          <circle cx="32" cy="36" r="1.2" fill="#E0E7FF" fill-opacity="0.55"/>
+          <circle cx="76" cy="35" r="1" fill="#BAE6FD" fill-opacity="0.5"/>
+          <circle cx="74" cy="60" r="1.3" fill="#FDE68A" fill-opacity="0.45"/>
+          <circle cx="54" cy="48" r="14" fill="url(#btBumperGem)" fill-opacity="0.22"/>
+          <g class="ft-bumper-orbit">
+            <circle cx="71" cy="46" r="2" fill="#E0E7FF" fill-opacity="0.9"/>
+          </g>
+          <g class="ft-bili-star">
+            <path d="M54 33 C54 42.5 59.5 48 69 48 C59.5 48 54 53.5 54 63 C54 53.5 48.5 48 39 48 C48.5 48 54 42.5 54 33 Z" fill="url(#btBumperGem)"/>
+            <circle cx="54" cy="48" r="2.6" fill="#FFFFFF" fill-opacity="0.92"/>
+          </g>
+        </g>
+      </svg>
+    </div>
+    <div class="text-[13px] font-medium tracking-wider text-white/85">漏掉的课，补天帮你补回来</div>
+    <div class="w-32 h-[3px] rounded-full bg-white/10 overflow-hidden" aria-hidden="true">
+      <div class="ft-bumper-bar h-full w-12 rounded-full" style="background: linear-gradient(90deg, #38BDF8 0%, #818CF8 50%, #E879F9 100%);"></div>
+    </div>
+  `;
+}
+
+export function renderPlayerLoadingShell(opts: {
+  courseName: string;
+  sidebarOpen: boolean;
+  isFullscreen: boolean;
+}): string {
+  return `
+    <div class="w-full h-full flex flex-col bg-bg text-fg overflow-hidden">
+      <div class="ft-player-titlebar h-[28px] shrink-0 px-[84px] flex items-center justify-center bg-bg mac-drag select-none">
+        <h1 class="text-[12px] font-medium text-fg-muted truncate">
+          <span class="text-fg font-semibold">${escapeHtml(opts.courseName)}</span><span class="text-fg-muted"> · 正在加载回放…</span>
+        </h1>
+      </div>
+
+      <header class="h-[40px] shrink-0 px-3.5 flex items-center justify-between gap-2 bg-bg">
+        <div class="flex items-center gap-2 min-w-0">
+          <button id="pLoadingBackBtn" type="button" class="ft-press inline-flex items-center gap-1 h-7 pl-2 pr-2.5 rounded-full text-[12px] font-medium text-fg-muted hover:text-fg hover:bg-surface-high transition-colors shrink-0" title="返回主页">
+            ${icons.arrowLeft(14)}
+            <span>返回</span>
+          </button>
+          <span class="${opts.isFullscreen ? 'hidden xl:inline' : 'hidden'} text-[12px] font-medium text-fg-muted truncate max-w-[260px]">${escapeHtml(opts.courseName)}</span>
+        </div>
+        <div class="flex items-center gap-1.5 shrink-0 opacity-60 pointer-events-none">
+          <div class="h-[30px] w-[140px] rounded-full bg-surface-container animate-pulse"></div>
+          <div class="h-[30px] w-[220px] rounded-full bg-surface-container animate-pulse"></div>
+          <div class="w-[30px] h-[30px] rounded-full bg-surface-container animate-pulse"></div>
+        </div>
+      </header>
+
+      <div class="flex-1 min-h-0 flex overflow-hidden">
+        <div class="ft-player-stage-wrap flex-1 min-w-0 min-h-0 flex flex-col px-4 pt-1.5 pb-3 overflow-hidden">
+          <div class="flex-1 min-h-0 rounded-2xl overflow-hidden shadow-md ring-1 ring-black/10 dark:ring-white/10 flex flex-col items-center justify-center gap-4" style="background: radial-gradient(circle at 50% 44%, #1A1F38 0%, #0C0E18 52%, #07080F 100%);">
+            ${renderStageBumperInnerHtml()}
+          </div>
+        </div>
+
+        <aside class="ft-player-sidebar ${opts.sidebarOpen ? '' : 'hidden'} w-[340px] shrink-0 mb-3 mr-3 mt-1.5 rounded-2xl bg-surface-low border border-hairline flex flex-col overflow-hidden">
+          <div class="shrink-0 p-3 pb-2">
+            <div class="grid grid-cols-3 p-1 rounded-full bg-surface-container gap-1">
+              <div class="h-7 rounded-full bg-surface-high animate-pulse"></div>
+              <div class="h-7 rounded-full"></div>
+              <div class="h-7 rounded-full"></div>
+            </div>
+          </div>
+          <div class="flex-1 p-3 space-y-2.5 overflow-hidden">
+            ${Array.from({ length: 6 }, () => `<div class="h-14 rounded-xl bg-surface-container animate-pulse"></div>`).join('')}
+          </div>
+        </aside>
+      </div>
+    </div>
+  `;
+}
+
 export class PlayerController {
   private opts: PlayerControllerOptions;
   private layout: PlayerLayoutMode;
@@ -1018,69 +1130,7 @@ export class PlayerController {
 
                 <!-- Modern Layered Cinema Buffering Bumper -->
                 <div id="pStageLoading" class="${this.opts.isDemo ? 'hidden' : ''} pointer-events-none absolute inset-0 z-15 flex flex-col items-center justify-center gap-4 transition-opacity duration-200" style="background: radial-gradient(circle at 50% 44%, #1A1F38 0%, #0C0E18 52%, #07080F 100%);">
-                  <div class="ft-bili-float relative flex items-center justify-center">
-                    <div class="absolute inset-0 -m-6 rounded-full blur-2xl opacity-45" style="background: radial-gradient(circle, rgba(129,140,248,0.45) 0%, rgba(232,121,249,0.22) 45%, rgba(56,189,248,0) 75%);"></div>
-                    <svg class="relative" width="108" height="86" viewBox="0 0 108 86" fill="none" xmlns="http://www.w3.org/2000/svg" aria-hidden="true">
-                      <defs>
-                        <linearGradient id="btScreenBg" x1="16" y1="22" x2="92" y2="72" gradientUnits="userSpaceOnUse">
-                          <stop offset="0%" stop-color="#1E2440"/>
-                          <stop offset="55%" stop-color="#13172B"/>
-                          <stop offset="100%" stop-color="#0E1120"/>
-                        </linearGradient>
-                        <linearGradient id="btFrameRim" x1="14" y1="20" x2="94" y2="74" gradientUnits="userSpaceOnUse">
-                          <stop offset="0%" stop-color="#E2E8FF" stop-opacity="0.72"/>
-                          <stop offset="48%" stop-color="#9BA8E8" stop-opacity="0.34"/>
-                          <stop offset="100%" stop-color="#FFFFFF" stop-opacity="0.16"/>
-                        </linearGradient>
-                        <linearGradient id="btBumperGem" x1="38" y1="30" x2="70" y2="62" gradientUnits="userSpaceOnUse">
-                          <stop offset="0%" stop-color="#38BDF8"/>
-                          <stop offset="32%" stop-color="#818CF8"/>
-                          <stop offset="60%" stop-color="#E879F9"/>
-                          <stop offset="85%" stop-color="#FBBF24"/>
-                          <stop offset="100%" stop-color="#34D399"/>
-                        </linearGradient>
-                        <linearGradient id="btGlassSheen" x1="20" y1="22" x2="64" y2="62" gradientUnits="userSpaceOnUse">
-                          <stop offset="0%" stop-color="#FFFFFF" stop-opacity="0.32"/>
-                          <stop offset="100%" stop-color="#FFFFFF" stop-opacity="0"/>
-                        </linearGradient>
-                        <clipPath id="btScreenClip">
-                          <rect x="20" y="26" width="68" height="44" rx="11"/>
-                        </clipPath>
-                      </defs>
-                      <!-- Slim tapered antennae with glowing tips -->
-                      <path d="M36 9 L47 21 M72 9 L61 21" stroke="url(#btFrameRim)" stroke-width="2.4" stroke-linecap="round"/>
-                      <circle cx="36" cy="9" r="2.6" fill="#38BDF8" fill-opacity="0.9"/>
-                      <circle cx="72" cy="9" r="2.6" fill="#E879F9" fill-opacity="0.9"/>
-                      <!-- Subtle floating shadow & outer sleek bezel -->
-                      <ellipse cx="54" cy="79" rx="30" ry="3.5" fill="#000000" fill-opacity="0.45"/>
-                      <rect x="14" y="20" width="80" height="56" rx="16" fill="#171B2E" stroke="url(#btFrameRim)" stroke-width="1.6"/>
-                      <!-- Deep starry glass screen -->
-                      <rect x="20" y="26" width="68" height="44" rx="11" fill="url(#btScreenBg)" stroke="#FFFFFF" stroke-opacity="0.08" stroke-width="1"/>
-                      <g clip-path="url(#btScreenClip)">
-                        <!-- Diagonal glass sheen -->
-                        <path class="ft-bumper-sheen" d="M12 58 L54 16 L70 16 L24 68 Z" fill="url(#btGlassSheen)"/>
-                        <!-- Subtle ambient dust stars -->
-                        <circle cx="32" cy="36" r="1.2" fill="#E0E7FF" fill-opacity="0.55"/>
-                        <circle cx="76" cy="35" r="1" fill="#BAE6FD" fill-opacity="0.5"/>
-                        <circle cx="74" cy="60" r="1.3" fill="#FDE68A" fill-opacity="0.45"/>
-                        <!-- Soft halo under center star -->
-                        <circle cx="54" cy="48" r="14" fill="url(#btBumperGem)" fill-opacity="0.22"/>
-                        <!-- Orbiting tiny companion sparkle -->
-                        <g class="ft-bumper-orbit">
-                          <circle cx="71" cy="46" r="2" fill="#E0E7FF" fill-opacity="0.9"/>
-                        </g>
-                        <!-- Main Gemini 7-color 4-point sparkle -->
-                        <g class="ft-bili-star">
-                          <path d="M54 33 C54 42.5 59.5 48 69 48 C59.5 48 54 53.5 54 63 C54 53.5 48.5 48 39 48 C48.5 48 54 42.5 54 33 Z" fill="url(#btBumperGem)"/>
-                          <circle cx="54" cy="48" r="2.6" fill="#FFFFFF" fill-opacity="0.92"/>
-                        </g>
-                      </g>
-                    </svg>
-                  </div>
-                  <div class="text-[13px] font-medium tracking-wider text-white/85">漏掉的课，补天帮你补回来</div>
-                  <div class="w-32 h-[3px] rounded-full bg-white/10 overflow-hidden" aria-hidden="true">
-                    <div class="ft-bumper-bar h-full w-12 rounded-full" style="background: linear-gradient(90deg, #38BDF8 0%, #818CF8 50%, #E879F9 100%);"></div>
-                  </div>
+                  ${renderStageBumperInnerHtml()}
                 </div>
 
                 <!-- Centered Play/Pause Flash Feedback -->

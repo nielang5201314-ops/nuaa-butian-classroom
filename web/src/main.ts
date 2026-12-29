@@ -79,7 +79,7 @@ import { renderRail } from './components/Rail.ts';
 import { renderHomeView, updateHomeMain } from './components/HomeView.ts';
 import { renderSettingsView, type SettingsViewProps } from './components/SettingsView.ts';
 import { openOnboardingModal } from './components/OnboardingModal.ts';
-import { PlayerController } from './components/PlayerView.ts';
+import { PlayerController, renderPlayerLoadingShell } from './components/PlayerView.ts';
 
 type Screen = 'loading' | 'login' | 'home' | 'player';
 
@@ -729,10 +729,18 @@ class FeitianApp {
     const seq = ++this.openSeq;
     this.screen = 'player';
     this.showPlayerLayer();
-    this.playerLayer.innerHTML = `<div class="h-full w-full flex flex-col items-center justify-center bg-bg text-fg-muted text-[13px] gap-3">
-      <div class="w-6 h-6 rounded-full border-2 border-primary border-t-transparent animate-spin"></div>
-      <span>正在打开《${course.subjName}》...</span>
-    </div>`;
+    this.playerLayer.innerHTML = renderPlayerLoadingShell({
+      courseName: course.subjName,
+      sidebarOpen: this.prefs.sidebarOpen,
+      isFullscreen: this.isFullscreen,
+    });
+    this.playerLayer.querySelector('#pLoadingBackBtn')?.addEventListener('click', () => {
+      if (seq !== this.openSeq) return;
+      this.openSeq++;
+      this.screen = 'home';
+      this.showHomeLayer();
+      this.render();
+    });
 
     try {
       if (this.isDemo) {
