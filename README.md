@@ -4,7 +4,7 @@
 
 ## 下载与快速使用（macOS）
 
-1. 前往 [GitHub Releases](https://github.com/nielang5201314-ops/nuaa-butian-classroom/releases) 下载 **`补天云课堂-v1.0-macOS.zip`**（适用于 Apple Silicon / macOS 14+）。
+1. 前往 [GitHub Releases](https://github.com/nielang5201314-ops/nuaa-butian-classroom/releases) 下载 **`butian-classroom-v1.0-macOS.zip`**（适用于 Apple Silicon / macOS 14+）。
 2. 解压后将 **`补天云课堂.app`** 拖入「应用程序（Applications）」文件夹，双击即可启动。
 3. 首次打开时，点击 **「统一身份认证登录（支持 i 南航扫码）」**：
    - 在弹出的学校官方认证窗口中用手机 **i 南航扫码**（或学号密码）登录；
