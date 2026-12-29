@@ -178,11 +178,17 @@ export function buildMarkdownExport(
     lines.push(`## ${formatTime(n.timeSec)}${n.slideTitle ? ` · ${n.slideTitle}` : ''}`);
     lines.push('');
     if (n.imageName) {
-      lines.push(`> 已关联课堂截图：\`${n.imageName}\``);
+      lines.push(`![课堂截图 ${formatTime(n.timeSec)}](./images/${n.imageName})`);
       lines.push('');
     }
-    lines.push(n.text.trim() || '（无文字内容）');
-    lines.push('');
+    const cleanText = n.text.trim();
+    if (cleanText) {
+      lines.push(cleanText);
+      lines.push('');
+    } else if (!n.imageName) {
+      lines.push('（无文字内容）');
+      lines.push('');
+    }
   }
 
   return lines.join('\n');

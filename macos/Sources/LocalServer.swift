@@ -256,6 +256,20 @@ final class LocalServer {
                 sendJSON(fd: fd, status: 200, obj: ["note": note])
                 return
             }
+            if method == "PATCH" || method == "PUT" {
+                guard let payload = (try? JSONSerialization.jsonObject(with: body)) as? [String: Any],
+                      let noteId = payload["id"] as? String,
+                      let text = payload["text"] as? String else {
+                    sendJSON(fd: fd, status: 400, obj: ["error": "invalid json"])
+                    return
+                }
+                guard let updated = StorageManager.shared.updateNote(courId: courId, noteId: noteId, text: text) else {
+                    sendJSON(fd: fd, status: 404, obj: ["error": "note not found"])
+                    return
+                }
+                sendJSON(fd: fd, status: 200, obj: ["note": updated])
+                return
+            }
             if method == "DELETE" {
                 let noteId = queryParam(query, name: "id")?.removingPercentEncoding ?? ""
                 StorageManager.shared.deleteNote(courId: courId, noteId: noteId)
@@ -282,7 +296,8 @@ final class LocalServer {
                 sendJSON(fd: fd, status: 400, obj: ["error": "invalid payload"])
                 return
             }
-            let saved = StorageManager.shared.saveTextWithPanel(defaultName: filename, content: content)
+            let imageNames = (obj["imageNames"] as? [String]) ?? []
+            let saved = StorageManager.shared.saveMarkdownBundleWithPanel(defaultName: filename, content: content, imageNames: imageNames)
             sendJSON(fd: fd, status: 200, obj: ["saved": saved])
             return
         }

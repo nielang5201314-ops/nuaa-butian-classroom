@@ -16,16 +16,21 @@ void main() {
   gl_Position = vec4(a_pos, 0.0, 1.0);
 }`;
 
-// AMD FidelityFX CAS-inspired Contrast-Adaptive Sharpening shader (real GPU processing in WKWebView!)
+// Mode 0: off | Mode 1: AMD FidelityFX CAS (great for PPT text) | Mode 2: Luminance-only cored unsharp mask (chalkboard formulas without noise amplification)
 const FRAG_SRC = `#version 300 es
 precision highp float;
 in vec2 v_uv;
 out vec4 outColor;
 uniform sampler2D u_tex;
 uniform vec2 u_texSize;
-uniform float u_sharpness; // 0.0 = off, 0.65 = text, 1.0 = strong blackboard
-uniform float u_contrast;  // 1.0 = normal, 1.08 = subtle clarity boost
+uniform int u_mode;        // 0 = off, 1 = text CAS, 2 = blackboard luma-coring
+uniform float u_sharpness;
+uniform float u_contrast;
 uniform vec4 u_crop;       // (x, y, w, h)
+
+float luma(vec3 rgb) {
+  return dot(rgb, vec3(0.299, 0.587, 0.114));
+}
 
 void main() {
   vec2 uv = vec2(
@@ -34,18 +39,37 @@ void main() {
   );
 
   vec3 c = texture(u_tex, uv).rgb;
-  if (u_sharpness <= 0.001) {
+  if (u_mode == 0 || u_sharpness <= 0.001) {
     outColor = vec4(c, 1.0);
     return;
   }
 
   vec2 inv = 1.0 / max(u_texSize, vec2(1.0));
-  vec3 n = texture(u_tex, clamp(uv + vec2(0.0, -inv.y), u_crop.xy, u_crop.xy + u_crop.zw)).rgb;
-  vec3 s = texture(u_tex, clamp(uv + vec2(0.0,  inv.y), u_crop.xy, u_crop.xy + u_crop.zw)).rgb;
-  vec3 w = texture(u_tex, clamp(uv + vec2(-inv.x, 0.0), u_crop.xy, u_crop.xy + u_crop.zw)).rgb;
-  vec3 e = texture(u_tex, clamp(uv + vec2( inv.x, 0.0), u_crop.xy, u_crop.xy + u_crop.zw)).rgb;
+  vec2 uvMin = u_crop.xy;
+  vec2 uvMax = u_crop.xy + u_crop.zw;
+  vec3 n = texture(u_tex, clamp(uv + vec2(0.0, -inv.y), uvMin, uvMax)).rgb;
+  vec3 s = texture(u_tex, clamp(uv + vec2(0.0,  inv.y), uvMin, uvMax)).rgb;
+  vec3 w = texture(u_tex, clamp(uv + vec2(-inv.x, 0.0), uvMin, uvMax)).rgb;
+  vec3 e = texture(u_tex, clamp(uv + vec2( inv.x, 0.0), uvMin, uvMax)).rgb;
 
-  // Compute local contrast window (CAS core)
+  if (u_mode == 2) {
+    // Luminance-only edge enhancement with noise coring gate:
+    // Flat noisy chalkboard blocks (absD < 0.015) stay untouched; real chalk strokes sharpen crisply without halos or chroma noise.
+    float yC = luma(c);
+    float yAvg = 0.25 * (luma(n) + luma(s) + luma(w) + luma(e));
+    float d = yC - yAvg;
+    float absD = abs(d);
+    float gain = smoothstep(0.015, 0.055, absD) * 0.85;
+    float delta = clamp(d * gain, -0.14, 0.18);
+    float yNew = clamp(yC + delta, 0.0, 1.0);
+    // Gentle mid-tone lift for faint chalk writing
+    yNew = clamp((yNew - 0.48) * 1.05 + 0.48, 0.0, 1.0);
+    vec3 res = yC > 0.001 ? c * (yNew / yC) : vec3(yNew);
+    outColor = vec4(clamp(res, 0.0, 1.0), 1.0);
+    return;
+  }
+
+  // Mode 1: AMD FidelityFX CAS-inspired Contrast-Adaptive Sharpening for PPT text
   vec3 mn = min(min(min(n, s), min(w, e)), c);
   vec3 mx = max(max(max(n, s), max(w, e)), c);
   vec3 amp = clamp(min(mn, 2.0 - mx) / max(mx, vec3(0.0001)), 0.0, 1.0);
@@ -55,7 +79,6 @@ void main() {
   vec3 wt = amp * peak;
   vec3 res = ((n + s + w + e) * wt + c) / max(vec3(0.001), 1.0 + 4.0 * wt);
 
-  // Subtle local contrast boost for washed-out classroom projectors & chalkboards
   res = (res - 0.5) * u_contrast + 0.5;
   outColor = vec4(clamp(res, 0.0, 1.0), 1.0);
 }`;
@@ -81,6 +104,7 @@ export class WebGLVideoRenderer {
 
   private locTex: WebGLUniformLocation | null = null;
   private locSize: WebGLUniformLocation | null = null;
+  private locMode: WebGLUniformLocation | null = null;
   private locSharp: WebGLUniformLocation | null = null;
   private locContrast: WebGLUniformLocation | null = null;
   private locCrop: WebGLUniformLocation | null = null;
@@ -196,6 +220,7 @@ export class WebGLVideoRenderer {
     this.tex = tex;
     this.locTex = gl.getUniformLocation(prog, 'u_tex');
     this.locSize = gl.getUniformLocation(prog, 'u_texSize');
+    this.locMode = gl.getUniformLocation(prog, 'u_mode');
     this.locSharp = gl.getUniformLocation(prog, 'u_sharpness');
     this.locContrast = gl.getUniformLocation(prog, 'u_contrast');
     this.locCrop = gl.getUniformLocation(prog, 'u_crop');
@@ -259,11 +284,13 @@ export class WebGLVideoRenderer {
       return;
     }
 
-    const sharpness = this.level === 'strong' ? 1.0 : this.level === 'text' ? 0.65 : 0.0;
-    const contrast = this.level === 'strong' ? 1.12 : this.level === 'text' ? 1.06 : 1.0;
+    const mode = this.level === 'strong' ? 2 : this.level === 'text' ? 1 : 0;
+    const sharpness = this.level === 'strong' ? 0.85 : this.level === 'text' ? 0.65 : 0.0;
+    const contrast = this.level === 'text' ? 1.05 : 1.0;
 
     gl.uniform1i(this.locTex, 0);
     gl.uniform2f(this.locSize, vw, vh);
+    gl.uniform1i(this.locMode, mode);
     gl.uniform1f(this.locSharp, sharpness);
     gl.uniform1f(this.locContrast, contrast);
     gl.uniform4f(this.locCrop, this.crop.x, this.crop.y, this.crop.w, this.crop.h);

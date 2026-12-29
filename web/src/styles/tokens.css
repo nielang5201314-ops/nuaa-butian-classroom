@@ -305,3 +305,51 @@ html.dark mark.ft-mark {
   pointer-events: none;
   z-index: 1;
 }
+
+/* Explicitly allow text selection inside transcripts & note editors */
+.select-text {
+  user-select: text;
+  -webkit-user-select: text;
+}
+
+/* Centered play/pause flash indicator */
+.ft-center-flash {
+  animation: ftCenterFlash 420ms cubic-bezier(0.22, 1, 0.36, 1) forwards;
+}
+@keyframes ftCenterFlash {
+  0% {
+    opacity: 0;
+    transform: scale(0.76);
+  }
+  28% {
+    opacity: 1;
+    transform: scale(1);
+  }
+  100% {
+    opacity: 0;
+    transform: scale(1.18);
+  }
+}
+
+/* Bilibili-style floating mini-player anchored on Home view */
+.ft-mini-player {
+  position: fixed;
+  right: 20px;
+  bottom: 20px;
+  width: 320px;
+  aspect-ratio: 16 / 9;
+  border-radius: 16px;
+  overflow: hidden;
+  z-index: 40;
+  background: #0d0e12;
+  box-shadow: var(--shadow-pip), 0 0 0 1px var(--outline-variant);
+  transition: opacity 180ms ease, transform 200ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+.ft-mini-controls {
+  opacity: 0;
+  transition: opacity 150ms ease;
+}
+.ft-mini-player:hover .ft-mini-controls,
+.ft-mini-player:focus-within .ft-mini-controls {
+  opacity: 1;
+}

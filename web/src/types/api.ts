@@ -92,6 +92,11 @@ export interface TranscriptLine {
   text: string;
 }
 
+export interface TranscriptData {
+  paragraphs: TranscriptLine[];
+  cues: TranscriptLine[];
+}
+
 export interface HeatmapPoint {
   timeSec: number;
   count: number;
@@ -102,6 +107,8 @@ export interface SummarySection {
   title: string;
   content: string;
   timeSec?: number;
+  endTimeSec?: number;
+  points?: Array<{ label: string; timeSec?: number }>;
 }
 
 export interface CoursewareFile {

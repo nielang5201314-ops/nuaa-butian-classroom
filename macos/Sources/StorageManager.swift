@@ -1,6 +1,8 @@
 import Foundation
 import Cocoa
 import AVFoundation
+import CoreMedia
+import CoreVideo
 
 final class CookieStore {
     static let shared = CookieStore()
@@ -326,6 +328,26 @@ final class StorageManager: NSObject, URLSessionDownloadDelegate {
         return note
     }
 
+    func updateNote(courId: String, noteId: String, text: String) -> [String: Any]? {
+        ioLock.lock()
+        defer { ioLock.unlock() }
+        let file = notesFile(for: courId)
+        guard let d = try? Data(contentsOf: file),
+              var arr = try? JSONSerialization.jsonObject(with: d) as? [[String: Any]] else {
+            return nil
+        }
+        guard let idx = arr.firstIndex(where: { ($0["id"] as? String) == noteId }) else {
+            return nil
+        }
+        arr[idx]["text"] = text
+        arr[idx]["updatedAt"] = Date().timeIntervalSince1970 * 1000
+        let updated = arr[idx]
+        if let out = try? JSONSerialization.data(withJSONObject: arr) {
+            try? out.write(to: file, options: .atomic)
+        }
+        return updated
+    }
+
     func deleteNote(courId: String, noteId: String) {
         ioLock.lock()
         defer { ioLock.unlock() }
@@ -358,16 +380,58 @@ final class StorageManager: NSObject, URLSessionDownloadDelegate {
     }
 
     // MARK: - Save Panels
-    func saveTextWithPanel(defaultName: String, content: String) -> Bool {
+    func saveMarkdownBundleWithPanel(defaultName: String, content: String, imageNames: [String]) -> Bool {
+        let validImages: [(safeName: String, url: URL)] = imageNames.compactMap { raw in
+            let safe = URL(fileURLWithPath: raw).lastPathComponent
+            guard let url = noteImageURL(fileName: safe) else { return nil }
+            return (safe, url)
+        }
+
+        if validImages.isEmpty {
+            var saved = false
+            let run = {
+                let panel = NSSavePanel()
+                panel.nameFieldStringValue = defaultName
+                panel.canCreateDirectories = true
+                panel.title = "导出 Markdown 笔记"
+                if panel.runModal() == .OK, let dest = panel.url {
+                    do {
+                        try Data(content.utf8).write(to: dest, options: .atomic)
+                        saved = true
+                    } catch {
+                        saved = false
+                    }
+                }
+            }
+            if Thread.isMainThread { run() } else { DispatchQueue.main.sync(execute: run) }
+            return saved
+        }
+
+        // Strip .md extension so user chooses a clean bundle folder name
+        let baseName = defaultName.lowercased().hasSuffix(".md")
+            ? String(defaultName.dropLast(3))
+            : defaultName
+        let folderName = baseName.isEmpty ? "飞天笔记导出" : baseName
+
         var saved = false
         let run = {
             let panel = NSSavePanel()
-            panel.nameFieldStringValue = defaultName
+            panel.nameFieldStringValue = folderName
             panel.canCreateDirectories = true
-            panel.title = "导出 Markdown 笔记"
+            panel.title = "导出笔记文件夹（含截图）"
+            panel.message = "将创建同名文件夹，内含 笔记.md 和 images/ 截图目录"
             if panel.runModal() == .OK, let dest = panel.url {
+                let fm = FileManager.default
+                let imagesDir = dest.appendingPathComponent("images", isDirectory: true)
                 do {
-                    try Data(content.utf8).write(to: dest, options: .atomic)
+                    try fm.createDirectory(at: imagesDir, withIntermediateDirectories: true)
+                    let mdURL = dest.appendingPathComponent("笔记.md")
+                    try Data(content.utf8).write(to: mdURL, options: .atomic)
+                    for item in validImages {
+                        let target = imagesDir.appendingPathComponent(item.safeName)
+                        try? fm.removeItem(at: target)
+                        try? fm.copyItem(at: item.url, to: target)
+                    }
                     saved = true
                 } catch {
                     saved = false
@@ -457,7 +521,7 @@ final class StorageManager: NSObject, URLSessionDownloadDelegate {
         }
 
         let viewMode = (payload["viewMode"] as? String) ?? "ppt"
-        let quality = (payload["quality"] as? String) ?? "720p"
+        let quality = (payload["quality"] as? String) ?? "original"
         let viewLabel = viewMode == "dual" ? "双屏" : (viewMode == "teacher" ? "仅教师/黑板" : "仅 PPT")
         let qualityLabel: String
         switch quality {
@@ -708,17 +772,33 @@ final class StorageManager: NSObject, URLSessionDownloadDelegate {
         ioLock.unlock()
     }
 
-    private func presetCandidates(for quality: String) -> [String] {
+    private func targetShortSide(for quality: String) -> Int? {
+        switch quality {
+        case "480p": return 480
+        case "540p": return 540
+        case "720p": return 720
+        default: return nil
+        }
+    }
+
+    private func targetVideoBitrate(for quality: String, sourceBitrate: Float) -> Int {
+        let src = sourceBitrate > 0 ? Double(sourceBitrate) : 0
         switch quality {
         case "480p":
-            return [AVAssetExportPreset640x480, AVAssetExportPreset960x540, AVAssetExportPresetMediumQuality]
+            let base = src > 0 ? Int(src * 0.45) : 400_000
+            return min(400_000, max(220_000, base))
         case "540p":
-            return [AVAssetExportPreset960x540, AVAssetExportPreset640x480, AVAssetExportPreset1280x720, AVAssetExportPresetMediumQuality]
-        case "720p":
-            return [AVAssetExportPreset1280x720, AVAssetExportPreset960x540, AVAssetExportPresetMediumQuality]
-        default:
-            return []
+            let base = src > 0 ? Int(src * 0.55) : 580_000
+            return min(580_000, max(300_000, base))
+        default: // 720p
+            let base = src > 0 ? Int(src * 0.65) : 950_000
+            return min(950_000, max(450_000, base))
         }
+    }
+
+    private func evenInt(_ value: Double) -> Int {
+        let n = max(2, Int(value.rounded()))
+        return n % 2 == 0 ? n : n - 1
     }
 
     private func inspectVideoResolution(_ fileURL: URL) -> (res: String, label: String)? {
@@ -741,8 +821,7 @@ final class StorageManager: NSObject, URLSessionDownloadDelegate {
             if let a = ctx.audioTemp { try? fm.removeItem(at: a) }
         }
 
-        let candidates = presetCandidates(for: ctx.quality)
-        let primaryPreset = candidates.first
+        let wantsTranscode = targetShortSide(for: ctx.quality) != nil
 
         // 1. Export primary (with auto audio muxing if PPT lacks audio track)
         let primaryOK: Bool
@@ -760,13 +839,13 @@ final class StorageManager: NSObject, URLSessionDownloadDelegate {
                     baseProgress: 0.68,
                     progressSpan: ctx.needSecondary ? 0.16 : 0.30
                 )
-            } else if primaryPreset != nil {
+            } else if wantsTranscode {
                 updateOfflineStage(courId: ctx.courId, stage: "压缩转码中", progress: 0.66)
                 primaryOK = exportAsset(sourceURL: ctx.primaryTemp, destURL: ctx.primaryDest, quality: ctx.quality, courId: ctx.courId, baseProgress: 0.66, progressSpan: ctx.needSecondary ? 0.17 : 0.32)
             } else {
                 primaryOK = moveReplace(from: ctx.primaryTemp, to: ctx.primaryDest)
             }
-        } else if primaryPreset != nil {
+        } else if wantsTranscode {
             updateOfflineStage(courId: ctx.courId, stage: "压缩转码中", progress: 0.66)
             primaryOK = exportAsset(sourceURL: ctx.primaryTemp, destURL: ctx.primaryDest, quality: ctx.quality, courId: ctx.courId, baseProgress: 0.66, progressSpan: ctx.needSecondary ? 0.17 : 0.32)
         } else {
@@ -782,7 +861,7 @@ final class StorageManager: NSObject, URLSessionDownloadDelegate {
         var secondarySize: Int64 = 0
         if ctx.needSecondary, let sTmp = ctx.secondaryTemp, let sDest = ctx.secondaryDest {
             let secOK: Bool
-            if primaryPreset != nil {
+            if wantsTranscode {
                 updateOfflineStage(courId: ctx.courId, stage: "压缩教师画面", progress: 0.84)
                 secOK = exportAsset(sourceURL: sTmp, destURL: sDest, quality: ctx.quality, courId: ctx.courId, baseProgress: 0.84, progressSpan: 0.14)
             } else {
@@ -860,11 +939,18 @@ final class StorageManager: NSObject, URLSessionDownloadDelegate {
     }
 
     private func runExportSession(asset: AVAsset, destURL: URL, quality: String, courId: String, baseProgress: Double, progressSpan: Double) -> Bool {
-        let compatible = AVAssetExportSession.exportPresets(compatibleWith: asset)
-        let ladder = presetCandidates(for: quality)
-        let chosenPreset = ladder.first(where: { compatible.contains($0) })
-            ?? (quality == "original" ? AVAssetExportPresetPassthrough : AVAssetExportPresetMediumQuality)
-        guard let session = AVAssetExportSession(asset: asset, presetName: chosenPreset) else {
+        if quality == "original" || targetShortSide(for: quality) == nil {
+            return runPassthroughExport(asset: asset, destURL: destURL, courId: courId, baseProgress: baseProgress, progressSpan: progressSpan)
+        }
+        if transcodeWithAssetWriter(asset: asset, destURL: destURL, quality: quality, courId: courId, baseProgress: baseProgress, progressSpan: progressSpan) {
+            return true
+        }
+        // Safe fallback: passthrough (never inflate with AVAssetExportPreset1280x720!)
+        return runPassthroughExport(asset: asset, destURL: destURL, courId: courId, baseProgress: baseProgress, progressSpan: progressSpan)
+    }
+
+    private func runPassthroughExport(asset: AVAsset, destURL: URL, courId: String, baseProgress: Double, progressSpan: Double) -> Bool {
+        guard let session = AVAssetExportSession(asset: asset, presetName: AVAssetExportPresetPassthrough) else {
             return false
         }
         try? FileManager.default.removeItem(at: destURL)
@@ -877,8 +963,198 @@ final class StorageManager: NSObject, URLSessionDownloadDelegate {
             sem.signal()
         }
         while sem.wait(timeout: .now() + 0.4) == .timedOut {
-            updateOfflineStage(courId: courId, stage: "压缩转码中", progress: baseProgress + Double(session.progress) * progressSpan)
+            updateOfflineStage(courId: courId, stage: "封装保存中", progress: baseProgress + Double(session.progress) * progressSpan)
         }
         return session.status == .completed
+    }
+
+    /// Hardware VideoToolbox H.264/AAC transcoder with tight target bitrates.
+    /// Avoids macOS AVAssetExportPreset1280x720 inflating 1.5 Mbps lecture MP4s to 3 GB.
+    private func transcodeWithAssetWriter(
+        asset: AVAsset,
+        destURL: URL,
+        quality: String,
+        courId: String,
+        baseProgress: Double,
+        progressSpan: Double
+    ) -> Bool {
+        guard let maxShort = targetShortSide(for: quality),
+              let srcVideo = asset.tracks(withMediaType: .video).first else {
+            return false
+        }
+
+        let natural = srcVideo.naturalSize
+        let transformed = natural.applying(srcVideo.preferredTransform)
+        let dispW = Double(abs(transformed.width))
+        let dispH = Double(abs(transformed.height))
+        guard dispW > 0, dispH > 0 else { return false }
+
+        // Compute aspect-preserving target dimensions (never upscale!)
+        let curShort = min(dispW, dispH)
+        let scale = curShort > Double(maxShort) ? Double(maxShort) / curShort : 1.0
+        // Note: AVAssetWriter videoSettings expect natural (unrotated) dimensions when `transform` is set
+        let outW = evenInt(Double(abs(natural.width)) * scale)
+        let outH = evenInt(Double(abs(natural.height)) * scale)
+        let bitrate = targetVideoBitrate(for: quality, sourceBitrate: srcVideo.estimatedDataRate)
+        let durationSec = max(1.0, CMTimeGetSeconds(asset.duration))
+
+        try? FileManager.default.removeItem(at: destURL)
+        guard let reader = try? AVAssetReader(asset: asset),
+              let writer = try? AVAssetWriter(outputURL: destURL, fileType: .mp4) else {
+            return false
+        }
+        writer.shouldOptimizeForNetworkUse = true
+
+        // Video reader output + H.264 writer input
+        let videoReadSettings: [String: Any] = [
+            kCVPixelBufferPixelFormatTypeKey as String: Int(kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange),
+        ]
+        let videoOutput = AVAssetReaderTrackOutput(track: srcVideo, outputSettings: videoReadSettings)
+        videoOutput.alwaysCopiesSampleData = false
+        guard reader.canAdd(videoOutput) else { return false }
+        reader.add(videoOutput)
+
+        let videoWriteSettings: [String: Any] = [
+            AVVideoCodecKey: AVVideoCodecType.h264,
+            AVVideoWidthKey: outW,
+            AVVideoHeightKey: outH,
+            AVVideoCompressionPropertiesKey: [
+                AVVideoAverageBitRateKey: bitrate,
+                AVVideoProfileLevelKey: AVVideoProfileLevelH264HighAutoLevel,
+                AVVideoMaxKeyFrameIntervalKey: 60,
+                AVVideoAllowFrameReorderingKey: true,
+            ],
+        ]
+        let videoInput = AVAssetWriterInput(mediaType: .video, outputSettings: videoWriteSettings)
+        videoInput.expectsMediaDataInRealTime = false
+        videoInput.transform = srcVideo.preferredTransform
+        guard writer.canAdd(videoInput) else { return false }
+        writer.add(videoInput)
+
+        // Optional audio reader output + AAC writer input
+        var audioOutput: AVAssetReaderTrackOutput?
+        var audioInput: AVAssetWriterInput?
+        if let srcAudio = asset.tracks(withMediaType: .audio).first {
+            let audioReadSettings: [String: Any] = [
+                AVFormatIDKey: kAudioFormatLinearPCM,
+            ]
+            let aOut = AVAssetReaderTrackOutput(track: srcAudio, outputSettings: audioReadSettings)
+            aOut.alwaysCopiesSampleData = false
+
+            let is720 = (quality == "720p")
+            let audioWriteSettings: [String: Any] = [
+                AVFormatIDKey: kAudioFormatMPEG4AAC,
+                AVSampleRateKey: 44100,
+                AVNumberOfChannelsKey: is720 ? 2 : 1,
+                AVEncoderBitRateKey: is720 ? 96_000 : 64_000,
+            ]
+            let aIn = AVAssetWriterInput(mediaType: .audio, outputSettings: audioWriteSettings)
+            aIn.expectsMediaDataInRealTime = false
+            if reader.canAdd(aOut) && writer.canAdd(aIn) {
+                reader.add(aOut)
+                writer.add(aIn)
+                audioOutput = aOut
+                audioInput = aIn
+            }
+        }
+
+        guard writer.startWriting(), reader.startReading() else {
+            return false
+        }
+        writer.startSession(atSourceTime: .zero)
+
+        let group = DispatchGroup()
+        let videoQueue = DispatchQueue(label: "edu.nuaa.feitian.transcode.video")
+        var lastProgressUpdate = CFAbsoluteTimeGetCurrent()
+        let progressLock = NSLock()
+        var cancelled = false
+        let isCancelled: () -> Bool = {
+            progressLock.lock()
+            let v = cancelled
+            progressLock.unlock()
+            return v
+        }
+        let markCancelled: () -> Void = {
+            progressLock.lock()
+            cancelled = true
+            progressLock.unlock()
+        }
+
+        group.enter()
+        videoInput.requestMediaDataWhenReady(on: videoQueue) { [weak self] in
+            while videoInput.isReadyForMoreMediaData {
+                if isCancelled() || writer.status == .failed || reader.status == .failed {
+                    videoInput.markAsFinished()
+                    group.leave()
+                    return
+                }
+                if let sample = videoOutput.copyNextSampleBuffer() {
+                    if !videoInput.append(sample) {
+                        markCancelled()
+                        videoInput.markAsFinished()
+                        group.leave()
+                        return
+                    }
+                    let now = CFAbsoluteTimeGetCurrent()
+                    progressLock.lock()
+                    let shouldUpdate = now - lastProgressUpdate >= 0.4
+                    if shouldUpdate { lastProgressUpdate = now }
+                    progressLock.unlock()
+                    if shouldUpdate {
+                        let pts = CMTimeGetSeconds(CMSampleBufferGetPresentationTimeStamp(sample))
+                        if pts.isFinite && pts >= 0 {
+                            let ratio = min(1.0, pts / durationSec)
+                            self?.updateOfflineStage(courId: courId, stage: "压缩转码中", progress: baseProgress + ratio * progressSpan)
+                        }
+                    }
+                } else {
+                    videoInput.markAsFinished()
+                    group.leave()
+                    return
+                }
+            }
+        }
+
+        if let aOut = audioOutput, let aIn = audioInput {
+            let audioQueue = DispatchQueue(label: "edu.nuaa.feitian.transcode.audio")
+            group.enter()
+            aIn.requestMediaDataWhenReady(on: audioQueue) {
+                while aIn.isReadyForMoreMediaData {
+                    if isCancelled() || writer.status == .failed || reader.status == .failed {
+                        aIn.markAsFinished()
+                        group.leave()
+                        return
+                    }
+                    if let sample = aOut.copyNextSampleBuffer() {
+                        if !aIn.append(sample) {
+                            markCancelled()
+                            aIn.markAsFinished()
+                            group.leave()
+                            return
+                        }
+                    } else {
+                        aIn.markAsFinished()
+                        group.leave()
+                        return
+                    }
+                }
+            }
+        }
+
+        group.wait()
+
+        if isCancelled() || reader.status == .failed || writer.status == .failed {
+            writer.cancelWriting()
+            reader.cancelReading()
+            try? FileManager.default.removeItem(at: destURL)
+            return false
+        }
+
+        let finishSem = DispatchSemaphore(value: 0)
+        writer.finishWriting {
+            finishSem.signal()
+        }
+        finishSem.wait()
+        return writer.status == .completed
     }
 }

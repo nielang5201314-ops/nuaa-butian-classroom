@@ -10,6 +10,7 @@ import type {
   OfflineViewMode,
   SummarySection,
   TermInfo,
+  TranscriptData,
   TranscriptLine,
   UserInfo,
   VodDetail,
@@ -425,29 +426,49 @@ export async function getVodDetail(courId: string, fallbackTeacher = ''): Promis
   return result;
 }
 
-export async function getTranscript(courId: string): Promise<TranscriptLine[]> {
-  const cacheKey = `tr:${courId}`;
-  const cached = getCached<TranscriptLine[]>(cacheKey);
+function mapRawTranscriptItems(list: Array<Record<string, unknown>>): TranscriptLine[] {
+  return list
+    .map((item) => {
+      const bgMs = Number(item.bg ?? 0);
+      const edMs = Number(item.ed ?? bgMs + 3000);
+      const text = String(item.res ?? item.zh ?? '').trim();
+      return { bgMs, edMs, timeSec: bgMs / 1000, text };
+    })
+    .filter((line) => line.text.length > 0);
+}
+
+export async function getTranscriptData(courId: string): Promise<TranscriptData> {
+  const cacheKey = `trdata:${courId}`;
+  const cached = getCached<TranscriptData>(cacheKey);
   if (cached) return cached;
   try {
     const raw = await fetchJson<unknown>(
       `/api/v1/course/ai/translate/${encodeURIComponent(courId)}?useOriginal=true`
     );
-    const d = unwrapPayload<{ afterAssemblyList?: Array<Record<string, unknown>> }>(raw);
-    const list = Array.isArray(d?.afterAssemblyList) ? d.afterAssemblyList : [];
-    const result = list
-      .map((item) => {
-        const bgMs = Number(item.bg ?? 0);
-        const edMs = Number(item.ed ?? bgMs + 3000);
-        const text = String(item.res ?? item.zh ?? '').trim();
-        return { bgMs, edMs, timeSec: bgMs / 1000, text };
-      })
-      .filter((line) => line.text.length > 0);
+    const d = unwrapPayload<{
+      afterAssemblyList?: Array<Record<string, unknown>>;
+      beforeAssemblyList?: Array<Record<string, unknown>>;
+    }>(raw);
+    const paragraphs = Array.isArray(d?.afterAssemblyList)
+      ? mapRawTranscriptItems(d.afterAssemblyList)
+      : [];
+    const rawCues = Array.isArray(d?.beforeAssemblyList)
+      ? mapRawTranscriptItems(d.beforeAssemblyList)
+      : [];
+    const result: TranscriptData = {
+      paragraphs: paragraphs.length > 0 ? paragraphs : rawCues,
+      cues: rawCues.length > 0 ? rawCues : paragraphs,
+    };
     setCached(cacheKey, result);
     return result;
   } catch {
-    return [];
+    return { paragraphs: [], cues: [] };
   }
+}
+
+export async function getTranscript(courId: string): Promise<TranscriptLine[]> {
+  const data = await getTranscriptData(courId);
+  return data.paragraphs;
 }
 
 export async function getHeatmap(courId: string): Promise<HeatmapPoint[]> {
@@ -477,9 +498,129 @@ export async function getHeatmap(courId: string): Promise<HeatmapPoint[]> {
   }
 }
 
-function extractSummarySections(raw: unknown): SummarySection[] {
-  const sections: SummarySection[] = [];
+export function extractSummarySections(raw: unknown): SummarySection[] {
+  const collectMindmapPoints = (
+    nodes: unknown
+  ): Array<{ label: string; timeSec?: number; endTimeSec?: number; depth: number }> => {
+    const flat: Array<{ label: string; timeSec?: number; endTimeSec?: number; depth: number }> = [];
+    const walk = (arr: unknown, depth: number) => {
+      if (!Array.isArray(arr)) return;
+      for (const node of arr) {
+        if (!node || typeof node !== 'object') continue;
+        const obj = node as Record<string, unknown>;
+        const label = typeof obj.label === 'string' ? obj.label.trim() : '';
+        const ranges = Array.isArray(obj.timeRanges) ? (obj.timeRanges as Array<Record<string, unknown>>) : [];
+        const firstRange = ranges[0];
+        const start = typeof firstRange?.start === 'number' ? firstRange.start : undefined;
+        const end = typeof firstRange?.end === 'number' ? firstRange.end : undefined;
+        if (label) {
+          flat.push({ label, timeSec: start, endTimeSec: end, depth });
+        }
+        if (Array.isArray(obj.children) && obj.children.length > 0) {
+          walk(obj.children, depth + 1);
+        }
+      }
+    };
+    walk(nodes, 0);
+    return flat;
+  };
 
+  if (raw && typeof raw === 'object' && !Array.isArray(raw)) {
+    const root = raw as Record<string, unknown>;
+    const summaryObj =
+      root.summary && typeof root.summary === 'object' ? (root.summary as Record<string, unknown>) : null;
+    const mindmapObj =
+      root.mindmap && typeof root.mindmap === 'object' ? (root.mindmap as Record<string, unknown>) : null;
+    const mindmapNodes = Array.isArray(mindmapObj?.nodes) ? mindmapObj!.nodes : [];
+    const allPoints = collectMindmapPoints(mindmapNodes);
+
+    // 1. Prefer NUAA's real `summary.documentSkims` schema
+    const skims = Array.isArray(summaryObj?.documentSkims)
+      ? (summaryObj!.documentSkims as Array<Record<string, unknown>>)
+      : [];
+    if (skims.length > 0) {
+      const result: SummarySection[] = [];
+      for (const skim of skims) {
+        const content = typeof skim.content === 'string' ? skim.content.trim() : '';
+        const overview = typeof skim.overview === 'string' ? skim.overview.trim() : '';
+        if (!content && !overview) continue;
+        const ranges = Array.isArray(skim.timeRanges)
+          ? (skim.timeRanges as Array<Record<string, unknown>>)
+          : [];
+        const firstRange = ranges[0];
+        const timeSec = typeof firstRange?.start === 'number' ? firstRange.start : undefined;
+        const endTimeSec = typeof firstRange?.end === 'number' ? firstRange.end : undefined;
+
+        const matchedPoints: Array<{ label: string; timeSec?: number }> = [];
+        if (timeSec !== undefined && endTimeSec !== undefined && allPoints.length > 0) {
+          const seen = new Set<string>();
+          for (const pt of allPoints) {
+            if (pt.depth < 2 || pt.timeSec === undefined) continue;
+            if (pt.timeSec >= timeSec - 5 && pt.timeSec <= endTimeSec + 5 && !seen.has(pt.label)) {
+              seen.add(pt.label);
+              matchedPoints.push({ label: pt.label, timeSec: pt.timeSec });
+              if (matchedPoints.length >= 6) break;
+            }
+          }
+        }
+
+        result.push({
+          title: overview || '章节总结',
+          content: content || overview,
+          timeSec,
+          endTimeSec,
+          ...(matchedPoints.length > 0 ? { points: matchedPoints } : {}),
+        });
+      }
+      if (result.length > 0) return result;
+    }
+
+    // 2. Fall back to structured `mindmap.nodes` chapters
+    if (mindmapNodes.length > 0) {
+      const chapters: SummarySection[] = [];
+      const topGroups: Array<Record<string, unknown>> = [];
+      for (const n of mindmapNodes) {
+        if (!n || typeof n !== 'object') continue;
+        const obj = n as Record<string, unknown>;
+        // If there is a single root node wrapping chapters, unwrap one level
+        if (
+          mindmapNodes.length === 1 &&
+          Array.isArray(obj.children) &&
+          obj.children.length > 0
+        ) {
+          for (const ch of obj.children) {
+            if (ch && typeof ch === 'object') topGroups.push(ch as Record<string, unknown>);
+          }
+        } else {
+          topGroups.push(obj);
+        }
+      }
+      for (const grp of topGroups) {
+        const title = typeof grp.label === 'string' && grp.label.trim() ? grp.label.trim() : '核心章节';
+        const ranges = Array.isArray(grp.timeRanges)
+          ? (grp.timeRanges as Array<Record<string, unknown>>)
+          : [];
+        const firstRange = ranges[0];
+        const timeSec = typeof firstRange?.start === 'number' ? firstRange.start : undefined;
+        const endTimeSec = typeof firstRange?.end === 'number' ? firstRange.end : undefined;
+        const childPts = collectMindmapPoints(grp.children).filter((p) => p.depth <= 1);
+        const contentLines = childPts.map((p) => `• ${p.label}`);
+        chapters.push({
+          title,
+          content: contentLines.join('\n') || title,
+          timeSec,
+          endTimeSec,
+          ...(childPts.length > 0
+            ? { points: childPts.slice(0, 6).map((p) => ({ label: p.label, timeSec: p.timeSec })) }
+            : {}),
+        });
+      }
+      if (chapters.length > 0) return chapters;
+    }
+  }
+
+  // 3. Generic fallback for any older/unexpected response shape
+  const sections: SummarySection[] = [];
   const textify = (v: unknown): string => {
     if (v == null) return '';
     if (typeof v === 'string') return v.trim();
@@ -489,14 +630,14 @@ function extractSummarySections(raw: unknown): SummarySection[] {
     }
     if (typeof v === 'object') {
       const obj = v as Record<string, unknown>;
-      for (const k of ['text', 'content', 'summary', 'description', 'desc', 'value', 'res', 'zh', 'title']) {
+      for (const k of ['text', 'content', 'summary', 'description', 'desc', 'overview', 'value', 'res', 'zh', 'title']) {
         if (k in obj && typeof obj[k] === 'string' && (obj[k] as string).trim()) {
           return (obj[k] as string).trim();
         }
       }
       const nestedParts: string[] = [];
       for (const [k, val] of Object.entries(obj)) {
-        if (['id', 'courseId', 'courId', 'status', 'code', 'timestamp', 'createTime', 'updateTime'].includes(k)) continue;
+        if (['id', 'courseId', 'courId', 'status', 'code', 'timestamp', 'createTime', 'updateTime', 'tenantOrgCode'].includes(k)) continue;
         const txt = textify(val);
         if (txt && txt !== '[object Object]') nestedParts.push(txt);
       }
@@ -517,6 +658,7 @@ function extractSummarySections(raw: unknown): SummarySection[] {
         if (item && typeof item === 'object') {
           const obj = item as Record<string, unknown>;
           const title =
+            (typeof obj.overview === 'string' && obj.overview.trim()) ||
             (typeof obj.title === 'string' && obj.title.trim()) ||
             (typeof obj.topic === 'string' && obj.topic.trim()) ||
             (typeof obj.name === 'string' && obj.name.trim()) ||
@@ -530,11 +672,10 @@ function extractSummarySections(raw: unknown): SummarySection[] {
                 : typeof obj.startTime === 'number'
                   ? (obj.startTime > 10000 ? obj.startTime / 1000 : obj.startTime)
                   : undefined;
-          const body =
-            textify(obj.summary ?? obj.content ?? obj.desc ?? obj.description ?? obj.text ?? obj.keyPoints ?? obj.points ?? obj.children);
-          if (body) {
-            sections.push({ title, content: body, timeSec: timeVal });
-          }
+          const body = textify(
+            obj.summary ?? obj.content ?? obj.desc ?? obj.description ?? obj.text ?? obj.keyPoints ?? obj.points ?? obj.children
+          );
+          if (body) sections.push({ title, content: body, timeSec: timeVal });
         } else {
           const t = textify(item);
           if (t) sections.push({ title: fallbackTitle, content: t });
@@ -544,8 +685,7 @@ function extractSummarySections(raw: unknown): SummarySection[] {
     }
     if (typeof node === 'object') {
       const obj = node as Record<string, unknown>;
-      // Common NUAA AI summary nested keys
-      const listKeys = ['chapters', 'outline', 'keyPoints', 'points', 'sections', 'items', 'list', 'paragraphList', 'summaryList'];
+      const listKeys = ['documentSkims', 'chapters', 'outline', 'keyPoints', 'points', 'sections', 'items', 'list', 'paragraphList', 'summaryList'];
       let matchedNested = false;
       for (const k of listKeys) {
         if (Array.isArray(obj[k]) && (obj[k] as unknown[]).length > 0) {
@@ -568,15 +708,12 @@ function extractSummarySections(raw: unknown): SummarySection[] {
           }
         }
       }
-
       const fallback = textify(obj);
-      if (fallback) {
-        sections.push({ title: fallbackTitle, content: fallback });
-      }
+      if (fallback) sections.push({ title: fallbackTitle, content: fallback });
     }
   };
 
-  visit(raw, 'AI 课程总结');
+  visit(raw, '课程总结');
   return sections.filter((s) => s.content.trim().length > 0 && !s.content.includes('[object Object]'));
 }
 
@@ -735,6 +872,27 @@ export async function createNote(
   }
 }
 
+export async function updateNote(courId: string, noteId: string, text: string): Promise<boolean> {
+  try {
+    const res = await fetch(`/local/notes/${encodeURIComponent(courId)}`, {
+      method: 'PATCH',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ id: noteId, text }),
+    });
+    if (res.ok) return true;
+  } catch {
+    // Fallback for plain browser preview
+  }
+  try {
+    const existing = await loadNotes(courId);
+    const updated = existing.map((n) => (n.id === noteId ? { ...n, text } : n));
+    localStorage.setItem(`feitian_notes_${courId}`, JSON.stringify(updated));
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 export async function deleteNote(courId: string, noteId: string): Promise<void> {
   try {
     await fetch(`/local/notes/${encodeURIComponent(courId)}?id=${encodeURIComponent(noteId)}`, {
@@ -747,12 +905,16 @@ export async function deleteNote(courId: string, noteId: string): Promise<void> 
   }
 }
 
-export async function exportMarkdownFile(filename: string, content: string): Promise<boolean> {
+export async function exportMarkdownFile(
+  filename: string,
+  content: string,
+  imageNames: string[] = []
+): Promise<boolean> {
   try {
     const res = await fetch('/local/export-markdown', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ filename, content }),
+      body: JSON.stringify({ filename, content, imageNames }),
     });
     if (res.ok) {
       const d = (await res.json()) as { saved?: boolean };

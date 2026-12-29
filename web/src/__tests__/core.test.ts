@@ -21,6 +21,7 @@ import {
   resolveTheme,
   shouldResyncSlave,
 } from '../utils/sync.ts';
+import { extractSummarySections } from '../services/api.ts';
 import type { LectureNote, TranscriptLine, WatchProgressEntry } from '../types/api.ts';
 
 describe('format helpers', () => {
@@ -64,15 +65,62 @@ describe('format helpers', () => {
     expect(formatTranscriptForCopy(sample, true)).toBe('[00:10] 第一句字幕\n[01:05] 第二句字幕');
   });
 
-  it('exports notes sorted by timestamp as markdown', () => {
+  it('exports notes sorted by timestamp as markdown with relative image links', () => {
     const notes: LectureNote[] = [
       { id: '2', courId: 'c1', timeSec: 120, text: '第二条', createdAt: 2 },
-      { id: '1', courId: 'c1', timeSec: 30, text: '第一条', slideTitle: '概览', createdAt: 1 },
+      { id: '1', courId: 'c1', timeSec: 30, text: '', imageName: 'c1_note-1.png', slideTitle: '概览', createdAt: 1 },
     ];
     const md = buildMarkdownExport('深度学习', '第1节', '李野', notes);
     expect(md.indexOf('00:30 · 概览')).toBeLessThan(md.indexOf('02:00'));
     expect(md).toContain('# 深度学习');
     expect(md).toContain('**主讲教师**：李野');
+    expect(md).toContain('![课堂截图 00:30](./images/c1_note-1.png)');
+    expect(md).not.toContain('（无文字内容）');
+  });
+
+  it('extracts NUAA documentSkims and mindmap points for AI course summary', () => {
+    const raw = {
+      courId: 1759449,
+      summary: {
+        documentSkims: [
+          {
+            overview: '介绍信道译码规则及其最优选择方法',
+            content: '本段内容围绕信道译码规则展开，讨论了如何通过选择合适的译码规则来最小化平均错误概率。',
+            timeRanges: [{ start: 0, end: 743 }],
+          },
+          {
+            overview: '讲解最大似然准则与等价条件',
+            content: '讨论在输入等概率分布时两者等价的情况。',
+            timeRanges: [{ start: 743, end: 1421 }],
+          },
+        ],
+      },
+      mindmap: {
+        nodes: [
+          {
+            label: '课程总纲',
+            children: [
+              {
+                label: '信道译码规则与最优选择',
+                timeRanges: [{ start: 0, end: 743 }],
+                children: [
+                  { label: '译码规则定义与种类', timeRanges: [{ start: 6, end: 108 }] },
+                  { label: '平均错误概率分析', timeRanges: [{ start: 123, end: 477 }] },
+                ],
+              },
+            ],
+          },
+        ],
+      },
+    };
+    const sections = extractSummarySections(raw);
+    expect(sections).toHaveLength(2);
+    expect(sections[0].title).toBe('介绍信道译码规则及其最优选择方法');
+    expect(sections[0].content).toContain('最小化平均错误概率');
+    expect(sections[0].timeSec).toBe(0);
+    expect(sections[0].endTimeSec).toBe(743);
+    expect(sections[0].points?.map((p) => p.label)).toContain('译码规则定义与种类');
+    expect(sections[0].title).not.toBe('AI 课程总结');
   });
 });
 

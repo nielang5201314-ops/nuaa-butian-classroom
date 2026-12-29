@@ -29,7 +29,7 @@ import {
   getOfflineRecords,
   getRecentWatchRecords,
   getTerms,
-  getTranscript,
+  getTranscriptData,
   getVodDetail,
   loadNotes,
   loadPrefs,
@@ -37,7 +37,9 @@ import {
   savePrefs,
   sendKeepAlive,
   startOfflineDownload,
+  updateNote,
 } from './services/api.ts';
+import { icons } from './components/icons.ts';
 import { MAX_WATCH_HISTORY, pruneWatchHistory } from './utils/sync.ts';
 import {
   DEMO_COURSES,
@@ -80,6 +82,8 @@ class FeitianApp {
   private activeCourId = '';
   private homeLayer: HTMLElement;
   private playerLayer: HTMLElement;
+  private miniEl: HTMLElement;
+  private miniVisible = false;
   private toastEl: HTMLElement | null = null;
   private toastTimer: number | null = null;
   private toastActionCb: (() => void) | null = null;
@@ -97,6 +101,9 @@ class FeitianApp {
     this.playerLayer.setAttribute('aria-hidden', 'true');
     this.root.appendChild(this.homeLayer);
     this.root.appendChild(this.playerLayer);
+
+    this.miniEl = this.createMiniPlayerHost();
+    this.root.appendChild(this.miniEl);
 
     this.setupToast();
 
@@ -442,7 +449,97 @@ class FeitianApp {
     void savePrefs(this.prefs);
   }
 
+  private createMiniPlayerHost(): HTMLElement {
+    const el = document.createElement('div');
+    el.id = 'ftMiniPlayer';
+    el.className = 'ft-mini-player hidden';
+    el.innerHTML = `
+      <div id="ftMiniVideoSlot" class="w-full h-full cursor-pointer bg-black flex items-center justify-center"></div>
+      <div class="ft-mini-controls absolute inset-0 flex flex-col justify-between p-2.5 cursor-pointer" style="background: linear-gradient(180deg, rgba(8,9,12,0.58) 0%, rgba(8,9,12,0.08) 45%, rgba(8,9,12,0.68) 100%);">
+        <div class="flex items-start justify-between gap-2">
+          <div class="min-w-0">
+            <div id="ftMiniTitle" class="text-[12px] font-semibold text-white truncate"></div>
+            <div id="ftMiniSub" class="text-[12px] text-white/75 truncate"></div>
+          </div>
+          <button id="ftMiniCloseBtn" type="button" class="w-6 h-6 rounded-full flex items-center justify-center text-white/90 hover:text-white shrink-0" style="background: rgba(0,0,0,0.48);" title="关闭小窗并暂停">
+            ${icons.close(13)}
+          </button>
+        </div>
+        <div class="flex items-center justify-between gap-2">
+          <button id="ftMiniPlayBtn" type="button" class="w-8 h-8 rounded-full flex items-center justify-center text-white hover:opacity-90" style="background: rgba(24,25,32,0.72);" title="播放 / 暂停">
+            ${icons.pause(15)}
+          </button>
+          <span class="px-2.5 py-1 rounded-full text-[12px] font-medium text-white" style="background: rgba(24,25,32,0.72);">点击返回播放页</span>
+        </div>
+      </div>
+      <div class="pointer-events-none absolute bottom-0 left-0 right-0 h-[3px]" style="background: rgba(255,255,255,0.22);">
+        <div id="ftMiniProgress" class="h-full bg-primary" style="width: 0%;"></div>
+      </div>
+    `;
+
+    el.addEventListener('click', (e) => {
+      if ((e.target as HTMLElement).closest('button')) return;
+      this.expandFromMiniPlayer();
+    });
+    el.querySelector('#ftMiniPlayBtn')?.addEventListener('click', (e) => {
+      e.stopPropagation();
+      this.player?.togglePlayExternal();
+    });
+    el.querySelector('#ftMiniCloseBtn')?.addEventListener('click', (e) => {
+      e.stopPropagation();
+      this.dismissMiniPlayer(true);
+    });
+    return el;
+  }
+
+  private showMiniPlayer(): void {
+    if (!this.player) return;
+    const slot = this.miniEl.querySelector<HTMLElement>('#ftMiniVideoSlot');
+    const titleEl = this.miniEl.querySelector<HTMLElement>('#ftMiniTitle');
+    const subEl = this.miniEl.querySelector<HTMLElement>('#ftMiniSub');
+    const progEl = this.miniEl.querySelector<HTMLElement>('#ftMiniProgress');
+    const playBtn = this.miniEl.querySelector<HTMLButtonElement>('#ftMiniPlayBtn');
+    if (!slot) return;
+
+    const meta = this.player.getMiniMeta();
+    if (titleEl) titleEl.textContent = meta.courseName;
+    if (subEl) subEl.textContent = meta.lectureTitle;
+    if (progEl) progEl.style.width = `${meta.progressPct}%`;
+    if (playBtn) playBtn.innerHTML = meta.playing ? icons.pause(15) : icons.play(15);
+
+    this.miniVisible = true;
+    this.miniEl.classList.remove('hidden');
+    this.miniEl.classList.add('ft-fade-in');
+
+    this.player.attachMiniStage(slot, (pct, playing) => {
+      if (progEl) progEl.style.width = `${pct}%`;
+      if (playBtn) playBtn.innerHTML = playing ? icons.pause(15) : icons.play(15);
+    });
+  }
+
+  private expandFromMiniPlayer(): void {
+    if (!this.player) return;
+    this.miniVisible = false;
+    this.miniEl.classList.add('hidden');
+    this.player.detachMiniStage();
+    this.screen = 'player';
+    this.showPlayerLayer();
+  }
+
+  private dismissMiniPlayer(pauseAudio: boolean): void {
+    if (!this.miniVisible) return;
+    this.miniVisible = false;
+    this.miniEl.classList.add('hidden');
+    if (this.player) {
+      this.player.detachMiniStage();
+      if (pauseAudio) {
+        this.player.pauseForBackground();
+      }
+    }
+  }
+
   private destroyPlayer(): void {
+    this.dismissMiniPlayer(false);
     if (this.keepAliveTimer !== null) {
       window.clearInterval(this.keepAliveTimer);
       this.keepAliveTimer = null;
@@ -501,13 +598,17 @@ class FeitianApp {
       !offlineLocalUrl
     ) {
       this.screen = 'player';
-      this.showPlayerLayer();
+      if (this.miniVisible) {
+        this.expandFromMiniPlayer();
+      } else {
+        this.showPlayerLayer();
+        this.player.resumeFromBackground();
+      }
       this.player.updateBookmarkState(
         this.prefs.favoriteLectures.some((f) => f.courId === this.activeCourId),
         this.prefs.favoriteLectures.find((f) => f.courId === this.activeCourId)?.remark || ''
       );
       this.player.updateOfflineStatus(this.offlineRecords.find((r) => r.courId === this.activeCourId));
-      this.player.resumeFromBackground();
       return;
     }
 
@@ -524,7 +625,7 @@ class FeitianApp {
         const lectures = getDemoLectures(course);
         const lecture = lectures.find((l) => l.courId === preferredCourId) ?? lectures[0];
         const detail = getDemoVodDetail(course, lecture);
-        this.mountPlayer(course, lectures, detail, DEMO_TRANSCRIPT, DEMO_HEATMAP, DEMO_NOTES, DEMO_SUMMARY, DEMO_COURSEWARE, offlineLocalUrl, offlineSecondaryUrl);
+        this.mountPlayer(course, lectures, detail, DEMO_TRANSCRIPT, DEMO_TRANSCRIPT, DEMO_HEATMAP, DEMO_NOTES, DEMO_SUMMARY, DEMO_COURSEWARE, offlineLocalUrl, offlineSecondaryUrl);
         return;
       }
 
@@ -542,16 +643,16 @@ class FeitianApp {
       }
 
       // Check again after resolving lastCourId in case it matches the cached player
-      const [detail, transcript, heatmap, notes, summary, courseware] = await Promise.all([
+      const [detail, trData, heatmap, notes, summary, courseware] = await Promise.all([
         getVodDetail(targetCourId, course.teacNames),
-        getTranscript(targetCourId),
+        getTranscriptData(targetCourId),
         getHeatmap(targetCourId),
         loadNotes(targetCourId),
         getAiSummary(targetCourId),
         getCourseware(targetCourId),
       ]);
 
-      this.mountPlayer(course, lectures, detail, transcript, heatmap, notes, summary, courseware, offlineLocalUrl, offlineSecondaryUrl);
+      this.mountPlayer(course, lectures, detail, trData.paragraphs, trData.cues, heatmap, notes, summary, courseware, offlineLocalUrl, offlineSecondaryUrl);
 
       this.keepAliveTimer = window.setInterval(() => {
         void sendKeepAlive(targetCourId);
@@ -574,7 +675,8 @@ class FeitianApp {
     course: CourseItem,
     lectures: LectureItem[],
     detail: Awaited<ReturnType<typeof getVodDetail>>,
-    transcript: Awaited<ReturnType<typeof getTranscript>>,
+    transcript: Awaited<ReturnType<typeof getTranscriptData>>['paragraphs'],
+    subtitleCues: Awaited<ReturnType<typeof getTranscriptData>>['cues'],
     heatmap: Awaited<ReturnType<typeof getHeatmap>>,
     notes: Awaited<ReturnType<typeof loadNotes>>,
     summary: Awaited<ReturnType<typeof getAiSummary>>,
@@ -590,6 +692,7 @@ class FeitianApp {
       lectures,
       detail,
       transcript,
+      subtitleCues,
       heatmap,
       notes,
       summary,
@@ -610,10 +713,10 @@ class FeitianApp {
       offlineSecondaryUrl,
       offlineRecord: this.offlineRecords.find((r) => r.courId === detail.courId),
       onBack: () => {
-        // Keep PlayerController alive for 0ms instant re-entry with smooth transition!
-        this.player?.pauseForBackground();
+        // Keep playback running inside Bilibili-style floating mini-player on Home!
         this.screen = 'home';
         this.render();
+        this.showMiniPlayer();
       },
       onSwitchLecture: (lec) => {
         void this.openCourse(course, lec.courId);
@@ -700,12 +803,16 @@ class FeitianApp {
       onCreateNote: async (payload) => {
         return createNote(detail.courId, payload);
       },
+      onUpdateNote: async (noteId, text) => {
+        await updateNote(detail.courId, noteId, text);
+      },
       onDeleteNote: async (noteId) => {
         await deleteNote(detail.courId, noteId);
       },
-      onExportMarkdown: async (filename, content) => {
-        const saved = await exportMarkdownFile(filename, content);
-        if (saved) this.toast('笔记已导出为 Markdown');
+      onExportMarkdown: async (filename, content, imageNames) => {
+        const hasImgs = Array.isArray(imageNames) && imageNames.length > 0;
+        const saved = await exportMarkdownFile(filename, content, imageNames || []);
+        if (saved) this.toast(hasImgs ? '已导出笔记文件夹（含截图）' : '笔记已导出为 Markdown');
       },
       onDownloadPdf: async (file) => {
         if (this.isDemo) {
@@ -751,10 +858,10 @@ class FeitianApp {
           this.toast('已加入离线缓存队列，正在后台下载', 'ok', {
             label: '查看离线进度 →',
             onClick: () => {
-              this.player?.pauseForBackground();
               this.nav = 'offline';
               this.screen = 'home';
               this.render();
+              this.showMiniPlayer();
             },
           });
         } else {
