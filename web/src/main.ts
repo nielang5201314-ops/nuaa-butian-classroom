@@ -809,6 +809,91 @@ class FeitianApp {
     }
   }
 
+  private async switchLectureInPlace(
+    course: CourseItem,
+    lec: LectureItem,
+    initialSeekSec?: number
+  ): Promise<void> {
+    if (!this.player) {
+      await this.openCourse(course, lec.courId, undefined, undefined, initialSeekSec);
+      return;
+    }
+    const seq = ++this.openSeq;
+    const offRec = this.offlineRecords.find((r) => r.courId === lec.courId && r.status === 'done');
+    this.player.beginLectureTransition(lec);
+
+    if (this.keepAliveTimer !== null) {
+      window.clearInterval(this.keepAliveTimer);
+      this.keepAliveTimer = null;
+    }
+
+    try {
+      if (this.isDemo) {
+        const detail = getDemoVodDetail(course, lec);
+        const existingFav = this.prefs.favoriteLectures.find((f) => f.courId === detail.courId);
+        this.activeCourId = detail.courId;
+        this.player.applySwitchedLecture({
+          detail,
+          notes: DEMO_NOTES,
+          isBookmarked: Boolean(existingFav),
+          lectureRemark: existingFav?.remark || '',
+          offlineLocalUrl: offRec?.localUrl,
+          offlineSecondaryUrl: offRec?.secondaryLocalUrl,
+          initialSeekSec,
+        });
+        this.player.setTranscriptData(DEMO_TRANSCRIPT, DEMO_TRANSCRIPT);
+        this.player.setHeatmap(DEMO_HEATMAP);
+        this.player.setSummary(DEMO_SUMMARY);
+        this.player.setCourseware(DEMO_COURSEWARE);
+        return;
+      }
+
+      const [detail, notes] = await Promise.all([
+        getVodDetail(lec.courId, course.teacNames),
+        loadNotes(lec.courId),
+      ]);
+      if (seq !== this.openSeq || !this.player) return;
+
+      const existingFav = this.prefs.favoriteLectures.find((f) => f.courId === detail.courId);
+      this.activeCourId = detail.courId;
+      this.player.applySwitchedLecture({
+        detail,
+        notes,
+        isBookmarked: Boolean(existingFav),
+        lectureRemark: existingFav?.remark || '',
+        offlineLocalUrl: offRec?.localUrl,
+        offlineSecondaryUrl: offRec?.secondaryLocalUrl,
+        initialSeekSec,
+      });
+
+      void getTranscriptData(detail.courId)
+        .then((tr) => { if (seq === this.openSeq) this.player?.setTranscriptData(tr.paragraphs, tr.cues); })
+        .catch(() => { if (seq === this.openSeq) this.player?.setTranscriptData([], []); });
+      void getHeatmap(detail.courId)
+        .then((hm) => { if (seq === this.openSeq) this.player?.setHeatmap(hm); })
+        .catch(() => { /* ignore */ });
+      void getAiSummary(detail.courId)
+        .then((sum) => { if (seq === this.openSeq) this.player?.setSummary(sum); })
+        .catch(() => { if (seq === this.openSeq) this.player?.setSummary([]); });
+      void getCourseware(detail.courId)
+        .then((cw) => { if (seq === this.openSeq) this.player?.setCourseware(cw); })
+        .catch(() => { if (seq === this.openSeq) this.player?.setCourseware([]); });
+
+      this.keepAliveTimer = window.setInterval(() => {
+        void sendKeepAlive(detail.courId);
+      }, 60_000);
+    } catch (err) {
+      if (seq !== this.openSeq) return;
+      if (err instanceof AuthRequiredError) {
+        this.screen = 'login';
+        this.render();
+        this.toast('登录已过期，请重新登录', 'warn');
+      } else {
+        this.toast('切换课次失败，请稍后重试', 'error');
+      }
+    }
+  }
+
   private mountPlayer(
     course: CourseItem,
     lectures: LectureItem[],
@@ -869,7 +954,7 @@ class FeitianApp {
         this.showMiniPlayer();
       },
       onSwitchLecture: (lec) => {
-        void this.openCourse(course, lec.courId);
+        void this.switchLectureInPlace(course, lec);
       },
       onToggleBookmarkLecture: (positionSec, durationSec) => {
         const cur = this.prefs.favoriteLectures.find((f) => f.courId === detail.courId);

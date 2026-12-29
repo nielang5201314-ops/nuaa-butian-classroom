@@ -1,5 +1,21 @@
-import type { ResolvedTheme, ThemeMode, TranscriptLine, WatchProgressEntry } from '../types/api.ts';
-import { SPEED_STEPS } from './format.ts';
+import type { LectureItem, ResolvedTheme, ThemeMode, TranscriptLine, WatchProgressEntry } from '../types/api.ts';
+import { parseDateLike, SPEED_STEPS } from './format.ts';
+
+export function findNextLecture(lectures: LectureItem[], currentCourId: string): LectureItem | null {
+  if (!lectures.length) return null;
+  const hasAnyDate = lectures.some((l) => parseDateLike(l.courBeginTime) !== null);
+  const ordered = hasAnyDate
+    ? [...lectures].sort((a, b) => {
+        const ta = parseDateLike(a.courBeginTime)?.getTime() ?? 0;
+        const tb = parseDateLike(b.courBeginTime)?.getTime() ?? 0;
+        if (ta !== tb) return ta - tb;
+        return (a.letiNumber || 0) - (b.letiNumber || 0);
+      })
+    : [...lectures].reverse();
+  const idx = ordered.findIndex((l) => l.courId === currentCourId);
+  if (idx < 0 || idx + 1 >= ordered.length) return null;
+  return ordered[idx + 1];
+}
 
 export const MAX_WATCH_HISTORY = 20;
 

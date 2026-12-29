@@ -485,3 +485,35 @@ html.dark mark.ft-mark {
 .ft-mini-player:focus-within .ft-mini-controls {
   opacity: 1;
 }
+
+/* Floating auto-hiding playback control bar */
+.ft-controls-overlay {
+  opacity: 1;
+  transform: translateY(0);
+  transition: opacity 220ms var(--ease-out-expo), transform 220ms var(--ease-out-expo);
+}
+.ft-controls-overlay.ft-controls-hidden {
+  opacity: 0;
+  transform: translateY(8px);
+  pointer-events: none;
+}
+
+/* Translucent range slider for floating dark glass overlay */
+input[type="range"].ft-range-light {
+  -webkit-appearance: none;
+  appearance: none;
+  height: 3px;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.26);
+  outline: none;
+}
+input[type="range"].ft-range-light::-webkit-slider-thumb {
+  -webkit-appearance: none;
+  appearance: none;
+  width: 11px;
+  height: 11px;
+  border-radius: 999px;
+  background: #FFFFFF;
+  box-shadow: 0 1px 4px rgba(0, 0, 0, 0.35);
+  cursor: pointer;
+}

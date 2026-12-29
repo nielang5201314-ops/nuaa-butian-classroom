@@ -20,6 +20,7 @@ import {
   countTranscriptMatches,
   filterTranscript,
   findActiveTranscriptIndex,
+  findNextLecture,
   getSubtitleChunkForTime,
   nextSpeedStep,
   pruneWatchHistory,
@@ -27,7 +28,7 @@ import {
   shouldResyncSlave,
 } from '../utils/sync.ts';
 import { extractSummarySections } from '../services/api.ts';
-import type { LectureNote, TranscriptLine, WatchProgressEntry } from '../types/api.ts';
+import type { LectureItem, LectureNote, TranscriptLine, WatchProgressEntry } from '../types/api.ts';
 
 describe('format helpers', () => {
   it('formats mm:ss and hh:mm:ss cleanly', () => {
@@ -245,5 +246,17 @@ describe('sync & theme helpers', () => {
     // Small maps are preserved completely
     const small = pruneWatchHistory({ 'c-1': map['c-1'], 'c-2': map['c-2'] }, 20);
     expect(Object.keys(small)).toHaveLength(2);
+  });
+
+  it('finds the chronological next lecture from newest-first lists', () => {
+    const lectures: LectureItem[] = [
+      { courId: 'l4', teclId: 't1', title: '第4节', letiNumber: 4, courBeginTime: '2026-12-29 11:10:00', courEndTime: '2026-12-29 12:00:00', clroName: 'D1203', durationSec: 3000, hasAi: true, hasPpt: true },
+      { courId: 'l3', teclId: 't1', title: '第3节', letiNumber: 3, courBeginTime: '2026-12-29 10:15:00', courEndTime: '2026-12-29 11:05:00', clroName: 'D1203', durationSec: 3000, hasAi: true, hasPpt: true },
+      { courId: 'l2', teclId: 't1', title: '第2节', letiNumber: 2, courBeginTime: '2026-12-28 10:15:00', courEndTime: '2026-12-28 11:05:00', clroName: 'D1203', durationSec: 3000, hasAi: true, hasPpt: true },
+    ];
+    expect(findNextLecture(lectures, 'l2')?.courId).toBe('l3');
+    expect(findNextLecture(lectures, 'l3')?.courId).toBe('l4');
+    expect(findNextLecture(lectures, 'l4')).toBeNull();
+    expect(findNextLecture(lectures, 'missing')).toBeNull();
   });
 });
