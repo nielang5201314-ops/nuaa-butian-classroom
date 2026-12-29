@@ -615,7 +615,7 @@ export class PlayerController {
           })
           .join('')}
       </div>
-      <div class="hidden md:inline-flex items-center rounded-full p-0.5 bg-surface-container text-[12px]">
+      <div class="hidden lg:inline-flex items-center rounded-full p-0.5 bg-surface-container text-[12px]">
         <button type="button" data-cam="ppt" class="px-2.5 py-1 rounded-full font-medium transition-colors">PPT</button>
         ${hasTeacher ? `<button type="button" data-cam="teacher" class="px-2.5 py-1 rounded-full font-medium transition-colors">教师</button>` : ''}
         ${hasRoom ? `<button type="button" data-cam="room" class="px-2.5 py-1 rounded-full font-medium transition-colors">教室</button>` : ''}
@@ -853,8 +853,8 @@ export class PlayerController {
     this.opts.lectureRemark = remark;
     const btn = this.opts.container.querySelector<HTMLButtonElement>('#pFavBtn');
     if (btn) {
-      btn.innerHTML = `${icons.star(15, bookmarked)}<span>${bookmarked ? '已收藏' : '收藏本节'}</span>`;
-      btn.className = this.actionPillClass(bookmarked);
+      btn.innerHTML = `${icons.star(13, bookmarked)}<span>${bookmarked ? '已收藏' : '收藏'}</span>`;
+      btn.className = this.toolbarPillClass(bookmarked);
     }
   }
 
@@ -880,11 +880,11 @@ export class PlayerController {
     this.vocalEnhancer.destroy();
   }
 
-  private actionPillClass(active = false): string {
-    return `ft-press px-3.5 py-1.5 rounded-full text-[12px] font-medium inline-flex items-center gap-1.5 whitespace-nowrap ${
+  private toolbarPillClass(active = false): string {
+    return `ft-press inline-flex items-center gap-1 px-2.5 py-1 rounded-full text-[12px] font-medium whitespace-nowrap transition-colors ${
       active
-        ? 'bg-secondary-container text-primary'
-        : 'bg-surface-container text-fg-muted hover:text-fg hover:bg-surface-high'
+        ? 'bg-secondary-container text-primary shadow-sm'
+        : 'text-fg-muted hover:text-fg hover:bg-surface-high'
     }`;
   }
 
@@ -909,14 +909,36 @@ export class PlayerController {
             <span id="pLocalOfflineBadge" class="${this.opts.offlineLocalUrl ? 'hidden sm:inline-flex' : 'hidden'} px-2 py-0.5 rounded-full text-[12px] bg-surface-high text-success shrink-0">本地离线</span>
           </div>
 
-          <div class="mac-no-drag flex items-center gap-2 shrink-0">
-            <div id="pMultiStreamControls" class="flex items-center gap-2 ${isMultiStream ? '' : 'hidden'}"></div>
+          <div class="mac-no-drag flex items-center gap-1.5 shrink-0">
+            <div id="pMultiStreamControls" class="flex items-center gap-1.5 ${isMultiStream ? '' : 'hidden'}"></div>
 
-            <!-- Direct 1-Click Free Zoom Button -->
-            <button id="pCropBtn" type="button" class="ft-press inline-flex items-center gap-1 px-2.5 py-1 rounded-full text-[12px] font-medium bg-surface-container text-fg-muted hover:text-fg" title="框选任意区域放大（也可双指捏合缩放）">
-              ${icons.crop(13)}
-              <span id="pCropBtnLabel">自由缩放</span>
-            </button>
+            <!-- Frame Tools Group: Screenshot + Free Zoom -->
+            <div class="inline-flex items-center rounded-full p-0.5 bg-surface-container">
+              <button id="pCaptureBtn" type="button" class="${this.toolbarPillClass(false)}" title="截取当前画面保存为带图笔记">
+                ${icons.camera(13)}
+                <span>截 PPT</span>
+              </button>
+              <button id="pCropBtn" type="button" class="${this.toolbarPillClass(false)}" title="框选任意区域放大（也可双指捏合缩放）">
+                ${icons.crop(13)}
+                <span id="pCropBtnLabel">自由缩放</span>
+              </button>
+            </div>
+
+            <!-- Course Tools Group: AI Summary + Courseware + Bookmark -->
+            <div class="inline-flex items-center rounded-full p-0.5 bg-surface-container">
+              <button id="pSummaryBtn" type="button" class="${this.toolbarPillClass(false)}" title="查看本节 AI 课程总结">
+                ${icons.sparkles(13)}
+                <span>AI 总结</span>
+              </button>
+              <button id="pCoursewareBtn" type="button" class="${this.toolbarPillClass(false)}" title="查看或下载本节课件">
+                ${icons.fileText(13)}
+                <span>课件</span>
+              </button>
+              <button id="pFavBtn" type="button" class="${this.toolbarPillClass(this.opts.isLectureBookmarked)}" title="收藏本节并添加备注">
+                ${icons.star(13, this.opts.isLectureBookmarked)}
+                <span>${this.opts.isLectureBookmarked ? '已收藏' : '收藏'}</span>
+              </button>
+            </div>
 
             <!-- Sidebar Toggle -->
             <button id="pSidebarToggle" type="button" class="w-8 h-8 rounded-full flex items-center justify-center text-fg-muted hover:text-fg hover:bg-surface-high transition-colors" title="收起/展开侧边栏">
@@ -927,8 +949,8 @@ export class PlayerController {
 
         <!-- Main Body: Left Video Column + Right Study Sidebar -->
         <div class="flex-1 min-h-0 flex overflow-hidden">
-          <!-- Left Stage + Floating Auto-Hide Controls + Action Pill Row -->
-          <div class="flex-1 min-w-0 min-h-0 flex flex-col px-4 pt-3 pb-3 gap-2.5 overflow-hidden">
+          <!-- Left Stage + Floating Auto-Hide Controls -->
+          <div class="flex-1 min-w-0 min-h-0 flex flex-col px-4 py-3 overflow-hidden">
             <!-- Video Stage Container -->
             <div class="flex-1 min-h-0 flex flex-col rounded-2xl overflow-hidden shadow-md ring-1 ring-black/10 dark:ring-white/10" style="background: var(--stage-bg);">
               <!-- Persistent Stage -->
@@ -1093,8 +1115,8 @@ export class PlayerController {
 
                       <!-- 2-Pass Retina WebGL2 Super-Resolution Popover (fixed min-width so neighbors never shift!) -->
                       <div class="relative">
-                        <button id="pEnhanceBtn" type="button" class="${this.controlToggleClass(this.enhanceLevel !== 'off', 'inline-flex items-center justify-center min-w-[78px] h-7 px-2 rounded-full text-[12px]')}" title="画面超分">
-                          <span id="pEnhanceLabel">${this.enhanceLevel === 'text' ? '超分·清晰' : this.enhanceLevel === 'strong' ? '超分·板书' : '超分'}</span>
+                        <button id="pEnhanceBtn" type="button" class="${this.controlToggleClass(this.enhanceLevel !== 'off', 'inline-flex items-center justify-center min-w-[80px] h-7 px-2 rounded-full text-[12px]')}" title="画面超分">
+                          <span id="pEnhanceLabel">${this.enhanceLevel === 'text' ? '超分·清晰' : this.enhanceLevel === 'strong' ? '超分·板书' : '超分关闭'}</span>
                         </button>
                         <div id="pEnhanceMenu" class="hidden ft-popover-up absolute bottom-10 right-0 w-36 rounded-xl bg-[#181a24]/95 backdrop-blur-xl border border-white/15 shadow-2xl p-1.5 z-40 space-y-0.5 text-white">
                           ${(
@@ -1150,38 +1172,6 @@ export class PlayerController {
                     </div>
                   </div>
                 </div>
-              </div>
-            </div>
-
-            <!-- Action Pill Row Below Video -->
-            <div class="shrink-0 flex items-center justify-between gap-2 overflow-x-auto">
-              <div class="flex items-center gap-2">
-                <button id="pCaptureBtn" type="button" class="${this.actionPillClass()}">
-                  ${icons.camera(15)}
-                  <span>截 PPT</span>
-                </button>
-                <button id="pSummaryBtn" type="button" class="${this.actionPillClass()}">
-                  ${icons.sparkles(15)}
-                  <span>AI 总结</span>
-                </button>
-                <button id="pCoursewareBtn" type="button" class="${this.actionPillClass()}">
-                  ${icons.fileText(15)}
-                  <span>课件</span>
-                </button>
-                <button id="pFavBtn" type="button" class="${this.actionPillClass(this.opts.isLectureBookmarked)}">
-                  ${icons.star(15, this.opts.isLectureBookmarked)}
-                  <span>${this.opts.isLectureBookmarked ? '已收藏' : '收藏本节'}</span>
-                </button>
-              </div>
-              <div class="hidden xl:flex items-center gap-2 text-[12px] text-fg-subtle whitespace-nowrap">
-                <span>Space 播放</span>
-                <span>·</span>
-                <span>←/→ 5s</span>
-                ${
-                  isMultiStream
-                    ? `<span>·</span><span>Tab 换屏</span>`
-                    : ''
-                }
               </div>
             </div>
           </div>
@@ -2974,12 +2964,12 @@ export class PlayerController {
         this.enhanceLevel = lv;
         this.applyVideoFitAndEnhance();
         const lbl = c.querySelector('#pEnhanceLabel');
-        if (lbl) lbl.textContent = lv === 'text' ? '超分·清晰' : lv === 'strong' ? '超分·板书' : '超分';
+        if (lbl) lbl.textContent = lv === 'text' ? '超分·清晰' : lv === 'strong' ? '超分·板书' : '超分关闭';
         const enhBtn = c.querySelector<HTMLButtonElement>('#pEnhanceBtn');
         if (enhBtn) {
           enhBtn.className = this.controlToggleClass(
             lv !== 'off',
-            'inline-flex items-center justify-center min-w-[78px] h-7 px-2 rounded-full text-[12px]'
+            'inline-flex items-center justify-center min-w-[80px] h-7 px-2 rounded-full text-[12px]'
           );
         }
         c.querySelectorAll<HTMLButtonElement>('[data-enhance]').forEach((b) => {
@@ -3320,16 +3310,9 @@ export class PlayerController {
       cropLbl.textContent = isZoomed ? `${this.zoom.toFixed(1)}× · 还原` : isCropped ? '还原画面' : '自由缩放';
     }
     if (cropBtn) {
-      cropBtn.className = `ft-press inline-flex items-center gap-1 px-2.5 py-1 rounded-full text-[12px] font-medium ${
-        isActive ? 'text-fg shadow-sm' : 'bg-surface-container text-fg-muted hover:text-fg'
-      }`;
+      cropBtn.className = this.toolbarPillClass(isActive);
       cropBtn.title = isActive ? '点击或按 Esc 还原画面' : '框选任意区域放大（也可双指捏合缩放）';
-      if (isActive) {
-        cropBtn.style.background =
-          this.opts.resolvedTheme === 'dark' ? 'var(--surface-highest)' : 'var(--surface-lowest)';
-      } else {
-        cropBtn.style.background = '';
-      }
+      cropBtn.style.background = '';
     }
   }
 
