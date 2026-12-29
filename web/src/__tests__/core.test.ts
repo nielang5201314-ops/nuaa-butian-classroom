@@ -7,6 +7,7 @@ import {
   formatSpeed,
   formatSpeedBytes,
   formatTime,
+  formatTranscriptAsSrt,
   formatTranscriptForCopy,
   safeFilename,
 } from '../utils/format.ts';
@@ -63,6 +64,9 @@ describe('format helpers', () => {
     ];
     expect(formatTranscriptForCopy(sample, false)).toBe('第一句字幕\n第二句字幕');
     expect(formatTranscriptForCopy(sample, true)).toBe('[00:10] 第一句字幕\n[01:05] 第二句字幕');
+    const srt = formatTranscriptAsSrt(sample);
+    expect(srt).toContain('1\n00:00:10,000 --> 00:00:20,000\n第一句字幕');
+    expect(srt).toContain('2\n00:01:05,000 --> 00:01:10,000\n第二句字幕');
   });
 
   it('exports notes sorted by timestamp as markdown with relative image links', () => {

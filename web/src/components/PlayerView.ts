@@ -26,6 +26,7 @@ import {
   formatShortDate,
   formatSpeed,
   formatTime,
+  formatTranscriptAsSrt,
   formatTranscriptForCopy,
   safeFilename,
   SPEED_STEPS,
@@ -67,6 +68,7 @@ export interface PlayerControllerOptions {
   initialSpeed: number;
   initialSubtitles: boolean;
   initialSidebarOpen: boolean;
+  initialSeekSec?: number;
   progressMap: Record<string, WatchProgressEntry>;
   offlineLocalUrl?: string;
   offlineSecondaryUrl?: string;
@@ -82,12 +84,21 @@ export interface PlayerControllerOptions {
   onSpeedChange: (speed: number) => void;
   onSubtitleToggle: (enabled: boolean) => void;
   onSidebarToggle: (open: boolean) => void;
-  onCreateNote: (payload: { timeSec: number; text: string; slideTitle?: string; imageDataUrl?: string }) => Promise<LectureNote>;
+  onCreateNote: (payload: {
+    timeSec: number;
+    text: string;
+    slideTitle?: string;
+    courseName?: string;
+    teclId?: string;
+    teacherName?: string;
+    imageDataUrl?: string;
+  }) => Promise<LectureNote>;
   onUpdateNote: (noteId: string, text: string) => Promise<void>;
   onDeleteNote: (noteId: string) => Promise<void>;
   onExportMarkdown: (filename: string, content: string, imageNames?: string[]) => Promise<void>;
   onExportPdf: (filename: string, notes: LectureNote[]) => Promise<void>;
   onExportHtml: (filename: string, notes: LectureNote[]) => Promise<void>;
+  onExportSubtitles: (filename: string, content: string) => Promise<void>;
   onDownloadPdf: (file: CoursewareFile) => Promise<void>;
   onOfflineDownload: (opts: { viewMode: OfflineViewMode; quality: OfflineQuality }) => Promise<void>;
   onToast: (message: string, tone?: 'ok' | 'warn' | 'error') => void;
@@ -139,6 +150,7 @@ export class PlayerController {
   private miniProgressCb: ((pct: number, playing: boolean) => void) | null = null;
   private autoFocusNoteId: string | null = null;
   private noteSaveTimers = new Map<string, number>();
+  private suppressMediaPauseEvents = false;
 
   // Persistent media elements (never recreated on layout switch!)
   private videoPpt: HTMLVideoElement | null = null;
@@ -157,8 +169,12 @@ export class PlayerController {
     this.notes = [...opts.notes];
     this.duration = opts.detail.durationSec || 3301;
 
-    const saved = opts.progressMap[opts.detail.courId]?.positionSec ?? opts.detail.lastPlayTime ?? 0;
-    this.currentTime = saved > 0 && saved < this.duration - 15 ? saved : (opts.isDemo ? 18 * 60 + 24 : 0);
+    if (typeof opts.initialSeekSec === 'number' && Number.isFinite(opts.initialSeekSec) && opts.initialSeekSec >= 0) {
+      this.currentTime = Math.min(this.duration, opts.initialSeekSec);
+    } else {
+      const saved = opts.progressMap[opts.detail.courId]?.positionSec ?? opts.detail.lastPlayTime ?? 0;
+      this.currentTime = saved > 0 && saved < this.duration - 15 ? saved : (opts.isDemo ? 18 * 60 + 24 : 0);
+    }
 
     // Default tab: transcript if available, otherwise lectures
     this.sideTab = opts.transcript.length > 0 ? 'transcript' : 'lectures';
@@ -193,8 +209,8 @@ export class PlayerController {
       this.opts.container.querySelector('#pAudioMenu')?.classList.add('hidden');
       this.opts.container.querySelector('#pFitMenu')?.classList.add('hidden');
       this.opts.container.querySelector('#pEnhanceMenu')?.classList.add('hidden');
-      this.opts.container.querySelector('#pCropMenu')?.classList.add('hidden');
       this.opts.container.querySelector('#pExportMenu')?.classList.add('hidden');
+      this.opts.container.querySelector('#pExportSubMenu')?.classList.add('hidden');
     };
 
     this.mount();
@@ -280,9 +296,15 @@ export class PlayerController {
     this.togglePlay();
   }
 
+  public seekExternal(sec: number): void {
+    this.seekTo(sec);
+  }
+
   public attachMiniStage(slot: HTMLElement, onProgress?: (pct: number, playing: boolean) => void): void {
     this.inMiniMode = true;
     this.miniProgressCb = onProgress ?? null;
+    this.suppressMediaPauseEvents = true;
+    const wasPlaying = this.playing;
     window.removeEventListener('keydown', this.keyHandler);
     document.removeEventListener('click', this.docClickHandler);
 
@@ -300,8 +322,16 @@ export class PlayerController {
         target.classList.remove('absolute', 'opacity-0', 'pointer-events-none', 'w-px', 'h-px', 'object-cover', 'object-fill');
         target.classList.add('w-full', 'h-full', 'object-contain', 'bg-black');
         slot.appendChild(target);
+        if (wasPlaying) {
+          target.play().catch(() => { /* ignore */ });
+          requestAnimationFrame(() => {
+            if (this.inMiniMode && this.playing && target.paused) target.play().catch(() => { /* ignore */ });
+          });
+        }
       }
     }
+    this.playing = wasPlaying;
+    window.setTimeout(() => { this.suppressMediaPauseEvents = false; }, 120);
     this.emitMiniProgress();
   }
 
@@ -434,32 +464,11 @@ export class PlayerController {
                 : ''
             }
 
-            <!-- Free Zoom Popover (neutral UI 2.0 styling) -->
-            <div class="relative">
-              <button id="pCropBtn" type="button" class="inline-flex items-center gap-1 px-2.5 py-1 rounded-full text-[12px] font-medium transition-colors bg-surface-container text-fg-muted hover:text-fg" title="缩放画面">
-                ${icons.search(13)}
-                <span id="pCropBtnLabel">缩放</span>
-              </button>
-              <div id="pCropMenu" class="hidden ft-popover absolute top-9 right-0 w-[232px] rounded-2xl bg-surface-high border border-hairline shadow-xl p-2 z-40 space-y-1.5">
-                <div class="px-2 pt-0.5 text-[12px] text-fg-subtle leading-snug">
-                  双指缩放 · 拖动平移 · 双击还原
-                </div>
-                <div class="flex items-center justify-between gap-1 px-1.5 py-1 rounded-xl bg-surface-container">
-                  <button id="pZoomOutBtn" type="button" class="w-7 h-7 rounded-lg flex items-center justify-center text-fg hover:bg-surface-highest transition-colors" title="缩小">${icons.minus(13)}</button>
-                  <span id="pZoomReadout" class="text-[12px] font-mono tabular-nums text-fg font-medium min-w-[46px] text-center">100%</span>
-                  <button id="pZoomInBtn" type="button" class="w-7 h-7 rounded-lg flex items-center justify-center text-fg hover:bg-surface-highest transition-colors" title="放大">
-                    <span class="text-[15px] leading-none font-normal">+</span>
-                  </button>
-                  <button id="pZoomResetBtn" type="button" class="px-2 py-1 rounded-lg text-[12px] text-fg-muted hover:text-fg hover:bg-surface-highest transition-colors">还原</button>
-                </div>
-                <div class="h-px bg-hairline my-1"></div>
-                <div class="space-y-0.5">
-                  <button type="button" data-crop="custom" class="w-full px-2.5 py-1.5 rounded-lg text-left text-[12px] hover:bg-surface-highest text-fg font-medium flex items-center gap-2">${icons.crop(13)}<span>框选放大区域...</span></button>
-                  <button type="button" data-crop="left55" class="w-full px-2.5 py-1.5 rounded-lg text-left text-[12px] hover:bg-surface-highest text-fg-muted">左半屏放大（左 55%）</button>
-                  <button type="button" data-crop="right55" class="w-full px-2.5 py-1.5 rounded-lg text-left text-[12px] hover:bg-surface-highest text-fg-muted">右半屏放大（右 55%）</button>
-                </div>
-              </div>
-            </div>
+            <!-- Direct 1-Click Free Zoom Button -->
+            <button id="pCropBtn" type="button" class="ft-press inline-flex items-center gap-1 px-2.5 py-1 rounded-full text-[12px] font-medium bg-surface-container text-fg-muted hover:text-fg" title="框选任意区域放大（也可双指捏合缩放）">
+              ${icons.crop(13)}
+              <span id="pCropBtnLabel">自由缩放</span>
+            </button>
 
             <!-- Sidebar Toggle -->
             <button id="pSidebarToggle" type="button" class="w-8 h-8 rounded-full flex items-center justify-center text-fg-muted hover:text-fg hover:bg-surface-high transition-colors" title="收起/展开侧边栏">
@@ -594,24 +603,24 @@ export class PlayerController {
                       <span>人声增强</span>
                     </button>
 
-                    <!-- Real-Time WebGL2 AMD FidelityFX CAS Sharpening Popover -->
+                    <!-- 2-Pass Retina WebGL2 Super-Resolution Popover -->
                     <div class="relative">
                       <button id="pEnhanceBtn" type="button" class="px-2 py-1 rounded-md text-[12px] transition-colors whitespace-nowrap ${
                         this.enhanceLevel === 'off'
                           ? 'text-fg-muted hover:text-fg hover:bg-surface-high'
                           : 'bg-secondary-container text-primary font-medium'
-                      }" title="WebGL2 AMD CAS 显卡实时锐化（真正增强边缘清晰度）">
-                        <span id="pEnhanceLabel">${this.enhanceLevel === 'text' ? '锐化·文字' : this.enhanceLevel === 'strong' ? '锐化·板书' : '锐化'}</span>
+                      }" title="WebGL2 双通道超分（Catmull-Rom Bicubic + AMD RCAS）">
+                        <span id="pEnhanceLabel">${this.enhanceLevel === 'text' ? '超分·清晰' : this.enhanceLevel === 'strong' ? '超分·板书' : '超分'}</span>
                       </button>
-                      <div id="pEnhanceMenu" class="hidden ft-popover-up absolute bottom-9 right-0 w-[232px] rounded-xl bg-surface-high border border-hairline shadow-xl p-1.5 z-40 space-y-0.5">
+                      <div id="pEnhanceMenu" class="hidden ft-popover-up absolute bottom-9 right-0 w-[244px] rounded-xl bg-surface-high border border-hairline shadow-xl p-1.5 z-40 space-y-0.5">
                         <div class="px-2 pt-1 pb-1 text-[12px] text-fg-subtle leading-snug">
-                          使用 WebGL2 AMD CAS 显卡算法实时增强文字与板书边缘
+                          双通道显卡渲染：Bicubic 放大至 Retina 分辨率 + AMD RCAS 抗振铃锐化
                         </div>
                         ${(
                           [
-                            ['off', '关闭（原画直出）'],
-                            ['text', '文字锐化（推荐 PPT）'],
-                            ['strong', '板书增强（黑板公式）'],
+                            ['off', '关闭（原画）'],
+                            ['text', '清晰超分（推荐 PPT / 文字）'],
+                            ['strong', '板书去雾增强（黑板公式）'],
                           ] as Array<[EnhanceLevel, string]>
                         )
                           .map(
@@ -950,7 +959,7 @@ export class PlayerController {
         }
       });
       v.addEventListener('pause', () => {
-        if (!this.destroyed && this.playing) {
+        if (!this.destroyed && this.playing && !this.suppressMediaPauseEvents) {
           this.playing = false;
           this.updatePlayIcon();
         }
@@ -1062,14 +1071,18 @@ export class PlayerController {
       slot.innerHTML = `<div class="text-[13px] text-fg-muted">暂无可用视频流</div>`;
       return;
     }
-    // Move existing <video> element without destroying/reloading it!
+    // Move existing <video> element without destroying/reloading or firing unnecessary pause!
     if (target.parentElement !== slot) {
-      slot.innerHTML = '';
+      for (const child of [...slot.children]) {
+        if (child !== target) child.remove();
+      }
       slot.appendChild(target);
     }
   }
 
   private applyLayout(): void {
+    const wasPlaying = this.playing;
+    this.suppressMediaPauseEvents = true;
     const c = this.opts.container;
     const primary = c.querySelector<HTMLElement>('#pPrimarySlot')!;
     const secondary = c.querySelector<HTMLElement>('#pSecondarySlot')!;
@@ -1146,7 +1159,7 @@ export class PlayerController {
         : 'transparent';
     });
 
-    // Pause hidden non-audio streams to eliminate decode contention & speed-change stutter
+    // Pause hidden non-audio streams & keep visible streams smoothly playing without pausing!
     if (!this.opts.isDemo) {
       const activeSet = new Set(this.getActiveVideos());
       const master = this.getMasterVideo();
@@ -1156,14 +1169,28 @@ export class PlayerController {
             try { v.currentTime = master.currentTime; } catch { /* ignore */ }
           }
           if (Math.abs(v.playbackRate - this.speed) > 0.01) v.playbackRate = this.speed;
-          if (this.playing && v.paused) v.play().catch(() => { /* ignore */ });
+          if (wasPlaying) {
+            if (this.audioEnhance && v === master) this.vocalEnhancer.resumeIfNeeded();
+            v.play().catch(() => { /* ignore */ });
+          }
         } else if (!v.paused) {
           v.pause();
         }
       }
+      if (wasPlaying) {
+        requestAnimationFrame(() => {
+          if (this.destroyed || !this.playing) return;
+          for (const v of this.getActiveVideos()) {
+            if (v.paused) v.play().catch(() => { /* ignore */ });
+          }
+        });
+      }
     }
 
+    this.playing = wasPlaying;
+    this.updatePlayIcon();
     this.applyZoomTransform();
+    window.setTimeout(() => { this.suppressMediaPauseEvents = false; }, 120);
   }
 
   private swapScreens(): void {
@@ -1284,8 +1311,10 @@ export class PlayerController {
   private setVolume(vol: number, muted: boolean): void {
     this.volume = vol;
     this.muted = muted;
+    // Instant 0ms mute/unmute on Web Audio masterGain node
+    this.vocalEnhancer.setMuted(muted);
     for (const v of this.getAllVideos()) {
-      v.volume = vol;
+      v.volume = muted ? 0 : vol;
       v.muted = muted || (v !== this.getMediaEl(this.audioRole));
     }
     const muteBtn = this.opts.container.querySelector('#pMuteBtn');
@@ -1456,14 +1485,25 @@ export class PlayerController {
             this.opts.transcript.length > 0
               ? `<div class="flex items-center justify-between gap-2 px-0.5">
                   <span class="text-[12px] text-fg-subtle tabular-nums">共 ${this.opts.transcript.length} 条</span>
-                  <div class="flex items-center gap-1.5">
-                    <button id="pCopySubPlainBtn" type="button" class="inline-flex items-center gap-1 px-2.5 py-1 rounded-full text-[12px] bg-surface-container text-fg-muted hover:text-fg hover:bg-surface-high transition-colors">
+                  <div class="flex items-center gap-1">
+                    <button id="pCopySubPlainBtn" type="button" class="inline-flex items-center gap-1 px-2 py-1 rounded-full text-[12px] bg-surface-container text-fg-muted hover:text-fg hover:bg-surface-high transition-colors">
                       ${icons.copy(12)}
-                      <span>复制全部</span>
+                      <span>复制</span>
                     </button>
-                    <button id="pCopySubTimeBtn" type="button" class="inline-flex items-center gap-1 px-2.5 py-1 rounded-full text-[12px] bg-surface-container text-fg-muted hover:text-fg hover:bg-surface-high transition-colors">
-                      <span>带时间复制</span>
+                    <button id="pCopySubTimeBtn" type="button" class="inline-flex items-center gap-1 px-2 py-1 rounded-full text-[12px] bg-surface-container text-fg-muted hover:text-fg hover:bg-surface-high transition-colors">
+                      <span>带时间</span>
                     </button>
+                    <div class="relative">
+                      <button id="pExportSubBtn" type="button" class="ft-press inline-flex items-center gap-0.5 px-2 py-1 rounded-full text-[12px] bg-surface-container text-primary hover:bg-surface-high font-medium">
+                        <span>导出</span>
+                        ${icons.chevronDown(12)}
+                      </button>
+                      <div id="pExportSubMenu" class="hidden ft-popover absolute right-0 top-8 w-[216px] rounded-2xl bg-surface-high border border-hairline shadow-xl p-1.5 z-40 space-y-0.5">
+                        <button type="button" data-sub-exp="srt" class="w-full px-3 py-2 rounded-xl text-left hover:bg-surface-highest text-[12px] font-medium text-primary">导出 .srt 字幕文件</button>
+                        <button type="button" data-sub-exp="txt-time" class="w-full px-3 py-2 rounded-xl text-left hover:bg-surface-highest text-[12px] text-fg">导出 .txt（带时间戳）</button>
+                        <button type="button" data-sub-exp="txt" class="w-full px-3 py-2 rounded-xl text-left hover:bg-surface-highest text-[12px] text-fg-muted">导出 .txt（纯文本）</button>
+                      </div>
+                    </div>
                   </div>
                 </div>`
               : ''
@@ -1512,6 +1552,28 @@ export class PlayerController {
       };
       body.querySelector('#pCopySubPlainBtn')?.addEventListener('click', () => copyAll(false));
       body.querySelector('#pCopySubTimeBtn')?.addEventListener('click', () => copyAll(true));
+
+      const subExpBtn = body.querySelector('#pExportSubBtn');
+      const subExpMenu = body.querySelector('#pExportSubMenu');
+      subExpBtn?.addEventListener('click', (e) => {
+        e.stopPropagation();
+        subExpMenu?.classList.toggle('hidden');
+      });
+      body.querySelectorAll<HTMLButtonElement>('[data-sub-exp]').forEach((btn) => {
+        btn.addEventListener('click', () => {
+          subExpMenu?.classList.add('hidden');
+          const mode = btn.dataset.subExp;
+          const base = `${safeFilename(this.opts.detail.subjName || this.opts.course.subjName)}_${safeFilename(this.opts.detail.title)}`;
+          if (mode === 'srt') {
+            const src = this.opts.subtitleCues.length > 0 ? this.opts.subtitleCues : this.opts.transcript;
+            void this.opts.onExportSubtitles(`${base}.srt`, formatTranscriptAsSrt(src));
+          } else if (mode === 'txt-time') {
+            void this.opts.onExportSubtitles(`${base}_字幕.txt`, formatTranscriptForCopy(this.opts.transcript, true));
+          } else {
+            void this.opts.onExportSubtitles(`${base}_字幕.txt`, formatTranscriptForCopy(this.opts.transcript, false));
+          }
+        });
+      });
 
       this.renderTranscriptListOnly();
       this.bindQuickNoteComposer(body);
@@ -1748,6 +1810,9 @@ export class PlayerController {
         timeSec: Math.round(this.currentTime),
         text: txt,
         slideTitle: this.opts.detail.title,
+        courseName: this.opts.detail.subjName || this.opts.course.subjName,
+        teclId: this.opts.course.teclId,
+        teacherName: this.opts.detail.teacherName || this.opts.course.teacNames,
       });
       this.notes.unshift(note);
       this.sideTab = 'notes';
@@ -1850,6 +1915,9 @@ export class PlayerController {
       timeSec: Math.round(this.currentTime),
       text: '',
       slideTitle: this.opts.detail.title,
+      courseName: this.opts.detail.subjName || this.opts.course.subjName,
+      teclId: this.opts.course.teclId,
+      teacherName: this.opts.detail.teacherName || this.opts.course.teacNames,
       imageDataUrl,
     });
     this.notes.unshift(note);
@@ -2017,52 +2085,18 @@ export class PlayerController {
       this.opts.onToast(this.audioEnhance ? '已开启人声增强' : '已关闭人声增强');
     });
 
-    // Free Zoom & Region Split Popover
+    // Direct 1-Click Free Zoom: inactive -> immediately start drag-box selection; active -> immediately reset!
     const cropBtn = c.querySelector<HTMLButtonElement>('#pCropBtn');
-    const cropMenu = c.querySelector('#pCropMenu');
     cropBtn?.addEventListener('click', (e) => {
       e.stopPropagation();
-      cropMenu?.classList.toggle('hidden');
-      c.querySelector('#pFitMenu')?.classList.add('hidden');
-      c.querySelector('#pEnhanceMenu')?.classList.add('hidden');
-      c.querySelector('#pSpeedMenu')?.classList.add('hidden');
-      c.querySelector('#pAudioMenu')?.classList.add('hidden');
-    });
-    c.querySelector('#pZoomOutBtn')?.addEventListener('click', (e) => {
-      e.stopPropagation();
-      this.setZoom(this.zoom - 0.25);
-    });
-    c.querySelector('#pZoomInBtn')?.addEventListener('click', (e) => {
-      e.stopPropagation();
-      this.setZoom(this.zoom + 0.25);
-    });
-    c.querySelector('#pZoomResetBtn')?.addEventListener('click', (e) => {
-      e.stopPropagation();
-      this.resetZoomAndCrop();
-    });
-    c.querySelectorAll<HTMLButtonElement>('[data-crop]').forEach((btn) => {
-      btn.addEventListener('click', () => {
-        const mode = btn.dataset.crop || 'off';
-        cropMenu?.classList.add('hidden');
-        if (mode === 'left55') {
-          this.cropMode = 'left55';
-          this.customCrop = null;
-          this.applyVideoFitAndEnhance();
-          this.applyZoomTransform();
-          this.opts.onToast('已放大左半屏区域');
-        } else if (mode === 'right55') {
-          this.cropMode = 'custom';
-          this.customCrop = { x: 0.45, y: 0, w: 0.55, h: 1 };
-          this.applyVideoFitAndEnhance();
-          this.applyZoomTransform();
-          this.opts.onToast('已放大右半屏区域');
-        } else if (mode === 'custom') {
-          this.startInteractiveCrop();
-        }
-      });
+      if (this.zoom > 1.01 || this.cropMode !== 'off') {
+        this.resetZoomAndCrop();
+      } else {
+        this.startInteractiveCrop();
+      }
     });
 
-    // GPU Sharpening / Super-Resolution Popover
+    // 2-Pass Retina GPU Super-Resolution Popover
     const enhBtn = c.querySelector<HTMLButtonElement>('#pEnhanceBtn');
     const enhMenu = c.querySelector('#pEnhanceMenu');
     enhBtn?.addEventListener('click', (e) => {
@@ -2071,7 +2105,6 @@ export class PlayerController {
       c.querySelector('#pFitMenu')?.classList.add('hidden');
       c.querySelector('#pSpeedMenu')?.classList.add('hidden');
       c.querySelector('#pAudioMenu')?.classList.add('hidden');
-      c.querySelector('#pCropMenu')?.classList.add('hidden');
     });
     c.querySelectorAll<HTMLButtonElement>('[data-enhance]').forEach((btn) => {
       btn.addEventListener('click', () => {
@@ -2079,7 +2112,7 @@ export class PlayerController {
         this.enhanceLevel = lv;
         this.applyVideoFitAndEnhance();
         const lbl = c.querySelector('#pEnhanceLabel');
-        if (lbl) lbl.textContent = lv === 'text' ? '锐化·文字' : lv === 'strong' ? '锐化·板书' : '锐化';
+        if (lbl) lbl.textContent = lv === 'text' ? '超分·清晰' : lv === 'strong' ? '超分·板书' : '超分';
         const enhBtn = c.querySelector<HTMLButtonElement>('#pEnhanceBtn');
         if (enhBtn) {
           enhBtn.className = `px-2 py-1 rounded-md text-[12px] transition-colors whitespace-nowrap ${
@@ -2098,7 +2131,7 @@ export class PlayerController {
         });
         c.querySelector('#pEnhanceMenu')?.classList.add('hidden');
         this.opts.onEnhanceChange(lv);
-        this.opts.onToast(lv === 'text' ? '已开启 WebGL2 文字锐化' : lv === 'strong' ? '已开启 WebGL2 板书增强' : '已关闭实时锐化');
+        this.opts.onToast(lv === 'text' ? '已开启清晰超分（Bicubic + RCAS）' : lv === 'strong' ? '已开启板书去雾增强' : '已关闭实时超分');
       });
     });
 
@@ -2495,7 +2528,6 @@ export class PlayerController {
     const primary = this.opts.container.querySelector<HTMLElement>('#pPrimarySlot');
     const cropBtn = this.opts.container.querySelector<HTMLButtonElement>('#pCropBtn');
     const cropLbl = this.opts.container.querySelector<HTMLElement>('#pCropBtnLabel');
-    const readout = this.opts.container.querySelector<HTMLElement>('#pZoomReadout');
     if (!primary || !stage) return;
 
     if (this.zoom > 1.01) {
@@ -2516,14 +2548,14 @@ export class PlayerController {
     const isCropped = this.cropMode !== 'off';
     const isActive = isZoomed || isCropped;
 
-    if (readout) readout.textContent = `${Math.round(this.zoom * 100)}%`;
     if (cropLbl) {
-      cropLbl.textContent = isZoomed ? `${this.zoom.toFixed(1)}×` : isCropped ? '已放大' : '缩放';
+      cropLbl.textContent = isZoomed ? `${this.zoom.toFixed(1)}× · 还原` : isCropped ? '还原画面' : '自由缩放';
     }
     if (cropBtn) {
-      cropBtn.className = `inline-flex items-center gap-1 px-2.5 py-1 rounded-full text-[12px] font-medium transition-colors ${
+      cropBtn.className = `ft-press inline-flex items-center gap-1 px-2.5 py-1 rounded-full text-[12px] font-medium ${
         isActive ? 'text-fg shadow-sm' : 'bg-surface-container text-fg-muted hover:text-fg'
       }`;
+      cropBtn.title = isActive ? '点击或按 Esc 还原画面' : '框选任意区域放大（也可双指捏合缩放）';
       if (isActive) {
         cropBtn.style.background =
           this.opts.resolvedTheme === 'dark' ? 'var(--surface-highest)' : 'var(--surface-lowest)';

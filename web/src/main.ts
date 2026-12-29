@@ -4,6 +4,7 @@ import type {
   CourseItem,
   FavoriteLectureEntry,
   LectureItem,
+  LectureNote,
   NavSection,
   OfflineRecord,
   TermInfo,
@@ -20,6 +21,7 @@ import {
   exportMarkdownFile,
   exportNotesHtmlFile,
   exportNotesPdfFile,
+  exportTextFile,
   getAiSummary,
   getAllTermsCourseList,
   getCourseList,
@@ -33,8 +35,10 @@ import {
   getTerms,
   getTranscriptData,
   getVodDetail,
+  loadAllNotes,
   loadNotes,
   loadPrefs,
+  openOfflineFolder,
   pauseOfflineDownload,
   removeOfflineRecord,
   resumeOfflineDownload,
@@ -43,6 +47,7 @@ import {
   startOfflineDownload,
   updateNote,
 } from './services/api.ts';
+import { safeFilename } from './utils/format.ts';
 import { icons } from './components/icons.ts';
 import { MAX_WATCH_HISTORY, pruneWatchHistory } from './utils/sync.ts';
 import {
@@ -80,6 +85,9 @@ class FeitianApp {
   private nav: NavSection = 'courses';
   private favGroupMode: 'course' | 'time' = 'course';
   private favCourseFilter = 'ALL';
+  private allNotes: LectureNote[] = [];
+  private notesGroupMode: 'course' | 'time' = 'course';
+  private notesCourseFilter = 'ALL';
   private searchQuery = '';
   private homeLoading = false;
   private player: PlayerController | null = null;
@@ -255,6 +263,7 @@ class FeitianApp {
       const [offline, srvHist] = await Promise.all([getOfflineRecords(), getRecentWatchRecords()]);
       this.offlineRecords = offline;
       this.serverHistory = srvHist;
+      void this.refreshAllNotes();
       this.screen = 'home';
       this.render();
       if (this.selectedTermId) {
@@ -282,6 +291,7 @@ class FeitianApp {
       this.prefs.favorites = ['demo-dlcp', 'demo-aero'];
     }
     this.courses = DEMO_COURSES.filter((c) => c.acteId === this.selectedTermId);
+    this.allNotes = DEMO_NOTES.map((n) => ({ ...n, courseName: this.courses[0]?.subjName || '演示课程', teclId: this.courses[0]?.teclId, teacherName: this.courses[0]?.teacNames }));
     this.screen = 'home';
     this.render();
     if (openPlayer && this.courses[0]) {
@@ -588,11 +598,33 @@ class FeitianApp {
     return [...map.values()].sort((a, b) => b.updatedAt - a.updatedAt).slice(0, MAX_WATCH_HISTORY);
   }
 
+  private async refreshAllNotes(): Promise<void> {
+    if (this.isDemo) return;
+    const rawNotes = await loadAllNotes();
+    this.allNotes = rawNotes.map((n) => {
+      if (n.courseName) return n;
+      const hist = this.prefs.watchProgress[n.courId] || this.serverHistory.find((h) => h.courId === n.courId);
+      const fav = this.prefs.favoriteLectures.find((f) => f.courId === n.courId);
+      const off = this.offlineRecords.find((o) => o.courId === n.courId);
+      return {
+        ...n,
+        courseName: hist?.courseName || fav?.courseName || off?.courseName || '未分类课程',
+        teclId: n.teclId || hist?.teclId || fav?.teclId || off?.teclId,
+        teacherName: n.teacherName || hist?.teacherName || fav?.teacherName || off?.teacherName,
+      };
+    });
+    if (this.screen === 'home' && this.nav === 'notes') {
+      const homeSlot = this.homeLayer.querySelector<HTMLElement>('#homeSlot');
+      if (homeSlot) this.refreshHomeMainOnly(homeSlot);
+    }
+  }
+
   private async openCourse(
     course: CourseItem,
     preferredCourId?: string,
     offlineLocalUrl?: string,
-    offlineSecondaryUrl?: string
+    offlineSecondaryUrl?: string,
+    initialSeekSec?: number
   ): Promise<void> {
     // 0ms Instant Resume when re-entering the EXACT same video!
     const targetCandidate = preferredCourId || course.lastCourId || course.latestCourId;
@@ -609,6 +641,9 @@ class FeitianApp {
       } else {
         this.showPlayerLayer();
         this.player.resumeFromBackground();
+      }
+      if (typeof initialSeekSec === 'number' && Number.isFinite(initialSeekSec)) {
+        this.player.seekExternal(initialSeekSec);
       }
       this.player.updateBookmarkState(
         this.prefs.favoriteLectures.some((f) => f.courId === this.activeCourId),
@@ -631,7 +666,7 @@ class FeitianApp {
         const lectures = getDemoLectures(course);
         const lecture = lectures.find((l) => l.courId === preferredCourId) ?? lectures[0];
         const detail = getDemoVodDetail(course, lecture);
-        this.mountPlayer(course, lectures, detail, DEMO_TRANSCRIPT, DEMO_TRANSCRIPT, DEMO_HEATMAP, DEMO_NOTES, DEMO_SUMMARY, DEMO_COURSEWARE, offlineLocalUrl, offlineSecondaryUrl);
+        this.mountPlayer(course, lectures, detail, DEMO_TRANSCRIPT, DEMO_TRANSCRIPT, DEMO_HEATMAP, DEMO_NOTES, DEMO_SUMMARY, DEMO_COURSEWARE, offlineLocalUrl, offlineSecondaryUrl, initialSeekSec);
         return;
       }
 
@@ -658,7 +693,7 @@ class FeitianApp {
         getCourseware(targetCourId),
       ]);
 
-      this.mountPlayer(course, lectures, detail, trData.paragraphs, trData.cues, heatmap, notes, summary, courseware, offlineLocalUrl, offlineSecondaryUrl);
+      this.mountPlayer(course, lectures, detail, trData.paragraphs, trData.cues, heatmap, notes, summary, courseware, offlineLocalUrl, offlineSecondaryUrl, initialSeekSec);
 
       this.keepAliveTimer = window.setInterval(() => {
         void sendKeepAlive(targetCourId);
@@ -688,7 +723,8 @@ class FeitianApp {
     summary: Awaited<ReturnType<typeof getAiSummary>>,
     courseware: Awaited<ReturnType<typeof getCourseware>>,
     offlineLocalUrl?: string,
-    offlineSecondaryUrl?: string
+    offlineSecondaryUrl?: string,
+    initialSeekSec?: number
   ): void {
     const existingFav = this.prefs.favoriteLectures.find((f) => f.courId === detail.courId);
     this.activeCourId = detail.courId;
@@ -714,6 +750,7 @@ class FeitianApp {
       initialSpeed: this.prefs.defaultSpeed,
       initialSubtitles: this.prefs.subtitleEnabled,
       initialSidebarOpen: this.prefs.sidebarOpen,
+      initialSeekSec,
       progressMap: this.prefs.watchProgress,
       offlineLocalUrl,
       offlineSecondaryUrl,
@@ -807,13 +844,18 @@ class FeitianApp {
         void savePrefs(this.prefs);
       },
       onCreateNote: async (payload) => {
-        return createNote(detail.courId, payload);
+        const note = await createNote(detail.courId, payload);
+        void this.refreshAllNotes();
+        return note;
       },
       onUpdateNote: async (noteId, text) => {
         await updateNote(detail.courId, noteId, text);
+        const existing = this.allNotes.find((n) => n.id === noteId);
+        if (existing) existing.text = text;
       },
       onDeleteNote: async (noteId) => {
         await deleteNote(detail.courId, noteId);
+        this.allNotes = this.allNotes.filter((n) => n.id !== noteId);
       },
       onExportMarkdown: async (filename, content, imageNames) => {
         const hasImgs = Array.isArray(imageNames) && imageNames.length > 0;
@@ -841,6 +883,14 @@ class FeitianApp {
         });
         if (saved) this.toast('已导出单文件网页笔记');
         else this.toast('HTML 导出失败或已取消', 'warn');
+      },
+      onExportSubtitles: async (filename, content) => {
+        if (!content.trim()) {
+          this.toast('暂无可导出的字幕内容', 'warn');
+          return;
+        }
+        const saved = await exportTextFile(filename, content, '导出字幕文件');
+        if (saved) this.toast('字幕文件已导出');
       },
       onDownloadPdf: async (file) => {
         if (this.isDemo) {
@@ -912,6 +962,9 @@ class FeitianApp {
       favoriteLectures: this.prefs.favoriteLectures,
       favGroupMode: this.favGroupMode,
       favCourseFilter: this.favCourseFilter,
+      allNotes: this.allNotes,
+      notesGroupMode: this.notesGroupMode,
+      notesCourseFilter: this.notesCourseFilter,
       courseRemarks: this.prefs.courseRemarks,
       offlineRecords: this.offlineRecords,
       searchQuery: this.searchQuery,
@@ -1051,6 +1104,70 @@ class FeitianApp {
           };
         void this.openCourse(matchedCourse, rec.courId, rec.localUrl, rec.secondaryLocalUrl);
       },
+      onOpenOfflineFolder: (fileName?: string) => {
+        void openOfflineFolder(fileName).then((ok) => {
+          if (!ok) this.toast('无法打开缓存文件夹', 'warn');
+        });
+      },
+      onNotesGroupModeChange: (mode: 'course' | 'time') => {
+        this.notesGroupMode = mode;
+        const homeSlot = this.homeLayer.querySelector<HTMLElement>('#homeSlot');
+        if (homeSlot) this.refreshHomeMainOnly(homeSlot);
+      },
+      onNotesCourseFilterChange: (courseName: string) => {
+        this.notesCourseFilter = courseName;
+        const homeSlot = this.homeLayer.querySelector<HTMLElement>('#homeSlot');
+        if (homeSlot) this.refreshHomeMainOnly(homeSlot);
+      },
+      onUpdateGlobalNote: (courId: string, noteId: string, text: string) => {
+        void updateNote(courId, noteId, text);
+      },
+      onDeleteGlobalNote: (courId: string, noteId: string) => {
+        void deleteNote(courId, noteId).then(() => {
+          this.allNotes = this.allNotes.filter((n) => n.id !== noteId);
+          const homeSlot = this.homeLayer.querySelector<HTMLElement>('#homeSlot');
+          if (homeSlot) this.refreshHomeMainOnly(homeSlot);
+          this.toast('已删除该条笔记');
+        });
+      },
+      onJumpToNote: (note: LectureNote) => {
+        const matchedCourse: CourseItem =
+          this.courses.find((c) => c.teclId && c.teclId === note.teclId) ??
+          this.courses.find((c) => note.courseName && c.subjName === note.courseName) ?? {
+            teclId: note.teclId || '',
+            latestCourId: note.courId,
+            subjName: note.courseName || '课程回放',
+            teacNames: note.teacherName || '',
+            clroName: '',
+            acteId: this.selectedTermId,
+            courTimes: 1,
+            courPlayCount: 0,
+            hasAiTranscript: false,
+            hasPptSlice: false,
+            coverSeed: 0,
+            updateTime: '',
+            watchedLectures: 0,
+            lastProgressSec: note.timeSec,
+            lastDurationSec: 0,
+            lastLectureTitle: note.slideTitle || '',
+            lastCourId: note.courId,
+          };
+        const offRec = this.offlineRecords.find((r) => r.courId === note.courId && r.status === 'done');
+        void this.openCourse(matchedCourse, note.courId, offRec?.localUrl, offRec?.secondaryLocalUrl, note.timeSec);
+      },
+      onExportCourseNotesPdf: (courseName: string, notes: LectureNote[]) => {
+        const teacherName = notes.find((n) => n.teacherName)?.teacherName || '';
+        const fname = `${safeFilename(courseName)}_笔记汇总.pdf`;
+        void exportNotesPdfFile({
+          filename: fname,
+          courseName,
+          lectureTitle: '笔记汇总',
+          teacherName,
+          notes,
+        }).then((saved) => {
+          if (saved) this.toast(`已导出《${courseName}》PDF 笔记`);
+        });
+      },
       onPauseOffline: (courId: string) => {
         void pauseOfflineDownload(courId).then((rec) => {
           if (rec) {
@@ -1125,6 +1242,7 @@ class FeitianApp {
         onSelectNav: (nav) => {
           this.nav = nav;
           this.searchQuery = '';
+          if (nav === 'notes') void this.refreshAllNotes();
           this.render();
         },
         onCycleTheme: () => this.cycleTheme(),

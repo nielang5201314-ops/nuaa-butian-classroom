@@ -831,6 +831,30 @@ export async function savePrefs(prefs: AppPrefs): Promise<void> {
   }
 }
 
+export async function loadAllNotes(): Promise<LectureNote[]> {
+  try {
+    const data = await fetchJson<{ notes?: LectureNote[] }>('/local/notes');
+    return Array.isArray(data.notes) ? data.notes : [];
+  } catch {
+    const all: LectureNote[] = [];
+    try {
+      for (let i = 0; i < localStorage.length; i++) {
+        const k = localStorage.key(i);
+        if (k && k.startsWith('feitian_notes_')) {
+          const raw = localStorage.getItem(k);
+          if (raw) {
+            const arr = JSON.parse(raw) as LectureNote[];
+            if (Array.isArray(arr)) all.push(...arr);
+          }
+        }
+      }
+    } catch {
+      // ignore
+    }
+    return all.sort((a, b) => (b.createdAt || 0) - (a.createdAt || 0));
+  }
+}
+
 export async function loadNotes(courId: string): Promise<LectureNote[]> {
   try {
     const data = await fetchJson<{ notes?: LectureNote[] }>(`/local/notes/${encodeURIComponent(courId)}`);
@@ -847,7 +871,15 @@ export async function loadNotes(courId: string): Promise<LectureNote[]> {
 
 export async function createNote(
   courId: string,
-  payload: { timeSec: number; text: string; slideTitle?: string; imageDataUrl?: string }
+  payload: {
+    timeSec: number;
+    text: string;
+    slideTitle?: string;
+    courseName?: string;
+    teclId?: string;
+    teacherName?: string;
+    imageDataUrl?: string;
+  }
 ): Promise<LectureNote> {
   try {
     const data = await fetchJson<{ note: LectureNote }>(`/local/notes/${encodeURIComponent(courId)}`, {
@@ -859,6 +891,9 @@ export async function createNote(
     const note: LectureNote = {
       id: `note-${Date.now()}`,
       courId,
+      teclId: payload.teclId,
+      courseName: payload.courseName,
+      teacherName: payload.teacherName,
       timeSec: payload.timeSec,
       text: payload.text,
       slideTitle: payload.slideTitle,
@@ -902,6 +937,48 @@ export async function deleteNote(courId: string, noteId: string): Promise<void> 
     const existing = await loadNotes(courId);
     const filtered = existing.filter((n) => n.id !== noteId);
     localStorage.setItem(`feitian_notes_${courId}`, JSON.stringify(filtered));
+  }
+}
+
+export async function exportTextFile(
+  filename: string,
+  content: string,
+  title = '导出字幕文件'
+): Promise<boolean> {
+  try {
+    const res = await fetch('/local/export-text', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ filename, content, title }),
+    });
+    if (res.ok) {
+      const d = (await res.json()) as { saved?: boolean };
+      return Boolean(d.saved);
+    }
+  } catch {
+    // Fallback browser download
+  }
+  const blob = new Blob([content], { type: 'text/plain;charset=utf-8' });
+  const a = document.createElement('a');
+  a.href = URL.createObjectURL(blob);
+  a.download = filename;
+  a.click();
+  setTimeout(() => URL.revokeObjectURL(a.href), 1000);
+  return true;
+}
+
+export async function openOfflineFolder(fileName?: string): Promise<boolean> {
+  try {
+    const res = await fetch('/local/offline/open-folder', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(fileName ? { fileName } : {}),
+    });
+    if (!res.ok) return false;
+    const d = (await res.json()) as { ok?: boolean };
+    return Boolean(d.ok);
+  } catch {
+    return false;
   }
 }
 

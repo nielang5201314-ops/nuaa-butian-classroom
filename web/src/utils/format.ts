@@ -146,6 +146,28 @@ export function formatTranscriptForCopy(lines: TranscriptLine[], includeTimestam
   return lines.map((l) => l.text.trim()).join('\n');
 }
 
+export function formatSrtTimestamp(ms: number): string {
+  const safe = Math.max(0, Math.round(Number.isFinite(ms) ? ms : 0));
+  const h = Math.floor(safe / 3_600_000);
+  const m = Math.floor((safe % 3_600_000) / 60_000);
+  const s = Math.floor((safe % 60_000) / 1000);
+  const rem = safe % 1000;
+  return `${String(h).padStart(2, '0')}:${String(m).padStart(2, '0')}:${String(s).padStart(2, '0')},${String(rem).padStart(3, '0')}`;
+}
+
+export function formatTranscriptAsSrt(lines: TranscriptLine[]): string {
+  if (!lines.length) return '';
+  const blocks: string[] = [];
+  lines.forEach((line, idx) => {
+    const startMs = Math.max(0, Math.round(line.bgMs));
+    const endMs = line.edMs > startMs ? Math.round(line.edMs) : startMs + 2500;
+    const text = line.text.trim();
+    if (!text) return;
+    blocks.push(`${idx + 1}\n${formatSrtTimestamp(startMs)} --> ${formatSrtTimestamp(endMs)}\n${text}`);
+  });
+  return blocks.join('\n\n') + (blocks.length ? '\n' : '');
+}
+
 export function hashString(str: string): number {
   let h = 2166136261;
   for (let i = 0; i < str.length; i++) {

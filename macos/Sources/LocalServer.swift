@@ -240,6 +240,12 @@ final class LocalServer {
             }
         }
 
+        if path == "/local/notes" && method == "GET" {
+            let notes = StorageManager.shared.listAllNotes()
+            sendJSON(fd: fd, status: 200, obj: ["notes": notes])
+            return
+        }
+
         if path.hasPrefix("/local/notes/") {
             let courId = String(path.dropFirst("/local/notes/".count)).removingPercentEncoding ?? ""
             if method == "GET" {
@@ -286,6 +292,27 @@ final class LocalServer {
                 return
             }
             sendRaw(fd: fd, status: 200, contentType: "image/png", body: data)
+            return
+        }
+
+        if path == "/local/export-text" && method == "POST" {
+            guard let obj = (try? JSONSerialization.jsonObject(with: body)) as? [String: Any],
+                  let filename = obj["filename"] as? String,
+                  let content = obj["content"] as? String else {
+                sendJSON(fd: fd, status: 400, obj: ["error": "invalid payload"])
+                return
+            }
+            let title = (obj["title"] as? String) ?? "导出文件"
+            let saved = StorageManager.shared.saveTextFileWithPanel(defaultName: filename, content: content, title: title)
+            sendJSON(fd: fd, status: 200, obj: ["saved": saved])
+            return
+        }
+
+        if path == "/local/offline/open-folder" && method == "POST" {
+            let obj = (try? JSONSerialization.jsonObject(with: body)) as? [String: Any]
+            let fileName = obj?["fileName"] as? String
+            let ok = StorageManager.shared.openOfflineFolder(fileName: fileName)
+            sendJSON(fd: fd, status: 200, obj: ["ok": ok])
             return
         }
 

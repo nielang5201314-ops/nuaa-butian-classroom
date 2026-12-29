@@ -7,6 +7,7 @@
  *   - Low-pass 9.5 kHz: removes metallic mic hiss
  *   - Soft compressor + 2.05× (+6.2 dB) makeup gain: lifts quiet voice audibly
  *   - Brickwall safety limiter: prevents clipping on sudden loud bursts
+ *   - Dedicated masterGain node: guarantees instantaneous 0ms mute/unmute!
  */
 
 export class VocalEnhancer {
@@ -15,7 +16,9 @@ export class VocalEnhancer {
   private inputNode: GainNode | null = null;
   private dryGain: GainNode | null = null;
   private wetGain: GainNode | null = null;
+  private masterGain: GainNode | null = null;
   private enabled = false;
+  private muted = false;
 
   public attach(video: HTMLVideoElement): void {
     try {
@@ -26,6 +29,8 @@ export class VocalEnhancer {
         const input = ctx.createGain();
         const dry = ctx.createGain();
         const wet = ctx.createGain();
+        const master = ctx.createGain();
+        master.gain.value = this.muted ? 0 : 1;
 
         const hp = ctx.createBiquadFilter();
         hp.type = 'highpass';
@@ -67,11 +72,10 @@ export class VocalEnhancer {
         limiter.attack.value = 0.002;
         limiter.release.value = 0.08;
 
-        // Dry path
+        // Dry & wet paths converge into masterGain for instant 0ms mute/unmute
         input.connect(dry);
-        dry.connect(ctx.destination);
+        dry.connect(master);
 
-        // Warm, audible vocal wet path
         input.connect(hp);
         hp.connect(clarity);
         clarity.connect(deHarsh);
@@ -80,12 +84,15 @@ export class VocalEnhancer {
         comp.connect(makeup);
         makeup.connect(limiter);
         limiter.connect(wet);
-        wet.connect(ctx.destination);
+        wet.connect(master);
+
+        master.connect(ctx.destination);
 
         this.ctx = ctx;
         this.inputNode = input;
         this.dryGain = dry;
         this.wetGain = wet;
+        this.masterGain = master;
         this.applyGains();
       }
 
@@ -106,6 +113,19 @@ export class VocalEnhancer {
     this.applyGains();
   }
 
+  public setMuted(muted: boolean): void {
+    this.muted = muted;
+    if (!this.masterGain || !this.ctx) return;
+    const target = muted ? 0 : 1;
+    const now = this.ctx.currentTime;
+    this.masterGain.gain.cancelScheduledValues(now);
+    if (this.ctx.state === 'running') {
+      this.masterGain.gain.setValueAtTime(target, now);
+    } else {
+      this.masterGain.gain.value = target;
+    }
+  }
+
   public resumeIfNeeded(): void {
     if (this.ctx && this.ctx.state !== 'running') {
       this.ctx.resume().catch(() => { /* ignore */ });
@@ -116,6 +136,7 @@ export class VocalEnhancer {
     if (this.ctx) {
       this.ctx.close().catch(() => { /* ignore */ });
       this.ctx = null;
+      this.masterGain = null;
     }
   }
 

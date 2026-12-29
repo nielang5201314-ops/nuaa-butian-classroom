@@ -1,6 +1,7 @@
 import type {
   CourseItem,
   FavoriteLectureEntry,
+  LectureNote,
   NavSection,
   OfflineRecord,
   ResolvedTheme,
@@ -21,6 +22,9 @@ export interface HomeViewProps {
   favoriteLectures: FavoriteLectureEntry[];
   favGroupMode: 'course' | 'time';
   favCourseFilter: string;
+  allNotes: LectureNote[];
+  notesGroupMode: 'course' | 'time';
+  notesCourseFilter: string;
   courseRemarks: Record<string, string>;
   offlineRecords: OfflineRecord[];
   searchQuery: string;
@@ -40,9 +44,16 @@ export interface HomeViewProps {
   onOpenHistoryEntry: (entry: WatchProgressEntry) => void;
   onDeleteHistoryEntry: (courId: string) => void;
   onOpenOffline: (record: OfflineRecord) => void;
+  onOpenOfflineFolder: (fileName?: string) => void;
   onPauseOffline: (courId: string) => void;
   onResumeOffline: (courId: string) => void;
   onDeleteOffline: (courId: string) => void;
+  onNotesGroupModeChange: (mode: 'course' | 'time') => void;
+  onNotesCourseFilterChange: (courseName: string) => void;
+  onUpdateGlobalNote: (courId: string, noteId: string, text: string) => void;
+  onDeleteGlobalNote: (courId: string, noteId: string) => void;
+  onJumpToNote: (note: LectureNote) => void;
+  onExportCourseNotesPdf: (courseName: string, notes: LectureNote[]) => void;
   onOpenLogin: () => void;
 }
 
@@ -64,7 +75,9 @@ export function renderHomeView(container: HTMLElement, props: HomeViewProps): vo
         ? '观看历史'
         : props.nav === 'favorites'
           ? '我的收藏'
-          : '离线缓存';
+          : props.nav === 'notes'
+            ? '我的笔记'
+            : '离线缓存';
 
   const showTermSelector = props.nav === 'courses' || props.nav === 'favorites';
   const showSearch = props.nav !== 'offline';
@@ -98,7 +111,7 @@ export function renderHomeView(container: HTMLElement, props: HomeViewProps): vo
               id="homeSearchInput"
               type="text"
               value="${escapeHtml(props.searchQuery)}"
-              placeholder="${props.nav === 'history' ? '搜索观看历史...' : props.nav === 'favorites' ? '搜索收藏的课次、备注...' : '搜索课程、老师、教室或备注...'}"
+              placeholder="${props.nav === 'history' ? '搜索观看历史...' : props.nav === 'favorites' ? '搜索收藏的课次、备注...' : props.nav === 'notes' ? '搜索笔记内容、课程或节次...' : '搜索课程、老师、教室或备注...'}"
               class="w-full h-9 pl-10 pr-4 rounded-full bg-surface-container text-[13px] text-fg placeholder:text-fg-subtle border border-transparent focus:border-primary focus:bg-surface-high transition-colors outline-none"
             />
           </div>`
@@ -251,7 +264,9 @@ export function updateHomeMain(container: HTMLElement, props: HomeViewProps): vo
   mainEl.innerHTML =
     props.nav === 'offline'
       ? renderOfflineSection(props.offlineRecords)
-      : props.nav === 'history'
+      : props.nav === 'notes'
+        ? renderNotesSection(props)
+        : props.nav === 'history'
         ? renderHistorySection(props.history, props.courses, props.searchQuery, props.resolvedTheme)
         : props.nav === 'favorites'
           ? renderFavoritesSection(props, filtered, offlineDoneSet)
@@ -386,9 +401,87 @@ export function updateHomeMain(container: HTMLElement, props: HomeViewProps): vo
     });
   });
 
+  mainEl.querySelectorAll<HTMLButtonElement>('[data-offline-open-dir]').forEach((btn) => {
+    btn.addEventListener('click', () => props.onOpenOfflineFolder());
+  });
+
+  mainEl.querySelectorAll<HTMLButtonElement>('[data-offline-reveal]').forEach((btn) => {
+    btn.addEventListener('click', () => props.onOpenOfflineFolder(btn.dataset.offlineReveal || undefined));
+  });
+
   mainEl.querySelectorAll<HTMLButtonElement>('[data-offline-del]').forEach((btn) => {
     btn.addEventListener('click', () => {
       props.onDeleteOffline(btn.dataset.offlineDel || '');
+    });
+  });
+
+  // Global Notes hub wiring
+  mainEl.querySelectorAll<HTMLButtonElement>('[data-notes-mode]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      const m = btn.dataset.notesMode === 'time' ? 'time' : 'course';
+      if (m !== props.notesGroupMode) props.onNotesGroupModeChange(m);
+    });
+  });
+  mainEl.querySelectorAll<HTMLButtonElement>('[data-notes-course-filter]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      props.onNotesCourseFilterChange(btn.dataset.notesCourseFilter || 'ALL');
+    });
+  });
+  mainEl.querySelectorAll<HTMLButtonElement>('[data-notes-jump]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      const id = btn.dataset.notesJump || '';
+      const found = props.allNotes.find((n) => n.id === id);
+      if (found) props.onJumpToNote(found);
+    });
+  });
+  mainEl.querySelectorAll<HTMLButtonElement>('[data-notes-del]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      const id = btn.dataset.notesDel || '';
+      const courId = btn.dataset.courId || '';
+      if (id && courId) props.onDeleteGlobalNote(courId, id);
+    });
+  });
+  mainEl.querySelectorAll<HTMLButtonElement>('[data-notes-export-pdf]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      const courseName = btn.dataset.notesExportPdf || '课堂笔记';
+      const subset = props.allNotes.filter((n) => (n.courseName || '未分类课程') === courseName);
+      if (subset.length) props.onExportCourseNotesPdf(courseName, subset);
+    });
+  });
+  mainEl.querySelectorAll<HTMLImageElement>('[data-notes-preview-img]').forEach((img) => {
+    img.addEventListener('click', () => {
+      const src = img.dataset.notesPreviewImg || img.src;
+      const overlay = document.createElement('div');
+      overlay.className = 'fixed inset-0 z-[110] ft-modal-backdrop flex items-center justify-center p-8 cursor-zoom-out';
+      overlay.innerHTML = `<img src="${escapeHtml(src)}" alt="截图预览" class="max-w-full max-h-full rounded-2xl shadow-2xl border border-hairline ft-modal-panel" />`;
+      overlay.addEventListener('click', () => overlay.remove());
+      document.body.appendChild(overlay);
+    });
+  });
+  const noteTimers = new Map<string, number>();
+  mainEl.querySelectorAll<HTMLTextAreaElement>('[data-global-note-edit]').forEach((ta) => {
+    const id = ta.dataset.globalNoteEdit || '';
+    const courId = ta.dataset.courId || '';
+    ta.addEventListener('input', () => {
+      const local = props.allNotes.find((n) => n.id === id);
+      if (local) local.text = ta.value;
+      const prev = noteTimers.get(id);
+      if (prev !== undefined) window.clearTimeout(prev);
+      noteTimers.set(
+        id,
+        window.setTimeout(() => {
+          noteTimers.delete(id);
+          props.onUpdateGlobalNote(courId, id, ta.value);
+        }, 450)
+      );
+    });
+    ta.addEventListener('blur', () => {
+      const prev = noteTimers.get(id);
+      if (prev !== undefined) {
+        window.clearTimeout(prev);
+        noteTimers.delete(id);
+        props.onUpdateGlobalNote(courId, id, ta.value);
+      }
     });
   });
 }
@@ -809,22 +902,191 @@ function renderHistorySection(
   `;
 }
 
+function renderNotesRow(n: LectureNote, showCourse: boolean): string {
+  const createdStr = n.createdAt
+    ? new Date(n.createdAt).toLocaleString('zh-CN', { month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit' })
+    : '';
+  return `
+    <article class="rounded-xl bg-surface-low border border-hairline p-3.5 space-y-2.5">
+      <div class="flex items-center justify-between gap-2">
+        <div class="flex items-center gap-2 min-w-0 flex-wrap">
+          <button type="button" data-notes-jump="${escapeHtml(n.id)}" class="ft-press px-2.5 py-0.5 rounded-full bg-secondary-container text-primary text-[12px] font-mono tabular-nums font-medium hover:opacity-90" title="跳转到视频对应时间点">
+            ${formatTime(n.timeSec)}
+          </button>
+          ${showCourse ? `<span class="text-[13px] font-semibold text-fg truncate">${escapeHtml(n.courseName || '未分类课程')}</span>` : ''}
+          ${n.slideTitle ? `<span class="text-[12px] text-fg-muted truncate">${escapeHtml(n.slideTitle)}</span>` : ''}
+          ${createdStr ? `<span class="text-[12px] text-fg-subtle tabular-nums">${escapeHtml(createdStr)}</span>` : ''}
+        </div>
+        <button type="button" data-notes-del="${escapeHtml(n.id)}" data-cour-id="${escapeHtml(n.courId)}" class="p-1.5 rounded-full text-fg-subtle hover:text-danger hover:bg-surface-high transition-colors shrink-0" title="删除笔记">
+          ${icons.trash(14)}
+        </button>
+      </div>
+      <div class="flex flex-col ${n.imageUrl ? 'sm:flex-row' : ''} gap-3 items-start">
+        ${
+          n.imageUrl
+            ? `<img src="${escapeHtml(n.imageUrl)}" data-notes-preview-img="${escapeHtml(n.imageUrl)}" alt="课堂截图" class="w-full sm:w-[220px] aspect-video rounded-lg border border-hairline object-contain bg-black/50 cursor-zoom-in shrink-0 hover:opacity-95 transition-opacity" title="点击查看大图" />`
+            : ''
+        }
+        <textarea
+          data-global-note-edit="${escapeHtml(n.id)}"
+          data-cour-id="${escapeHtml(n.courId)}"
+          rows="${n.imageUrl ? 4 : 2}"
+          placeholder="输入笔记内容（自动保存）..."
+          class="flex-1 w-full rounded-xl bg-surface-container border border-hairline px-3 py-2 text-[13px] leading-relaxed text-fg placeholder:text-fg-subtle outline-none focus:border-primary resize-y select-text"
+        >${escapeHtml(n.text || '')}</textarea>
+      </div>
+    </article>
+  `;
+}
+
+function renderNotesSection(props: HomeViewProps): string {
+  const q = props.searchQuery.trim().toLowerCase();
+  const baseList = props.allNotes.filter((n) => {
+    if (!q) return true;
+    return (
+      (n.text || '').toLowerCase().includes(q) ||
+      (n.courseName || '').toLowerCase().includes(q) ||
+      (n.slideTitle || '').toLowerCase().includes(q) ||
+      (n.teacherName || '').toLowerCase().includes(q)
+    );
+  });
+
+  if (!baseList.length) {
+    return `
+      <div class="py-20 text-center rounded-2xl bg-surface-container space-y-2">
+        <div class="inline-flex items-center justify-center w-12 h-12 rounded-full bg-surface-high text-fg-muted mx-auto mb-1">
+          ${icons.fileText(22)}
+        </div>
+        <div class="text-[14px] font-medium text-fg">${q ? `未找到包含「${escapeHtml(q)}」的笔记` : '还没有保存任何课堂笔记'}</div>
+        <p class="text-[12px] text-fg-muted">在播放页点击「截 PPT」或在右侧记一条笔记，这里会自动汇总全部课程的笔记方便复习整理。</p>
+      </div>
+    `;
+  }
+
+  const courseCounts = new Map<string, number>();
+  for (const n of baseList) {
+    const key = n.courseName || '未分类课程';
+    courseCounts.set(key, (courseCounts.get(key) ?? 0) + 1);
+  }
+  const activeFilter =
+    props.notesCourseFilter !== 'ALL' && courseCounts.has(props.notesCourseFilter)
+      ? props.notesCourseFilter
+      : 'ALL';
+  const list = baseList.filter(
+    (n) => activeFilter === 'ALL' || (n.courseName || '未分类课程') === activeFilter
+  );
+
+  const mode = props.notesGroupMode || 'course';
+  const groups = new Map<string, LectureNote[]>();
+  for (const n of list) {
+    const key = n.courseName || '未分类课程';
+    const arr = groups.get(key) ?? [];
+    arr.push(n);
+    groups.set(key, arr);
+  }
+
+  return `
+    <div class="space-y-4">
+      <div class="flex flex-wrap items-center justify-between gap-3">
+        <div class="text-[13px] font-semibold text-fg">全部笔记汇总（${list.length}）</div>
+        <div class="inline-flex items-center rounded-full p-0.5 bg-surface-container text-[12px]">
+          <button
+            type="button"
+            data-notes-mode="course"
+            class="px-3 py-1 rounded-full font-medium transition-colors ${mode === 'course' ? 'text-fg shadow-sm' : 'text-fg-muted hover:text-fg'}"
+            style="background: ${mode === 'course' ? (props.resolvedTheme === 'dark' ? 'var(--surface-highest)' : 'var(--surface-lowest)') : 'transparent'};"
+          >按课程整理</button>
+          <button
+            type="button"
+            data-notes-mode="time"
+            class="px-3 py-1 rounded-full font-medium transition-colors ${mode === 'time' ? 'text-fg shadow-sm' : 'text-fg-muted hover:text-fg'}"
+            style="background: ${mode === 'time' ? (props.resolvedTheme === 'dark' ? 'var(--surface-highest)' : 'var(--surface-lowest)') : 'transparent'};"
+          >按时间顺序</button>
+        </div>
+      </div>
+
+      ${
+        courseCounts.size >= 2
+          ? `<div class="flex items-center gap-2 overflow-x-auto pb-0.5">
+              <button type="button" data-notes-course-filter="ALL" class="px-3 py-1 rounded-full text-[12px] font-medium whitespace-nowrap ${
+                activeFilter === 'ALL' ? 'bg-secondary-container text-primary' : 'bg-surface-container text-fg-muted hover:text-fg hover:bg-surface-high'
+              }">全部 (${baseList.length})</button>
+              ${[...courseCounts.entries()]
+                .map(
+                  ([name, cnt]) => `<button type="button" data-notes-course-filter="${escapeHtml(name)}" class="px-3 py-1 rounded-full text-[12px] font-medium whitespace-nowrap ${
+                    activeFilter === name ? 'bg-secondary-container text-primary' : 'bg-surface-container text-fg-muted hover:text-fg hover:bg-surface-high'
+                  }">${escapeHtml(name)} (${cnt})</button>`
+                )
+                .join('')}
+            </div>`
+          : ''
+      }
+
+      ${
+        mode === 'course'
+          ? `<div class="space-y-4">
+              ${[...groups.entries()]
+                .map(([courseName, items]) => {
+                  const sorted = [...items].sort((a, b) => (a.slideTitle || '').localeCompare(b.slideTitle || 'zh-CN') || a.timeSec - b.timeSec);
+                  const teacher = sorted.find((x) => x.teacherName)?.teacherName || '';
+                  return `
+                    <section class="rounded-2xl bg-surface-container p-4 space-y-3">
+                      <div class="flex items-center justify-between gap-2 flex-wrap">
+                        <div class="flex items-center gap-2.5 min-w-0">
+                          <span class="w-2.5 h-2.5 rounded-full shrink-0" style="background: ${favAccentColor(courseName)};"></span>
+                          <span class="text-[14px] font-semibold text-fg truncate">${escapeHtml(courseName)}</span>
+                          ${teacher ? `<span class="text-[12px] text-fg-muted">${escapeHtml(teacher)}</span>` : ''}
+                          <span class="px-2 py-0.5 rounded-full text-[12px] bg-surface-high text-fg-muted tabular-nums">${sorted.length} 条</span>
+                        </div>
+                        <button type="button" data-notes-export-pdf="${escapeHtml(courseName)}" class="ft-press inline-flex items-center gap-1 px-3 py-1 rounded-full text-[12px] font-medium bg-surface-high text-primary hover:bg-surface-highest">
+                          ${icons.download(12)}
+                          <span>导出本课 PDF</span>
+                        </button>
+                      </div>
+                      <div class="space-y-2.5">
+                        ${sorted.map((n) => renderNotesRow(n, false)).join('')}
+                      </div>
+                    </section>
+                  `;
+                })
+                .join('')}
+            </div>`
+          : `<div class="space-y-2.5">
+              ${[...list].sort((a, b) => (b.createdAt || 0) - (a.createdAt || 0)).map((n) => renderNotesRow(n, true)).join('')}
+            </div>`
+      }
+    </div>
+  `;
+}
+
 function renderOfflineSection(records: OfflineRecord[]): string {
   if (!records.length) {
     return `
-      <div class="py-20 text-center rounded-2xl bg-surface-container space-y-2">
+      <div class="py-20 text-center rounded-2xl bg-surface-container space-y-3">
         <div class="inline-flex items-center justify-center w-12 h-12 rounded-full bg-surface-high text-fg-muted mx-auto mb-1">
           ${icons.download(22)}
         </div>
         <div class="text-[14px] font-medium text-fg">还没有离线缓存的回放</div>
-        <p class="text-[12px] text-fg-muted">在任意课程播放页点击「离线缓存」，可选「仅 PPT / 教师 / 双屏」与清晰度（720P / 540P / 480P / 原画）。</p>
+        <p class="text-[12px] text-fg-muted">在任意课程播放页点击「离线缓存」，可选「仅 PPT / 教师 / 双屏」与清晰度（原画 / 720P / 540P / 480P）。</p>
+        <div class="pt-1">
+          <button type="button" data-offline-open-dir class="ft-press inline-flex items-center gap-1.5 px-4 py-1.5 rounded-full text-[12px] font-medium bg-surface-high text-fg hover:bg-surface-highest">
+            ${icons.folder(14)}
+            <span>打开缓存文件夹</span>
+          </button>
+        </div>
       </div>
     `;
   }
 
   return `
     <div class="space-y-3">
-      <div class="text-[12px] text-fg-subtle">共 ${records.length} 节本地缓存视频</div>
+      <div class="flex items-center justify-between gap-2">
+        <div class="text-[12px] text-fg-subtle">共 ${records.length} 节本地缓存视频</div>
+        <button type="button" data-offline-open-dir class="ft-press inline-flex items-center gap-1.5 px-3 py-1 rounded-full text-[12px] font-medium bg-surface-container text-fg-muted hover:text-fg hover:bg-surface-high">
+          ${icons.folder(14)}
+          <span>打开缓存文件夹</span>
+        </button>
+      </div>
       <div class="space-y-2.5">
         ${records
           .map((r) => {
@@ -860,7 +1122,8 @@ function renderOfflineSection(records: OfflineRecord[]): string {
                 <div class="flex items-center gap-2 shrink-0">
                   ${
                     r.status === 'done'
-                      ? `<button type="button" data-offline-play="${escapeHtml(r.courId)}" class="ft-press px-4 py-1.5 rounded-full bg-primary text-primary-fg text-[12px] font-medium hover:opacity-90">播放</button>`
+                      ? `<button type="button" data-offline-play="${escapeHtml(r.courId)}" class="ft-press px-4 py-1.5 rounded-full bg-primary text-primary-fg text-[12px] font-medium hover:opacity-90">播放</button>
+                         <button type="button" data-offline-reveal="${escapeHtml(r.fileName)}" class="p-2 rounded-full text-fg-muted hover:text-fg hover:bg-surface-high transition-colors" title="在访达中显示视频文件">${icons.folder(15)}</button>`
                       : r.status === 'downloading' && (!r.stage || r.stage === '下载中')
                         ? `<button type="button" data-offline-pause="${escapeHtml(r.courId)}" class="ft-press inline-flex items-center gap-1 px-3 py-1.5 rounded-full bg-surface-high text-fg text-[12px] font-medium hover:bg-surface-highest">${icons.pause(12)}<span>暂停</span></button>`
                         : r.status === 'paused'

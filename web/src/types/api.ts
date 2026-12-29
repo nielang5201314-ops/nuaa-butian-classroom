@@ -1,7 +1,7 @@
 export type ThemeMode = 'system' | 'dark' | 'light';
 export type ResolvedTheme = 'dark' | 'light';
 
-export type NavSection = 'courses' | 'history' | 'favorites' | 'offline';
+export type NavSection = 'courses' | 'history' | 'favorites' | 'notes' | 'offline';
 export type PlayerLayoutMode = 'pip' | 'split' | 'single';
 export type VideoFitMode = 'contain' | 'cover' | 'fill';
 export type EnhanceLevel = 'off' | 'text' | 'strong';
@@ -121,6 +121,9 @@ export interface CoursewareFile {
 export interface LectureNote {
   id: string;
   courId: string;
+  teclId?: string;
+  courseName?: string;
+  teacherName?: string;
   timeSec: number;
   text: string;
   imageName?: string;

@@ -300,11 +300,43 @@ final class StorageManager: NSObject, URLSessionDownloadDelegate {
         return arr
     }
 
+    func listAllNotes() -> [[String: Any]] {
+        ioLock.lock()
+        defer { ioLock.unlock() }
+        let fm = FileManager.default
+        guard let files = try? fm.contentsOfDirectory(at: notesDir, includingPropertiesForKeys: nil) else {
+            return []
+        }
+        var all: [[String: Any]] = []
+        for file in files where file.pathExtension.lowercased() == "json" {
+            let fallbackCourId = file.deletingPathExtension().lastPathComponent
+            guard let data = try? Data(contentsOf: file),
+                  let arr = try? JSONSerialization.jsonObject(with: data) as? [[String: Any]] else {
+                continue
+            }
+            for var item in arr {
+                if item["courId"] == nil {
+                    item["courId"] = fallbackCourId
+                }
+                all.append(item)
+            }
+        }
+        all.sort {
+            let a = ($0["createdAt"] as? Double) ?? 0
+            let b = ($1["createdAt"] as? Double) ?? 0
+            return a > b
+        }
+        return all
+    }
+
     func createNote(courId: String, payload: [String: Any]) -> [String: Any] {
         let noteId = "note-\(Int(Date().timeIntervalSince1970 * 1000))-\(Int.random(in: 100...999))"
         let timeSec = (payload["timeSec"] as? Double) ?? Double((payload["timeSec"] as? Int) ?? 0)
         let text = (payload["text"] as? String) ?? ""
         let slideTitle = payload["slideTitle"] as? String
+        let courseName = payload["courseName"] as? String
+        let teclId = payload["teclId"] as? String
+        let teacherName = payload["teacherName"] as? String
 
         var imageName: String?
         var imageUrl: String?
@@ -329,6 +361,9 @@ final class StorageManager: NSObject, URLSessionDownloadDelegate {
             "createdAt": Date().timeIntervalSince1970 * 1000,
         ]
         if let st = slideTitle { note["slideTitle"] = st }
+        if let cn = courseName, !cn.isEmpty { note["courseName"] = cn }
+        if let tid = teclId, !tid.isEmpty { note["teclId"] = tid }
+        if let tn = teacherName, !tn.isEmpty { note["teacherName"] = tn }
         if let inm = imageName { note["imageName"] = inm }
         if let iurl = imageUrl { note["imageUrl"] = iurl }
 
@@ -481,6 +516,45 @@ final class StorageManager: NSObject, URLSessionDownloadDelegate {
             .replacingOccurrences(of: "\"", with: "&quot;")
     }
 
+    func saveTextFileWithPanel(defaultName: String, content: String, title: String) -> Bool {
+        var saved = false
+        let run = {
+            let panel = NSSavePanel()
+            panel.nameFieldStringValue = defaultName
+            panel.canCreateDirectories = true
+            panel.title = title
+            if panel.runModal() == .OK, let dest = panel.url {
+                do {
+                    try Data(content.utf8).write(to: dest, options: .atomic)
+                    saved = true
+                    DispatchQueue.main.async {
+                        NSWorkspace.shared.activateFileViewerSelecting([dest])
+                    }
+                } catch {
+                    saved = false
+                }
+            }
+        }
+        if Thread.isMainThread { run() } else { DispatchQueue.main.sync(execute: run) }
+        return saved
+    }
+
+    func openOfflineFolder(fileName: String?) -> Bool {
+        let fm = FileManager.default
+        try? fm.createDirectory(at: offlineDir, withIntermediateDirectories: true)
+        var ok = false
+        let run = {
+            if let name = fileName, !name.isEmpty, let fileURL = self.offlineVideoURL(fileName: name) {
+                NSWorkspace.shared.activateFileViewerSelecting([fileURL])
+                ok = true
+            } else {
+                ok = NSWorkspace.shared.open(self.offlineDir)
+            }
+        }
+        if Thread.isMainThread { run() } else { DispatchQueue.main.sync(execute: run) }
+        return ok
+    }
+
     func exportNotesPDFWithPanel(
         defaultName: String,
         courseName: String,
@@ -548,9 +622,13 @@ final class StorageManager: NSObject, URLSessionDownloadDelegate {
         func beginPage() {
             pageNum += 1
             pdfCtx.beginPDFPage(nil)
-            // White background
+            // White background in native bottom-left PDF coordinates
             pdfCtx.setFillColor(NSColor.white.cgColor)
             pdfCtx.fill(mediaBox)
+            // Flip CTM to top-left origin so NSGraphicsContext(flipped: true) renders upright!
+            pdfCtx.saveGState()
+            pdfCtx.translateBy(x: 0, y: pageH)
+            pdfCtx.scaleBy(x: 1, y: -1)
             let nsCtx = NSGraphicsContext(cgContext: pdfCtx, flipped: true)
             NSGraphicsContext.saveGraphicsState()
             NSGraphicsContext.current = nsCtx
@@ -560,6 +638,7 @@ final class StorageManager: NSObject, URLSessionDownloadDelegate {
         func endPage() {
             drawFooter()
             NSGraphicsContext.restoreGraphicsState()
+            pdfCtx.restoreGState()
             pdfCtx.endPDFPage()
         }
 
