@@ -75,6 +75,7 @@ export interface PlayerControllerOptions {
   initialSpeed: number;
   initialSubtitles: boolean;
   initialSidebarOpen: boolean;
+  initialFullscreen?: boolean;
   initialSeekSec?: number;
   lecturesLoading?: boolean;
   transcriptLoading?: boolean;
@@ -87,7 +88,7 @@ export interface PlayerControllerOptions {
   courseKnowledgeIndex?: CourseKnowledgeIndex;
   onBack: () => void;
   onSwitchLecture: (lecture: LectureItem, initialSeekSec?: number) => void;
-  onEnsureCourseKnowledgeIndex: () => Promise<void>;
+  onEnsureCourseKnowledgeIndex: (forceNotify?: boolean) => Promise<void>;
   onToggleBookmarkLecture: (positionSec: number, durationSec: number) => void;
   onSaveProgress: (entry: WatchProgressEntry) => void;
   onLayoutChange: (mode: PlayerLayoutMode) => void;
@@ -145,8 +146,11 @@ export class PlayerController {
   private volume = 0.85;
   private audioRole: StreamRole = 'teacher'; // NUAA puts mic audio on teacher camera stream
   private transcriptQuery = '';
-  private transcriptScope: 'lecture' | 'course' = 'lecture';
+  private courseSearchQuery = '';
+  private courseSearchOpen = false;
+  private isCourseSearchComposing = false;
   private courseIndexProgressText = '';
+  private isFullscreen: boolean;
   private currentTime = 0;
   private duration = 0;
   private playing = false;
@@ -191,6 +195,7 @@ export class PlayerController {
     this.speed = opts.initialSpeed || 1.5;
     this.subtitlesOn = opts.initialSubtitles;
     this.sidebarOpen = opts.initialSidebarOpen;
+    this.isFullscreen = Boolean(opts.initialFullscreen);
     this.notes = [...opts.notes];
     this.cachedCourIds = new Set(opts.cachedCourIds ?? []);
     this.duration = opts.detail.durationSec || 3301;
@@ -472,6 +477,10 @@ export class PlayerController {
     if (titleEl) {
       titleEl.innerHTML = `<span class="text-fg font-semibold">${escapeHtml(this.opts.course.subjName)}</span><span class="text-fg-muted"> · ${escapeHtml(targetLecture.title)}</span>`;
     }
+    const fsTitleEl = this.opts.container.querySelector<HTMLElement>('#pFsTitleText');
+    if (fsTitleEl) {
+      fsTitleEl.textContent = `${this.opts.course.subjName} · ${targetLecture.title}`;
+    }
     this.opts.detail = { ...this.opts.detail, courId: targetLecture.courId, title: targetLecture.title };
     this.opts.transcript = [];
     this.opts.subtitleCues = [];
@@ -559,6 +568,10 @@ export class PlayerController {
     const titleEl = this.opts.container.querySelector<HTMLElement>('#pHeaderTitle');
     if (titleEl) {
       titleEl.innerHTML = `<span class="text-fg font-semibold">${escapeHtml(payload.detail.subjName || this.opts.course.subjName)}</span><span class="text-fg-muted"> · ${escapeHtml(payload.detail.title)}</span>`;
+    }
+    const fsTitleEl = this.opts.container.querySelector<HTMLElement>('#pFsTitleText');
+    if (fsTitleEl) {
+      fsTitleEl.textContent = `${payload.detail.subjName || this.opts.course.subjName} · ${payload.detail.title}`;
     }
     const streamBadge = this.opts.container.querySelector<HTMLElement>('#pStreamBadge');
     if (streamBadge) streamBadge.textContent = this.streamCountLabel;
@@ -738,28 +751,21 @@ export class PlayerController {
     }
   }
 
+  public setFullscreenState(isFs: boolean): void {
+    this.isFullscreen = isFs;
+    const fsWrap = this.opts.container.querySelector<HTMLElement>('#pFsTitleWrap');
+    if (fsWrap) {
+      fsWrap.className = `${isFs ? 'hidden xl:flex' : 'hidden'} items-center min-w-0 max-w-[260px] text-[12px] font-medium text-fg-muted`;
+    }
+  }
+
   public updateCourseKnowledgeIndex(index?: CourseKnowledgeIndex, progressText = ''): void {
     if (index) {
       this.opts.courseKnowledgeIndex = index;
     }
     this.courseIndexProgressText = progressText;
-    if (this.sideTab === 'transcript' && this.transcriptScope === 'course') {
-      const statsEl = this.opts.container.querySelector<HTMLElement>('#pCourseIdxStats');
-      const refreshBtn = this.opts.container.querySelector<HTMLButtonElement>('#pCourseIdxRefreshBtn');
-      const indexedCount = this.opts.courseKnowledgeIndex
-        ? Object.keys(this.opts.courseKnowledgeIndex.lectures || {}).length
-        : 0;
-      const totalCount = Math.max(indexedCount, this.opts.lectures.length || this.opts.course.courTimes || 0);
-      if (statsEl) {
-        statsEl.textContent = this.courseIndexProgressText || `已索引 ${indexedCount}/${totalCount} 节`;
-        statsEl.className = `text-[12px] tabular-nums truncate ${
-          this.courseIndexProgressText ? 'text-primary font-medium' : 'text-fg-subtle'
-        }`;
-      }
-      if (refreshBtn) {
-        refreshBtn.classList.toggle('hidden', Boolean(this.courseIndexProgressText));
-      }
-      this.renderTranscriptListOnly();
+    if (this.courseSearchOpen) {
+      this.refreshCourseSearchModalHeaderAndResults();
     }
   }
 
@@ -894,20 +900,23 @@ export class PlayerController {
 
     c.innerHTML = `
       <div class="w-full h-full flex flex-col bg-bg text-fg overflow-hidden">
-        <!-- Native 28px macOS Titlebar Strip (aligns traffic lights dead-center vertically) -->
-        <div class="h-[28px] shrink-0 px-[84px] flex items-center justify-center bg-surface-low mac-drag select-none">
+        <!-- Native 28px macOS Titlebar Strip (hidden automatically in fullscreen) -->
+        <div id="pTitlebarStrip" class="ft-player-titlebar h-[28px] shrink-0 px-[84px] flex items-center justify-center bg-bg mac-drag select-none">
           <h1 id="pHeaderTitle" class="text-[12px] font-medium text-fg-muted truncate">
             <span class="text-fg font-semibold">${escapeHtml(this.opts.detail.subjName || this.opts.course.subjName)}</span><span class="text-fg-muted"> · ${escapeHtml(this.opts.detail.title)}</span>
           </h1>
         </div>
 
-        <!-- Dedicated Interactive Toolbar (40px, 100% below NSTitlebarContainerView) -->
-        <header class="h-[40px] shrink-0 px-3.5 border-b border-hairline flex items-center justify-between gap-2 bg-surface-low">
+        <!-- Soft Seamless Interactive Toolbar (40px, zero harsh horizontal divider) -->
+        <header class="h-[40px] shrink-0 px-3.5 flex items-center justify-between gap-2 bg-bg">
           <div class="flex items-center gap-2 min-w-0">
             <button id="pBackBtn" type="button" class="ft-press inline-flex items-center gap-1 h-7 pl-2 pr-2.5 rounded-full text-[12px] font-medium text-fg-muted hover:text-fg hover:bg-surface-high transition-colors shrink-0" title="返回主页（小窗继续播放）">
               ${icons.arrowLeft(14)}
               <span>返回</span>
             </button>
+            <div id="pFsTitleWrap" class="${this.isFullscreen ? 'hidden xl:flex' : 'hidden'} items-center min-w-0 max-w-[260px] text-[12px] font-medium text-fg-muted">
+              <span id="pFsTitleText" class="truncate">${escapeHtml(`${this.opts.detail.subjName || this.opts.course.subjName} · ${this.opts.detail.title}`)}</span>
+            </div>
             <span id="pStreamBadge" class="hidden sm:inline-flex px-2 py-0.5 rounded-full text-[11px] bg-surface-container text-fg-muted shrink-0">${this.streamCountLabel}</span>
             ${this.opts.isDemo ? `<span class="hidden sm:inline-flex px-2 py-0.5 rounded-full text-[11px] bg-secondary-container text-primary shrink-0">演示</span>` : ''}
             <span id="pLocalOfflineBadge" class="${this.opts.offlineLocalUrl ? 'hidden sm:inline-flex' : 'hidden'} px-2 py-0.5 rounded-full text-[11px] bg-surface-high text-success shrink-0">本地离线</span>
@@ -927,8 +936,12 @@ export class PlayerController {
               </button>
             </div>
 
-            <!-- Course Tools Group: AI Summary + Courseware + Bookmark -->
+            <!-- Course Tools Group: Knowledge Search + AI Summary + Courseware + Bookmark -->
             <div class="inline-flex items-center rounded-full p-0.5 bg-surface-container">
+              <button id="pCourseSearchBtn" type="button" class="${this.toolbarPillClass(false)}" title="搜索整门课知识点 (⌘K)">
+                ${icons.search(13)}
+                <span>搜知识点</span>
+              </button>
               <button id="pSummaryBtn" type="button" class="${this.toolbarPillClass(false)}" title="查看本节 AI 课程总结">
                 ${icons.sparkles(13)}
                 <span>AI 总结</span>
@@ -950,10 +963,10 @@ export class PlayerController {
           </div>
         </header>
 
-        <!-- Main Body: Left Video Column + Right Study Sidebar -->
+        <!-- Main Body: Left Video Column + Floating Rounded Study Sidebar -->
         <div class="flex-1 min-h-0 flex overflow-hidden">
           <!-- Left Stage + Floating Auto-Hide Controls -->
-          <div class="flex-1 min-w-0 min-h-0 flex flex-col px-4 py-3 overflow-hidden">
+          <div class="ft-player-stage-wrap flex-1 min-w-0 min-h-0 flex flex-col px-4 pt-1.5 pb-3 overflow-hidden">
             <!-- Video Stage Container -->
             <div class="flex-1 min-h-0 flex flex-col rounded-2xl overflow-hidden shadow-md ring-1 ring-black/10 dark:ring-white/10" style="background: var(--stage-bg);">
               <!-- Persistent Stage -->
@@ -1214,8 +1227,8 @@ export class PlayerController {
             </div>
           </div>
 
-          <!-- Right Collapsible Study Panel (~340px) -->
-          <aside id="pSidebar" class="${this.sidebarOpen ? '' : 'hidden'} w-[340px] shrink-0 h-full bg-surface-low border-l border-hairline flex flex-col overflow-hidden">
+          <!-- Right Collapsible Floating Rounded Study Panel (~340px) -->
+          <aside id="pSidebar" class="ft-player-sidebar ${this.sidebarOpen ? '' : 'hidden'} w-[340px] shrink-0 mb-3 mr-3 mt-1.5 rounded-2xl bg-surface-low border border-hairline flex flex-col overflow-hidden">
             <!-- 3-Tab Segmented Header -->
             <div class="shrink-0 p-3 pb-2">
               <div class="grid grid-cols-3 p-1 rounded-full bg-surface-container text-[12px]">
@@ -1238,6 +1251,31 @@ export class PlayerController {
               <button id="pModalClose" type="button" class="w-7 h-7 rounded-full flex items-center justify-center text-fg-muted hover:text-fg hover:bg-surface-high">${icons.close(16)}</button>
             </div>
             <div id="pModalBody" class="flex-1 overflow-y-auto ft-scroll p-5 space-y-3 text-[13px]"></div>
+          </div>
+        </div>
+
+        <!-- Spotlight Course-Wide Knowledge Search Modal (⌘K) -->
+        <div id="pCourseSearchModal" class="hidden fixed inset-0 z-[55] ft-modal-backdrop flex items-start justify-center pt-[10vh] px-6 pb-6">
+          <div class="w-full max-w-[600px] max-h-[76vh] rounded-3xl bg-surface-container border border-hairline shadow-2xl flex flex-col overflow-hidden ft-modal-panel">
+            <div class="px-4 py-3 border-b border-hairline flex items-center gap-2.5">
+              <span class="text-primary shrink-0">${icons.search(17)}</span>
+              <input
+                id="pCourseSearchInput"
+                type="text"
+                placeholder="搜索《${escapeHtml(this.opts.course.subjName)}》全课知识点..."
+                class="flex-1 min-w-0 bg-transparent text-[14px] text-fg placeholder:text-fg-subtle outline-none"
+              />
+              <kbd class="hidden sm:inline-block px-1.5 py-0.5 rounded bg-surface-low border border-hairline text-[11px] font-mono text-fg-subtle shrink-0">ESC</kbd>
+              <button id="pCourseSearchClose" type="button" class="w-7 h-7 rounded-full flex items-center justify-center text-fg-muted hover:text-fg hover:bg-surface-high shrink-0">${icons.close(15)}</button>
+            </div>
+            <div class="px-4 py-2 bg-surface-low/60 border-b border-hairline flex items-center justify-between gap-2 text-[12px]">
+              <span id="pCourseModalStats" class="text-fg-subtle tabular-nums truncate"></span>
+              <button id="pCourseModalRefreshBtn" type="button" class="ft-press inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full bg-surface-container text-primary hover:bg-surface-high font-medium shrink-0">
+                ${icons.refresh(11)}
+                <span>刷新索引</span>
+              </button>
+            </div>
+            <div id="pCourseSearchResults" class="flex-1 overflow-y-auto ft-scroll p-3.5 space-y-2.5"></div>
           </div>
         </div>
       </div>
@@ -1927,7 +1965,7 @@ export class PlayerController {
     }
 
     const activeIdx = findActiveTranscriptIndex(this.opts.transcript, this.currentTime);
-    if (activeIdx !== this.lastActiveTranscriptIdx && this.sideTab === 'transcript' && this.transcriptScope === 'lecture') {
+    if (activeIdx !== this.lastActiveTranscriptIdx && this.sideTab === 'transcript') {
       this.lastActiveTranscriptIdx = activeIdx;
       this.highlightActiveTranscript(activeIdx);
     }
@@ -2014,7 +2052,7 @@ export class PlayerController {
                 }`
           }
         </div>
-        <div class="flex-1 overflow-y-auto ft-scroll px-3 pb-3 space-y-3">
+        <div class="flex-1 overflow-y-auto ft-scroll ft-scroll-fade px-3 pb-3 space-y-3">
           ${groups
             .map(
               (grp) => `
@@ -2141,49 +2179,21 @@ export class PlayerController {
     }
 
     if (this.sideTab === 'transcript') {
-      const isCourseScope = this.transcriptScope === 'course';
-      const indexedCount = this.opts.courseKnowledgeIndex
-        ? Object.keys(this.opts.courseKnowledgeIndex.lectures || {}).length
-        : 0;
-      const totalCount = Math.max(indexedCount, this.opts.lectures.length || this.opts.course.courTimes || 0);
-      const pillActiveStyle =
-        this.opts.resolvedTheme === 'dark' ? 'var(--surface-highest)' : 'var(--surface-lowest)';
-
       body.innerHTML = `
         <div class="shrink-0 px-3 pb-2 space-y-2">
-          <div class="grid grid-cols-2 p-0.5 rounded-full bg-surface-container text-[12px]">
-            <button type="button" data-tr-scope="lecture" class="py-1 rounded-full font-medium transition-colors ${
-              !isCourseScope ? 'text-fg shadow-sm' : 'text-fg-muted hover:text-fg'
-            }" style="background: ${!isCourseScope ? pillActiveStyle : 'transparent'};">本节字幕</button>
-            <button type="button" data-tr-scope="course" class="py-1 rounded-full font-medium transition-colors ${
-              isCourseScope ? 'text-fg shadow-sm' : 'text-fg-muted hover:text-fg'
-            }" style="background: ${isCourseScope ? pillActiveStyle : 'transparent'};">全课知识点</button>
-          </div>
           <div class="relative flex items-center">
             <span class="absolute left-3 text-fg-subtle pointer-events-none">${icons.search(15)}</span>
             <input
               id="pTrSearch"
               type="text"
               value="${escapeHtml(this.transcriptQuery)}"
-              placeholder="${isCourseScope ? '搜索整门课的知识点（如：收敛）...' : '搜索 AI 字幕关键词...'}"
+              placeholder="搜索本节 AI 字幕关键词..."
               class="ft-field w-full h-9 pl-9 pr-14 rounded-full bg-surface-container border border-transparent text-[12px] text-fg placeholder:text-fg-subtle focus:bg-surface-high"
             />
             <span id="pTrMatchCount" class="absolute right-3 text-[12px] text-fg-subtle tabular-nums"></span>
           </div>
           ${
-            isCourseScope
-              ? `<div class="flex items-center justify-between gap-2 px-0.5">
-                  <span id="pCourseIdxStats" class="text-[12px] tabular-nums truncate ${
-                    this.courseIndexProgressText ? 'text-primary font-medium' : 'text-fg-subtle'
-                  }">${escapeHtml(this.courseIndexProgressText || `已索引 ${indexedCount}/${totalCount} 节`)}</span>
-                  <button id="pCourseIdxRefreshBtn" type="button" class="${
-                    this.courseIndexProgressText ? 'hidden ' : ''
-                  }ft-press inline-flex items-center gap-1 px-2.5 py-1 rounded-full text-[12px] bg-surface-container text-primary hover:bg-surface-high font-medium shrink-0">
-                    ${icons.refresh(11)}
-                    <span>刷新索引</span>
-                  </button>
-                </div>`
-              : this.opts.transcript.length > 0
+            this.opts.transcript.length > 0
               ? `<div class="flex items-center justify-between gap-2 px-0.5">
                   <span class="text-[12px] text-fg-subtle tabular-nums">共 ${this.opts.transcript.length} 条</span>
                   <div class="flex items-center gap-1">
@@ -2211,7 +2221,7 @@ export class PlayerController {
               : ''
           }
         </div>
-        <div id="pTrList" class="flex-1 overflow-y-auto ft-scroll px-3 pb-3 space-y-1"></div>
+        <div id="pTrList" class="flex-1 overflow-y-auto ft-scroll ft-scroll-fade px-3 pb-3 space-y-1"></div>
         <!-- ChatGPT-style bottom quick note composer -->
         <div class="shrink-0 p-3 pt-2 border-t border-hairline">
           <div class="flex items-center gap-2 rounded-2xl bg-surface-container px-3 py-1.5">
@@ -2222,23 +2232,6 @@ export class PlayerController {
           </div>
         </div>
       `;
-
-      body.querySelectorAll<HTMLButtonElement>('[data-tr-scope]').forEach((btn) => {
-        btn.addEventListener('click', () => {
-          const nextScope = btn.dataset.trScope === 'course' ? 'course' : 'lecture';
-          if (nextScope === this.transcriptScope) return;
-          this.transcriptScope = nextScope;
-          this.renderSidePanelContent();
-          if (nextScope === 'course') {
-            void this.opts.onEnsureCourseKnowledgeIndex();
-          }
-          body.querySelector<HTMLInputElement>('#pTrSearch')?.focus();
-        });
-      });
-
-      body.querySelector('#pCourseIdxRefreshBtn')?.addEventListener('click', () => {
-        void this.opts.onEnsureCourseKnowledgeIndex();
-      });
 
       // IME-safe Chinese search: keep <input> alive and ONLY update #pTrList + #pTrMatchCount!
       const trSearch = body.querySelector<HTMLInputElement>('#pTrSearch');
@@ -2309,7 +2302,7 @@ export class PlayerController {
           <span>导出 PDF</span>
         </button>
       </div>
-      <div class="flex-1 overflow-y-auto ft-scroll px-3 pb-3 space-y-2.5">
+      <div class="flex-1 overflow-y-auto ft-scroll ft-scroll-fade px-3 pb-3 space-y-2.5">
         ${
           sortedNotes.length === 0
             ? `<div class="py-12 text-center text-[12px] text-fg-muted space-y-1">
@@ -2422,116 +2415,6 @@ export class PlayerController {
     if (!listEl) return;
 
     const q = this.transcriptQuery.trim();
-
-    if (this.transcriptScope === 'course') {
-      const idxMap = this.opts.courseKnowledgeIndex
-        ? { [this.opts.course.teclId]: this.opts.courseKnowledgeIndex }
-        : {};
-      const indexedLectures = this.opts.courseKnowledgeIndex
-        ? Object.keys(this.opts.courseKnowledgeIndex.lectures || {}).length
-        : 0;
-      const hits = q.length >= 2
-        ? searchKnowledgeIndex(idxMap, this.transcriptQuery, {
-            teclId: this.opts.course.teclId,
-            maxPerLecture: 4,
-            maxTotal: 50,
-          })
-        : [];
-      if (countEl) {
-        countEl.textContent = q.length >= 2 ? `${hits.length} 处` : '';
-      }
-
-      if (q.length < 2) {
-        listEl.innerHTML = `<div class="py-12 px-4 text-center space-y-2">
-          <div class="inline-flex items-center justify-center w-10 h-10 rounded-full bg-surface-container text-primary mx-auto">
-            ${icons.sparkles(18)}
-          </div>
-          <div class="text-[13px] font-medium text-fg">全课知识点检索</div>
-          <p class="text-[12px] text-fg-muted leading-relaxed">输入至少 2 个字，快速定位到本课程哪一节课、几分几秒讲到该知识点。</p>
-        </div>`;
-        return;
-      }
-
-      if (indexedLectures === 0 && this.courseIndexProgressText) {
-        listEl.innerHTML = `<div class="py-12 flex flex-col items-center justify-center gap-2 text-[12px] text-fg-muted">
-          <div class="w-5 h-5 rounded-full border-2 border-primary border-t-transparent animate-spin"></div>
-          <span>${escapeHtml(this.courseIndexProgressText)}</span>
-        </div>`;
-        return;
-      }
-
-      if (hits.length === 0) {
-        listEl.innerHTML = `<div class="py-12 px-4 text-center text-[12px] text-fg-muted leading-relaxed">
-          ${indexedLectures === 0 ? '暂未建立本课索引，点击上方「刷新索引」开始扫描。' : `在已索引的 ${indexedLectures} 节课中未找到「${escapeHtml(q)}」`}
-        </div>`;
-        return;
-      }
-
-      // Group hits by lecture
-      const byLecture = new Map<string, { title: string; courId: string; items: Array<{ hit: typeof hits[number]; idx: number }> }>();
-      hits.forEach((hit, idx) => {
-        let g = byLecture.get(hit.courId);
-        if (!g) {
-          g = { title: hit.lectureTitle, courId: hit.courId, items: [] };
-          byLecture.set(hit.courId, g);
-        }
-        g.items.push({ hit, idx });
-      });
-
-      listEl.innerHTML = [...byLecture.values()]
-        .map((grp) => {
-          const isCur = grp.courId === this.opts.detail.courId;
-          const cleanTitle = grp.title.replace(/^\d{2}-\d{2}\s+\d{2}:\d{2}\s*·\s*/, '');
-          return `<div class="space-y-1.5 pb-2">
-            <div class="flex items-center justify-between gap-2 px-1 pt-1">
-              <span class="text-[12px] font-semibold ${isCur ? 'text-primary' : 'text-fg'} truncate">${escapeHtml(cleanTitle)}</span>
-              ${isCur ? `<span class="px-1.5 py-0.5 rounded text-[11px] bg-secondary-container text-primary font-medium shrink-0">当前节</span>` : `<span class="text-[11px] text-fg-subtle tabular-nums shrink-0">${grp.items.length} 处</span>`}
-            </div>
-            <div class="space-y-1">
-              ${grp.items
-                .map(({ hit, idx }) => {
-                  const isSummary = hit.source === 'summary';
-                  return `<button type="button" data-course-hit="${idx}" class="w-full text-left p-2.5 rounded-xl bg-surface-container hover:bg-surface-high border border-hairline transition-colors space-y-1">
-                    <div class="flex items-center justify-between gap-2">
-                      <span class="px-1.5 py-0.5 rounded bg-secondary-container text-primary text-[11px] font-mono tabular-nums font-semibold">${formatTime(hit.timeSec)}</span>
-                      <span class="text-[11px] ${isSummary ? 'text-primary font-medium' : 'text-fg-subtle'}">${isSummary ? 'AI 总结' : 'AI 字幕'}</span>
-                    </div>
-                    <p class="text-[12px] leading-relaxed text-fg">${highlightKnowledgeText(hit.snippet, this.transcriptQuery)}</p>
-                  </button>`;
-                })
-                .join('')}
-            </div>
-          </div>`;
-        })
-        .join('');
-
-      listEl.querySelectorAll<HTMLButtonElement>('[data-course-hit]').forEach((btn) => {
-        btn.addEventListener('click', () => {
-          const hit = hits[Number(btn.dataset.courseHit)];
-          if (!hit) return;
-          if (hit.courId === this.opts.detail.courId) {
-            this.seekTo(hit.timeSec);
-            return;
-          }
-          const matched = this.opts.lectures.find((l) => l.courId === hit.courId);
-          const target: LectureItem = matched ?? {
-            courId: hit.courId,
-            teclId: hit.teclId,
-            title: hit.lectureTitle,
-            letiNumber: 0,
-            courBeginTime: hit.courBeginTime,
-            courEndTime: '',
-            clroName: this.opts.course.clroName,
-            durationSec: 0,
-            hasAi: true,
-            hasPpt: false,
-          };
-          this.opts.onSwitchLecture(target, hit.timeSec);
-        });
-      });
-      return;
-    }
-
     const filtered = filterTranscript(this.opts.transcript, this.transcriptQuery);
     const matchCount = countTranscriptMatches(this.opts.transcript, this.transcriptQuery);
     const activeIdx = findActiveTranscriptIndex(this.opts.transcript, this.currentTime);
@@ -3073,9 +2956,34 @@ export class PlayerController {
       this.opts.onToggleBookmarkLecture(Math.round(this.currentTime), Math.round(this.duration))
     );
 
+    c.querySelector('#pCourseSearchBtn')?.addEventListener('click', () => this.openCourseSearchModal());
     c.querySelector('#pSummaryBtn')?.addEventListener('click', () => this.showSummaryModal());
 
     c.querySelector('#pCoursewareBtn')?.addEventListener('click', () => this.showCoursewareModal());
+
+    // Spotlight Course-Wide Knowledge Search modal wiring
+    const csModal = c.querySelector<HTMLElement>('#pCourseSearchModal');
+    const csInput = c.querySelector<HTMLInputElement>('#pCourseSearchInput');
+    c.querySelector('#pCourseSearchClose')?.addEventListener('click', () => this.closeCourseSearchModal());
+    csModal?.addEventListener('click', (e) => {
+      if (e.target === csModal) this.closeCourseSearchModal();
+    });
+    c.querySelector('#pCourseModalRefreshBtn')?.addEventListener('click', () => {
+      void this.opts.onEnsureCourseKnowledgeIndex(true);
+    });
+    csInput?.addEventListener('compositionstart', () => {
+      this.isCourseSearchComposing = true;
+    });
+    csInput?.addEventListener('compositionend', () => {
+      this.isCourseSearchComposing = false;
+      this.courseSearchQuery = csInput.value;
+      this.refreshCourseSearchModalHeaderAndResults();
+    });
+    csInput?.addEventListener('input', () => {
+      if (this.isCourseSearchComposing) return;
+      this.courseSearchQuery = csInput.value;
+      this.refreshCourseSearchModalHeaderAndResults();
+    });
 
     // Right sidebar tabs
     c.querySelectorAll<HTMLButtonElement>('[data-side]').forEach((btn) => {
@@ -3171,7 +3079,166 @@ export class PlayerController {
     handle.addEventListener('pointercancel', stop);
   }
 
+  private openCourseSearchModal(): void {
+    const modal = this.opts.container.querySelector<HTMLElement>('#pCourseSearchModal');
+    const input = this.opts.container.querySelector<HTMLInputElement>('#pCourseSearchInput');
+    if (!modal) return;
+    this.courseSearchOpen = true;
+    modal.classList.remove('hidden');
+    if (input) {
+      input.value = this.courseSearchQuery;
+      window.setTimeout(() => {
+        input.focus();
+        input.select();
+      }, 20);
+    }
+    this.refreshCourseSearchModalHeaderAndResults();
+    // Silent check: only indexes missing lectures; zero toast spam if already complete!
+    void this.opts.onEnsureCourseKnowledgeIndex(false);
+  }
+
+  private closeCourseSearchModal(): void {
+    this.courseSearchOpen = false;
+    this.opts.container.querySelector<HTMLElement>('#pCourseSearchModal')?.classList.add('hidden');
+  }
+
+  private refreshCourseSearchModalHeaderAndResults(): void {
+    const statsEl = this.opts.container.querySelector<HTMLElement>('#pCourseModalStats');
+    const refreshBtn = this.opts.container.querySelector<HTMLButtonElement>('#pCourseModalRefreshBtn');
+    const resEl = this.opts.container.querySelector<HTMLElement>('#pCourseSearchResults');
+    if (!resEl) return;
+
+    const indexedCount = this.opts.courseKnowledgeIndex
+      ? Object.keys(this.opts.courseKnowledgeIndex.lectures || {}).length
+      : 0;
+    const aiCount = this.opts.lectures.filter((l) => l.hasAi).length;
+    const statsLabel =
+      this.courseIndexProgressText ||
+      (aiCount > indexedCount ? `已索引 ${indexedCount}/${aiCount} 节 AI 课次` : `已索引 ${indexedCount} 节`);
+
+    if (statsEl) {
+      statsEl.textContent = statsLabel;
+      statsEl.className = `tabular-nums truncate ${
+        this.courseIndexProgressText ? 'text-primary font-medium' : 'text-fg-subtle'
+      }`;
+    }
+    if (refreshBtn) {
+      refreshBtn.classList.toggle('hidden', Boolean(this.courseIndexProgressText));
+    }
+
+    const q = this.courseSearchQuery.trim();
+    if (q.length < 2) {
+      resEl.innerHTML = `<div class="py-12 px-4 text-center space-y-2">
+        <div class="inline-flex items-center justify-center w-11 h-11 rounded-2xl bg-secondary-container text-primary mx-auto">
+          ${icons.sparkles(20)}
+        </div>
+        <div class="text-[14px] font-medium text-fg">搜知识点 · 定位到具体哪一节与几分几秒</div>
+        <p class="text-[12px] text-fg-muted">输入至少 2 个字（例如：拉普拉斯变换、特征值、收敛域），同时检索整门课的 AI 总结与字幕。</p>
+      </div>`;
+      return;
+    }
+
+    if (indexedCount === 0 && this.courseIndexProgressText) {
+      resEl.innerHTML = `<div class="py-12 flex flex-col items-center justify-center gap-2 text-[12px] text-fg-muted">
+        <div class="w-5 h-5 rounded-full border-2 border-primary border-t-transparent animate-spin"></div>
+        <span>${escapeHtml(this.courseIndexProgressText)}</span>
+      </div>`;
+      return;
+    }
+
+    const idxMap = this.opts.courseKnowledgeIndex
+      ? { [this.opts.course.teclId]: this.opts.courseKnowledgeIndex }
+      : {};
+    const hits = searchKnowledgeIndex(idxMap, this.courseSearchQuery, {
+      teclId: this.opts.course.teclId,
+      maxPerLecture: 4,
+      maxTotal: 60,
+    });
+
+    if (hits.length === 0) {
+      resEl.innerHTML = `<div class="py-12 px-4 text-center text-[13px] text-fg-muted">
+        ${indexedCount === 0 ? '暂未建立本课索引，点击右上角「刷新索引」开始扫描。' : `在已索引的 ${indexedCount} 节课中未找到「${escapeHtml(q)}」`}
+      </div>`;
+      return;
+    }
+
+    const byLecture = new Map<string, { title: string; courId: string; items: Array<{ hit: typeof hits[number]; idx: number }> }>();
+    hits.forEach((hit, idx) => {
+      let g = byLecture.get(hit.courId);
+      if (!g) {
+        g = { title: hit.lectureTitle, courId: hit.courId, items: [] };
+        byLecture.set(hit.courId, g);
+      }
+      g.items.push({ hit, idx });
+    });
+
+    resEl.innerHTML = [...byLecture.values()]
+      .map((grp) => {
+        const isCur = grp.courId === this.opts.detail.courId;
+        const cleanTitle = grp.title.replace(/^\d{2}-\d{2}\s+\d{2}:\d{2}\s*·\s*/, '');
+        return `<div class="space-y-1.5">
+          <div class="flex items-center justify-between gap-2 px-1">
+            <span class="text-[12px] font-semibold ${isCur ? 'text-primary' : 'text-fg'} truncate">${escapeHtml(cleanTitle)}</span>
+            ${isCur ? `<span class="px-1.5 py-0.5 rounded bg-secondary-container text-primary text-[11px] font-medium shrink-0">当前节</span>` : `<span class="text-[11px] text-fg-subtle tabular-nums shrink-0">${grp.items.length} 处</span>`}
+          </div>
+          <div class="space-y-1.5">
+            ${grp.items
+              .map(({ hit, idx }) => {
+                const isSummary = hit.source === 'summary';
+                return `<button type="button" data-cs-hit="${idx}" class="w-full text-left px-3.5 py-2.5 rounded-xl bg-surface-low hover:bg-surface-high border border-hairline transition-colors space-y-1">
+                  <div class="flex items-center justify-between gap-2">
+                    <span class="px-2 py-0.5 rounded-md bg-secondary-container text-primary text-[11px] font-mono tabular-nums font-semibold">${formatTime(hit.timeSec)}</span>
+                    <span class="px-2 py-0.5 rounded-full text-[11px] ${isSummary ? 'bg-secondary-container text-primary font-medium' : 'bg-surface-container text-fg-muted'}">${isSummary ? 'AI 总结' : 'AI 字幕'}</span>
+                  </div>
+                  <p class="text-[12px] leading-relaxed text-fg">${highlightKnowledgeText(hit.snippet, this.courseSearchQuery)}</p>
+                </button>`;
+              })
+              .join('')}
+          </div>
+        </div>`;
+      })
+      .join('');
+
+    resEl.querySelectorAll<HTMLButtonElement>('[data-cs-hit]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const hit = hits[Number(btn.dataset.csHit)];
+        if (!hit) return;
+        this.closeCourseSearchModal();
+        if (hit.courId === this.opts.detail.courId) {
+          this.seekTo(hit.timeSec);
+          return;
+        }
+        const matched = this.opts.lectures.find((l) => l.courId === hit.courId);
+        const target: LectureItem = matched ?? {
+          courId: hit.courId,
+          teclId: hit.teclId,
+          title: hit.lectureTitle,
+          letiNumber: 0,
+          courBeginTime: hit.courBeginTime,
+          courEndTime: '',
+          clroName: this.opts.course.clroName,
+          durationSec: 0,
+          hasAi: true,
+          hasPpt: false,
+        };
+        this.opts.onSwitchLecture(target, hit.timeSec);
+      });
+    });
+  }
+
   private handleKeyDown(e: KeyboardEvent): void {
+    // Allow ⌘K / Ctrl+K Spotlight course-wide knowledge search!
+    if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'k') {
+      e.preventDefault();
+      if (this.courseSearchOpen) this.closeCourseSearchModal();
+      else this.openCourseSearchModal();
+      return;
+    }
+    if (e.key === 'Escape' && this.courseSearchOpen) {
+      e.preventDefault();
+      this.closeCourseSearchModal();
+      return;
+    }
     // NEVER hijack system shortcuts like Cmd+C / Cmd+V / Cmd+A / Ctrl+C!
     if (e.metaKey || e.ctrlKey || e.altKey) return;
     const tag = ((e.target as HTMLElement)?.tagName || '').toLowerCase();

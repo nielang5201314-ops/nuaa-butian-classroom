@@ -567,3 +567,28 @@ input[type="range"].ft-range-light::-webkit-slider-thumb {
   0% { transform: translateX(-110%); }
   100% { transform: translateX(260%); }
 }
+
+/* Native macOS fullscreen chrome tightening */
+html.ft-fullscreen .ft-mac-drag-strip {
+  height: 6px !important;
+}
+html.ft-fullscreen .ft-rail-aside {
+  padding-top: 16px !important;
+}
+html.ft-fullscreen .ft-player-titlebar {
+  display: none !important;
+}
+html.ft-fullscreen .ft-player-stage-wrap {
+  padding: 6px 10px 10px 10px !important;
+}
+html.ft-fullscreen .ft-player-sidebar {
+  margin-top: 6px !important;
+  margin-bottom: 10px !important;
+  margin-right: 10px !important;
+}
+
+/* Soft vertical edge fade for sidebar scroll lists */
+.ft-scroll-fade {
+  -webkit-mask-image: linear-gradient(to bottom, transparent 0px, black 10px, black calc(100% - 14px), transparent 100%);
+  mask-image: linear-gradient(to bottom, transparent 0px, black 10px, black calc(100% - 14px), transparent 100%);
+}

@@ -84,7 +84,7 @@ export function renderSettingsView(container: HTMLElement, props: SettingsViewPr
 
   container.innerHTML = `
     <div class="flex-1 min-w-0 h-full flex flex-col bg-bg overflow-hidden">
-      <div class="h-[26px] shrink-0 mac-drag"></div>
+      <div class="ft-mac-drag-strip h-[26px] shrink-0 mac-drag"></div>
 
       <header class="h-[52px] shrink-0 px-6 flex items-center justify-between gap-4">
         <div class="flex items-center gap-2.5">

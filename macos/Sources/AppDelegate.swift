@@ -1,7 +1,7 @@
 import Cocoa
 import WebKit
 
-final class AppDelegate: NSObject, NSApplicationDelegate, WKScriptMessageHandler, WKNavigationDelegate {
+final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKScriptMessageHandler, WKNavigationDelegate {
     private var mainWindow: NSWindow!
     private var webView: WKWebView!
     private var localServer: LocalServer?
@@ -70,6 +70,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKScriptMessageHandler
         window.titlebarAppearsTransparent = true
         window.isMovableByWindowBackground = false
         window.minSize = NSSize(width: 1024, height: 680)
+        window.delegate = self
         window.contentView = webView
         window.center()
         window.makeKeyAndOrderFront(nil)
@@ -231,5 +232,18 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKScriptMessageHandler
     private func sendThemeEvent(_ mode: String) {
         setAppearance(mode)
         webView.evaluateJavaScript("window.__feitianNativeEvent && window.__feitianNativeEvent({type:'setTheme',payload:'\(mode)'});", completionHandler: nil)
+    }
+
+    // MARK: - NSWindowDelegate (Fullscreen Sync)
+    func windowWillEnterFullScreen(_ notification: Notification) { sendFullscreenEvent(true) }
+    func windowDidEnterFullScreen(_ notification: Notification) { sendFullscreenEvent(true) }
+    func windowWillExitFullScreen(_ notification: Notification) { sendFullscreenEvent(false) }
+    func windowDidExitFullScreen(_ notification: Notification) { sendFullscreenEvent(false) }
+
+    private func sendFullscreenEvent(_ isFs: Bool) {
+        webView?.evaluateJavaScript(
+            "window.__feitianNativeEvent && window.__feitianNativeEvent({type:'fullscreenChange',payload:\(isFs ? "true" : "false")});",
+            completionHandler: nil
+        )
     }
 }

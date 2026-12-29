@@ -104,6 +104,7 @@ class FeitianApp {
   private knowledgeIndex: Record<string, CourseKnowledgeIndex> = {};
   private indexingState: KnowledgeIndexingState = { running: false, done: 0, total: 0 };
   private indexSeq = 0;
+  private isFullscreen = false;
   private onboardingShownThisSession = false;
   private homeLoading = false;
   private player: PlayerController | null = null;
@@ -161,6 +162,10 @@ class FeitianApp {
         void this.bootstrapSession();
       } else if (ev.type === 'openSettings') {
         this.openSettingsView();
+      } else if (ev.type === 'fullscreenChange') {
+        this.isFullscreen = Boolean(ev.payload);
+        document.documentElement.classList.toggle('ft-fullscreen', this.isFullscreen);
+        this.player?.setFullscreenState(this.isFullscreen);
       }
     };
 
@@ -1041,6 +1046,7 @@ class FeitianApp {
       initialSpeed: this.prefs.defaultSpeed,
       initialSubtitles: this.prefs.subtitleEnabled,
       initialSidebarOpen: this.prefs.sidebarOpen,
+      initialFullscreen: this.isFullscreen,
       initialSeekSec,
       lecturesLoading: loadingFlags?.lecturesLoading,
       transcriptLoading: loadingFlags?.transcriptLoading,
@@ -1060,12 +1066,16 @@ class FeitianApp {
       onSwitchLecture: (lec, seekSec) => {
         void this.switchLectureInPlace(course, lec, seekSec);
       },
-      onEnsureCourseKnowledgeIndex: async () => {
-        await this.buildKnowledgeIndexForCourses([course], (courseIdx, text) => {
-          if (this.player && this.activeCourId) {
-            this.player.updateCourseKnowledgeIndex(courseIdx, text);
-          }
-        });
+      onEnsureCourseKnowledgeIndex: async (forceNotify = false) => {
+        await this.buildKnowledgeIndexForCourses(
+          [course],
+          (courseIdx, text) => {
+            if (this.player && this.activeCourId) {
+              this.player.updateCourseKnowledgeIndex(courseIdx, text);
+            }
+          },
+          !forceNotify
+        );
       },
       onToggleBookmarkLecture: (positionSec, durationSec) => {
         const cur = this.prefs.favoriteLectures.find((f) => f.courId === detail.courId);
@@ -1647,7 +1657,8 @@ class FeitianApp {
 
   private async buildKnowledgeIndexForCourses(
     targetCourses: CourseItem[],
-    onCourseProgress?: (courseIdx: CourseKnowledgeIndex | undefined, progressText: string) => void
+    onCourseProgress?: (courseIdx: CourseKnowledgeIndex | undefined, progressText: string) => void,
+    silentIfUpToDate = false
   ): Promise<void> {
     if (this.indexingState.running) {
       this.toast('正在建立索引，请稍候…', 'warn');
@@ -1701,7 +1712,9 @@ class FeitianApp {
         const onlyIdx = isSingleCourse ? this.knowledgeIndex[targetCourses[0].teclId] : undefined;
         onCourseProgress?.(onlyIdx, '');
         notifyHome();
-        this.toast('当前范围的课次已全部索引完成');
+        if (!silentIfUpToDate) {
+          this.toast('当前范围的课次已全部索引完成');
+        }
         return;
       }
 

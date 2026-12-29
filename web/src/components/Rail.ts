@@ -27,7 +27,7 @@ export function renderRail(container: HTMLElement, props: RailProps): void {
   const initials = props.user?.userName?.slice(0, 1) || (props.isDemo ? '演' : '我');
 
   container.innerHTML = `
-    <aside class="w-[76px] shrink-0 h-full bg-surface-low border-r border-hairline flex flex-col items-center justify-between pt-10 pb-4 select-none">
+    <aside class="ft-rail-aside w-[76px] shrink-0 h-full bg-surface-low border-r border-hairline flex flex-col items-center justify-between pt-10 pb-4 select-none">
       <!-- Top Brand + Nav -->
       <div class="flex flex-col items-center gap-5 w-full">
         <div class="flex flex-col items-center gap-1 text-primary mac-drag w-full py-1" title="补天云课堂">

@@ -99,7 +99,7 @@ export function renderHomeView(container: HTMLElement, props: HomeViewProps): vo
   container.innerHTML = `
     <div class="flex-1 min-w-0 h-full flex flex-col bg-bg overflow-hidden">
       <!-- Dedicated 28px macOS window drag strip (keeps controls below completely clickable!) -->
-      <div class="h-[26px] shrink-0 mac-drag"></div>
+      <div class="ft-mac-drag-strip h-[26px] shrink-0 mac-drag"></div>
 
       <!-- Interactive Top Bar (no mac-drag class, 100% clickable!) -->
       <header class="h-[52px] shrink-0 px-6 flex items-center justify-between gap-4 relative z-20">
