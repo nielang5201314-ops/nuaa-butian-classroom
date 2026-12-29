@@ -1,4 +1,4 @@
-.PHONY: all test typecheck web app win clean
+.PHONY: all test typecheck web app dmg win clean
 
 all: app
 
@@ -13,6 +13,9 @@ web:
 
 app:
 	./scripts/build_app.sh
+
+dmg:
+	./scripts/build_dmg.sh
 
 win:
 	./scripts/build_windows.sh
