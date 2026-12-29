@@ -33,7 +33,9 @@ import {
   getVodDetail,
   loadNotes,
   loadPrefs,
+  pauseOfflineDownload,
   removeOfflineRecord,
+  resumeOfflineDownload,
   savePrefs,
   sendKeepAlive,
   startOfflineDownload,
@@ -144,7 +146,7 @@ class FeitianApp {
   private setupToast(): void {
     const el = document.createElement('div');
     el.className =
-      'pointer-events-none fixed top-14 left-1/2 -translate-x-1/2 z-[100] opacity-0 -translate-y-2 transition-all duration-200';
+      'ft-toast pointer-events-none fixed top-14 left-1/2 -translate-x-1/2 z-[100] opacity-0 -translate-y-2 scale-95';
     el.innerHTML = `<div class="pointer-events-auto px-5 py-2.5 rounded-2xl text-[13px] font-medium shadow-2xl border border-hairline bg-surface-high text-fg flex items-center gap-3 backdrop-blur-md">
       <span id="ftToastDot" class="w-2.5 h-2.5 rounded-full bg-primary shrink-0"></span>
       <span id="ftToastText" class="whitespace-nowrap"></span>
@@ -161,8 +163,8 @@ class FeitianApp {
   }
 
   private hideToast(): void {
-    this.toastEl?.classList.remove('opacity-100', 'translate-y-0');
-    this.toastEl?.classList.add('opacity-0', '-translate-y-2');
+    this.toastEl?.classList.remove('opacity-100', 'translate-y-0', 'scale-100');
+    this.toastEl?.classList.add('opacity-0', '-translate-y-2', 'scale-95');
   }
 
   private toast(
@@ -189,8 +191,8 @@ class FeitianApp {
         actBtn.classList.add('hidden');
       }
     }
-    this.toastEl.classList.remove('opacity-0', '-translate-y-2');
-    this.toastEl.classList.add('opacity-100', 'translate-y-0');
+    this.toastEl.classList.remove('opacity-0', '-translate-y-2', 'scale-95');
+    this.toastEl.classList.add('opacity-100', 'translate-y-0', 'scale-100');
     if (this.toastTimer !== null) window.clearTimeout(this.toastTimer);
     this.toastTimer = window.setTimeout(() => this.hideToast(), action ? 4200 : 3000);
   }
@@ -301,7 +303,7 @@ class FeitianApp {
     } catch (err) {
       if (err instanceof AuthRequiredError) {
         this.screen = 'login';
-        this.toast('登录已过期，请重新扫码登录', 'warn');
+        this.toast('登录已过期，请重新登录', 'warn');
       } else {
         this.toast('获取课程列表失败，请检查校园网或 VPN', 'error');
       }
@@ -400,7 +402,7 @@ class FeitianApp {
     const backdrop = document.createElement('div');
     backdrop.className = 'fixed inset-0 z-[90] ft-modal-backdrop flex items-center justify-center p-6';
     backdrop.innerHTML = `
-      <div class="w-full max-w-[420px] rounded-2xl bg-surface-container border border-hairline shadow-2xl p-5 space-y-4 ft-fade-in">
+      <div class="w-full max-w-[420px] rounded-2xl bg-surface-container border border-hairline shadow-2xl p-5 space-y-4 ft-modal-panel">
         <div class="text-[15px] font-semibold text-fg">${title}</div>
         <textarea id="rmInput" rows="3" placeholder="${placeholder}" class="w-full rounded-xl bg-surface-high border border-hairline p-3 text-[13px] text-fg placeholder:text-fg-subtle outline-none focus:border-primary resize-none">${initialValue.replace(/</g, '&lt;')}</textarea>
         <div class="flex items-center justify-between gap-2">
@@ -509,7 +511,9 @@ class FeitianApp {
 
     this.miniVisible = true;
     this.miniEl.classList.remove('hidden');
-    this.miniEl.classList.add('ft-fade-in');
+    this.miniEl.classList.remove('ft-mini-enter');
+    void this.miniEl.offsetWidth;
+    this.miniEl.classList.add('ft-mini-enter');
 
     this.player.attachMiniStage(slot, (pct, playing) => {
       if (progEl) progEl.style.width = `${pct}%`;
@@ -662,7 +666,7 @@ class FeitianApp {
       if (err instanceof AuthRequiredError) {
         this.screen = 'login';
         this.render();
-        this.toast('登录已过期，请重新扫码登录', 'warn');
+        this.toast('登录已过期，请重新登录', 'warn');
       } else {
         this.toast('加载课程回放失败，请稍后重试', 'error');
         this.screen = 'home';
@@ -1023,6 +1027,26 @@ class FeitianApp {
           };
         void this.openCourse(matchedCourse, rec.courId, rec.localUrl, rec.secondaryLocalUrl);
       },
+      onPauseOffline: (courId: string) => {
+        void pauseOfflineDownload(courId).then((rec) => {
+          if (rec) {
+            this.offlineRecords = this.offlineRecords.map((r) => (r.courId === courId ? rec : r));
+            const homeSlot = this.homeLayer.querySelector<HTMLElement>('#homeSlot');
+            if (homeSlot) this.refreshHomeMainOnly(homeSlot);
+            this.toast('已暂停下载');
+          }
+        });
+      },
+      onResumeOffline: (courId: string) => {
+        void resumeOfflineDownload(courId).then((rec) => {
+          if (rec) {
+            this.offlineRecords = this.offlineRecords.map((r) => (r.courId === courId ? rec : r));
+            const homeSlot = this.homeLayer.querySelector<HTMLElement>('#homeSlot');
+            if (homeSlot) this.refreshHomeMainOnly(homeSlot);
+            this.toast('已继续下载');
+          }
+        });
+      },
       onDeleteOffline: (courId: string) => {
         void removeOfflineRecord(courId).then(() => {
           this.offlineRecords = this.offlineRecords.filter((r) => r.courId !== courId);
@@ -1044,7 +1068,7 @@ class FeitianApp {
     if (this.screen === 'loading') {
       this.homeLayer.innerHTML = `<div class="h-full w-full flex flex-col items-center justify-center bg-bg text-fg-muted text-[13px] gap-3">
         <div class="w-6 h-6 rounded-full border-2 border-primary border-t-transparent animate-spin"></div>
-        <span>正在连接飞天云课堂...</span>
+        <span>正在连接云翼课堂...</span>
       </div>`;
       return;
     }
@@ -1097,14 +1121,14 @@ class FeitianApp {
     const backdrop = document.createElement('div');
     backdrop.className = 'fixed inset-0 z-50 ft-modal-backdrop flex items-center justify-center p-6';
     backdrop.innerHTML = `
-      <div class="w-full max-w-[340px] rounded-2xl bg-surface-container border border-hairline shadow-2xl p-5 space-y-4 ft-fade-in">
+      <div class="w-full max-w-[340px] rounded-2xl bg-surface-container border border-hairline shadow-2xl p-5 space-y-4 ft-modal-panel">
         <div class="space-y-1">
           <div class="text-[15px] font-semibold text-fg">${this.user?.userName ?? '已登录'}</div>
           <div class="text-[12px] text-fg-muted">${this.user?.orgaName ?? '南京航空航天大学'} · 会话有效</div>
         </div>
         <div class="space-y-2 pt-1">
-          <button id="accRelogin" type="button" class="w-full py-2 rounded-full bg-surface-high text-fg text-[13px] font-medium hover:opacity-90">重新扫码登录</button>
-          <button id="accLogout" type="button" class="w-full py-2 rounded-full bg-surface-high text-danger text-[13px] font-medium hover:opacity-90">退出登录</button>
+          <button id="accRelogin" type="button" class="ft-press w-full py-2 rounded-full bg-surface-high text-fg text-[13px] font-medium hover:opacity-90">重新登录</button>
+          <button id="accLogout" type="button" class="ft-press w-full py-2 rounded-full bg-surface-high text-danger text-[13px] font-medium hover:opacity-90">退出登录</button>
           <button id="accClose" type="button" class="w-full py-1.5 text-[12px] text-fg-muted hover:text-fg">关闭</button>
         </div>
       </div>

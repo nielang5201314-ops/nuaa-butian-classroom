@@ -6,9 +6,9 @@ const base = (size: number, body: string, cls = '') =>
 export const icons = {
   brand: (size = 24) =>
     `<svg width="${size}" height="${size}" viewBox="0 0 28 28" fill="none" aria-hidden="true">
-      <rect width="28" height="28" rx="8" fill="currentColor" fill-opacity="0.14"/>
-      <path d="M14 5.5L21 20.5L14 16.8L7 20.5L14 5.5Z" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"/>
-      <circle cx="14" cy="14" r="1.6" fill="currentColor"/>
+      <rect width="28" height="28" rx="8" fill="currentColor" fill-opacity="0.10"/>
+      <path d="M5.6 15.8L14.3 19.3L22.1 14.3L12.6 24.1L5.6 15.8Z" fill="currentColor" fill-opacity="0.46"/>
+      <path d="M5.0 13.4L23.4 6.6L15.4 17.5L10.2 14.8L5.0 13.4Z" fill="currentColor"/>
     </svg>`,
   playCircle: (size = 20) => base(size, '<circle cx="12" cy="12" r="9.5"/><path d="M10 8.8l5.5 3.2-5.5 3.2V8.8z" fill="currentColor" stroke="none"/>'),
   grid: (size = 20) => base(size, '<rect x="3.5" y="3.5" width="7" height="7" rx="1.8"/><rect x="13.5" y="3.5" width="7" height="7" rx="1.8"/><rect x="3.5" y="13.5" width="7" height="7" rx="1.8"/><rect x="13.5" y="13.5" width="7" height="7" rx="1.8"/>'),

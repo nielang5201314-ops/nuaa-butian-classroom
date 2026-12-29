@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Generate a crisp macOS squircle AppIcon.icns for 飞天云课堂 (zero external Python deps)."""
+"""Generate a sculpted macOS squircle AppIcon.icns for 云翼课堂 (zero external Python deps)."""
 
 import math
 import pathlib
@@ -15,7 +15,7 @@ def write_png(path: pathlib.Path, width: int, height: int, rgba_bytes: bytes) ->
     raw_rows = bytearray()
     stride = width * 4
     for y in range(height):
-        raw_rows.append(0)  # filter type 0 (None)
+        raw_rows.append(0)
         raw_rows.extend(rgba_bytes[y * stride : (y + 1) * stride])
 
     ihdr = struct.pack(">IIBBBBB", width, height, 8, 6, 0, 0, 0)
@@ -29,15 +29,45 @@ def sd_rounded_box(px: float, py: float, bx: float, by: float, r: float) -> floa
     return math.hypot(max(qx, 0.0), max(qy, 0.0)) + min(max(qx, qy), 0.0) - r
 
 
-def sd_segment(px: float, py: float, ax: float, ay: float, bx: float, by: float) -> float:
-    pax, pay = px - ax, py - ay
-    bax, bay = bx - ax, by - ay
-    h = max(0.0, min(1.0, (pax * bax + pay * bay) / (bax * bax + bay * bay)))
-    return math.hypot(pax - bax * h, pay - bay * h)
+def sd_polygon(px: float, py: float, pts: list[tuple[float, float]]) -> float:
+    """Exact signed distance to a simple closed polygon (negative inside)."""
+    n = len(pts)
+    dx = px - pts[0][0]
+    dy = py - pts[0][1]
+    d = dx * dx + dy * dy
+    s = 1.0
+    j = n - 1
+    for i in range(n):
+        ex = pts[j][0] - pts[i][0]
+        ey = pts[j][1] - pts[i][1]
+        wx = px - pts[i][0]
+        wy = py - pts[i][1]
+        denom = ex * ex + ey * ey
+        t = max(0.0, min(1.0, (wx * ex + wy * ey) / denom)) if denom > 0 else 0.0
+        bx = wx - ex * t
+        by = wy - ey * t
+        d = min(d, bx * bx + by * by)
+
+        c1 = py >= pts[i][1]
+        c2 = py < pts[j][1]
+        c3 = ex * wy > ey * wx
+        if (c1 and c2 and c3) or (not c1 and not c2 and not c3):
+            s = -s
+        j = i
+    return s * math.sqrt(d)
 
 
 def mix(a: float, b: float, t: float) -> float:
     return a + (b - a) * t
+
+
+def clamp01(t: float) -> float:
+    return 0.0 if t < 0.0 else (1.0 if t > 1.0 else t)
+
+
+def blend(r: float, g: float, b: float, nr: float, ng: float, nb: float, alpha: float) -> tuple[float, float, float]:
+    a = clamp01(alpha)
+    return mix(r, nr, a), mix(g, ng, a), mix(b, nb, a)
 
 
 def render_icon(size: int = 1024) -> bytes:
@@ -46,14 +76,23 @@ def render_icon(size: int = 1024) -> bytes:
     box_half = size * 0.405
     corner_r = size * 0.185
 
-    # Flight emblem vertices (normalized around center)
-    top = (0.0, -0.225 * size)
-    right = (0.205 * size, 0.19 * size)
-    mid = (0.0, 0.095 * size)
-    left = (-0.205 * size, 0.19 * size)
-    stroke_w = size * 0.042
-    dot_cy = -0.005 * size
-    dot_r = size * 0.036
+    # Sculpted twin-wing play-prism emblem (centered with optical offset)
+    # Upper wing: sleek aerodynamic delta sweeping up-right (reads as both wing and play chevron)
+    upper_wing = [
+        (-0.205 * size, -0.025 * size),
+        (0.245 * size, -0.175 * size),
+        (0.045 * size, 0.095 * size),
+        (-0.075 * size, 0.032 * size),
+    ]
+    # Lower wing: nested supporting indigo prism facet
+    lower_wing = [
+        (-0.185 * size, 0.048 * size),
+        (0.030 * size, 0.130 * size),
+        (0.185 * size, 0.028 * size),
+        (-0.025 * size, 0.255 * size),
+    ]
+    # Subtle soft highlight crest inside upper wing
+    round_r = size * 0.026
 
     for y in range(size):
         py = y + 0.5 - half
@@ -64,43 +103,80 @@ def render_icon(size: int = 1024) -> bytes:
             if d_box > 1.5:
                 continue
 
-            alpha = max(0.0, min(1.0, 0.5 - d_box))
-            # Subtle cobalt-indigo dark gradient matching UI 2.0
-            t = max(0.0, min(1.0, (py + box_half) / (2.0 * box_half)))
-            s = max(0.0, min(1.0, (px + box_half) / (2.0 * box_half)))
-            r = mix(38.0, 18.0, t) + (1.0 - s) * 8.0
-            g = mix(46.0, 21.0, t) + (1.0 - s) * 10.0
-            b = mix(78.0, 34.0, t) + (1.0 - s) * 14.0
+            alpha = clamp01(0.5 - d_box)
 
-            # Soft radial glow near top center
-            glow_d = math.hypot(px, py + 0.1 * size) / (size * 0.46)
-            glow = max(0.0, 1.0 - glow_d) ** 2.2
-            r += glow * 34.0
-            g += glow * 42.0
-            b += glow * 68.0
+            # Obsidian-indigo diagonal base (#131726 -> #222B4D)
+            diag = clamp01(((px + box_half) * 0.55 + (py + box_half) * 0.45) / (2.0 * box_half))
+            top_t = clamp01((py + box_half) / (2.0 * box_half))
+            r = mix(28.0, 16.0, top_t) + diag * 6.0
+            g = mix(36.0, 20.0, top_t) + diag * 9.0
+            b = mix(68.0, 36.0, top_t) + diag * 16.0
 
-            # Crisp geometric rim highlight
-            if -2.5 < d_box < 0.5:
-                rim = 1.0 - abs(d_box + 0.8) / 1.8
-                rim = max(0.0, rim) * 0.22
-                r = mix(r, 200.0, rim)
-                g = mix(g, 212.0, rim)
-                b = mix(b, 255.0, rim)
+            # Soft top-left atmospheric periwinkle glow (Apple/Linear glass feel)
+            glow_tl = max(0.0, 1.0 - math.hypot(px + 0.18 * size, py + 0.22 * size) / (size * 0.58)) ** 2.1
+            r += glow_tl * 38.0
+            g += glow_tl * 48.0
+            b += glow_tl * 88.0
 
-            # Emblem stroke: clean flight / play chevron
-            d1 = sd_segment(px, py, top[0], top[1], right[0], right[1])
-            d2 = sd_segment(px, py, right[0], right[1], mid[0], mid[1])
-            d3 = sd_segment(px, py, mid[0], mid[1], left[0], left[1])
-            d4 = sd_segment(px, py, left[0], left[1], top[0], top[1])
-            d_stroke = min(d1, d2, d3, d4) - stroke_w * 0.5
-            d_dot = math.hypot(px, py - dot_cy) - dot_r
-            d_emblem = min(d_stroke, d_dot)
+            # Subtle bottom-right slate-blue counter glow
+            glow_br = max(0.0, 1.0 - math.hypot(px - 0.22 * size, py - 0.24 * size) / (size * 0.50)) ** 2.4
+            r += glow_br * 14.0
+            g += glow_br * 20.0
+            b += glow_br * 42.0
 
-            if d_emblem < 1.5:
-                ea = max(0.0, min(1.0, 0.5 - d_emblem))
-                r = mix(r, 224.0, ea)
-                g = mix(g, 230.0, ea)
-                b = mix(b, 255.0, ea)
+            # Soft inner specular top band
+            sheen = max(0.0, 1.0 - (py + box_half) / (size * 0.34)) ** 2.5 * 0.09
+            r, g, b = blend(r, g, b, 215.0, 224.0, 255.0, sheen)
+
+            # Distance to lower & upper sculpted wing facets (slightly rounded corners)
+            d_low = sd_polygon(px, py, lower_wing) - round_r
+            d_up = sd_polygon(px, py, upper_wing) - round_r
+
+            # Soft drop shadows cast beneath wings
+            d_low_sh = sd_polygon(px, py - size * 0.028, lower_wing) - round_r
+            if d_low_sh < size * 0.075:
+                sh = clamp01(1.0 - max(0.0, d_low_sh) / (size * 0.075)) ** 2.2 * 0.42
+                r, g, b = blend(r, g, b, 6.0, 8.0, 16.0, sh)
+
+            # Render lower cobalt-indigo wing (#7A8CD8 -> #515D8C)
+            if d_low < 1.5:
+                la = clamp01(0.5 - d_low)
+                lt = clamp01((py - 0.02 * size) / (0.26 * size))
+                ls = clamp01((px + 0.18 * size) / (0.38 * size))
+                lr = mix(132.0, 82.0, lt) + ls * 14.0
+                lg = mix(148.0, 96.0, lt) + ls * 16.0
+                lb = mix(226.0, 152.0, lt) + ls * 20.0
+                # Soft inner bevel along top-left edge
+                if -size * 0.012 < d_low < 0.0:
+                    bev = clamp01(1.0 + d_low / (size * 0.012)) * 0.25
+                    lr, lg, lb = blend(lr, lg, lb, 220.0, 228.0, 255.0, bev)
+                r, g, b = blend(r, g, b, lr, lg, lb, la)
+
+            # Ambient shadow from upper wing onto lower wing
+            d_up_sh = sd_polygon(px, py - size * 0.022, upper_wing) - round_r
+            if d_up_sh < size * 0.055:
+                ush = clamp01(1.0 - max(0.0, d_up_sh) / (size * 0.055)) ** 2.0 * 0.36
+                r, g, b = blend(r, g, b, 14.0, 18.0, 38.0, ush)
+
+            # Render upper pearlescent lavender-white wing (#EAEFFF -> #BCC7FD)
+            if d_up < 1.5:
+                ua = clamp01(0.5 - d_up)
+                ut = clamp01((px + 0.21 * size) / (0.46 * size))
+                uv = clamp01((py + 0.18 * size) / (0.28 * size))
+                ur = mix(244.0, 190.0, ut * 0.55 + uv * 0.45)
+                ug = mix(247.0, 202.0, ut * 0.55 + uv * 0.45)
+                ub = mix(255.0, 253.0, ut * 0.4 + uv * 0.6)
+                # Subtle bright edge specular
+                if -size * 0.010 < d_up < 0.0:
+                    eb = clamp01(1.0 + d_up / (size * 0.010)) * 0.30
+                    ur, ug, ub = blend(ur, ug, ub, 255.0, 255.0, 255.0, eb)
+                r, g, b = blend(r, g, b, ur, ug, ub, ua)
+
+            # Crisp 1.5px glass rim highlight on squircle border
+            if -3.0 < d_box < 0.5:
+                rim = max(0.0, 1.0 - abs(d_box + 1.0) / 2.0) * 0.26
+                top_bias = clamp01(1.15 - top_t)
+                r, g, b = blend(r, g, b, 210.0, 222.0, 255.0, rim * (0.55 + 0.45 * top_bias))
 
             idx = row_off + x * 4
             buf[idx] = int(max(0, min(255, r)))

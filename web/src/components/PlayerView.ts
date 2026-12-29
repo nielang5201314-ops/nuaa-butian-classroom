@@ -367,7 +367,7 @@ export class PlayerController {
   }
 
   private actionPillClass(active = false): string {
-    return `px-3.5 py-1.5 rounded-full text-[12px] font-medium inline-flex items-center gap-1.5 transition-colors whitespace-nowrap ${
+    return `ft-press px-3.5 py-1.5 rounded-full text-[12px] font-medium inline-flex items-center gap-1.5 whitespace-nowrap ${
       active
         ? 'bg-secondary-container text-primary'
         : 'bg-surface-container text-fg-muted hover:text-fg hover:bg-surface-high'
@@ -437,9 +437,9 @@ export class PlayerController {
                 ${icons.search(13)}
                 <span id="pCropBtnLabel">缩放</span>
               </button>
-              <div id="pCropMenu" class="hidden absolute top-9 right-0 w-[232px] rounded-2xl bg-surface-high border border-hairline shadow-xl p-2 z-40 space-y-1.5">
+              <div id="pCropMenu" class="hidden ft-popover absolute top-9 right-0 w-[232px] rounded-2xl bg-surface-high border border-hairline shadow-xl p-2 z-40 space-y-1.5">
                 <div class="px-2 pt-0.5 text-[12px] text-fg-subtle leading-snug">
-                  双指缩放 · 拖动平移 · 按 Esc 返回
+                  双指缩放 · 拖动平移 · 双击还原
                 </div>
                 <div class="flex items-center justify-between gap-1 px-1.5 py-1 rounded-xl bg-surface-container">
                   <button id="pZoomOutBtn" type="button" class="w-7 h-7 rounded-lg flex items-center justify-center text-fg hover:bg-surface-highest transition-colors" title="缩小">${icons.minus(13)}</button>
@@ -508,11 +508,6 @@ export class PlayerController {
                   <span>互换左右</span>
                 </button>
 
-                <!-- Subtle Floating Zoom Badge (only visible when zoomed or cropped) -->
-                <button id="pZoomBadge" type="button" class="hidden absolute top-3 left-3 z-20 px-2.5 py-1 rounded-full text-[12px] font-medium text-white tabular-nums backdrop-blur-md hover:opacity-95 transition-opacity" style="background: rgba(24,25,32,0.78); border: 1px solid rgba(255,255,255,0.14);" title="按 Esc 或点击还原">
-                  按 Esc 返回
-                </button>
-
                 <!-- Centered Play/Pause Flash Feedback -->
                 <div id="pCenterFlash" class="pointer-events-none hidden absolute inset-0 z-20 flex items-center justify-center">
                   <div class="w-16 h-16 rounded-full flex items-center justify-center text-white backdrop-blur-md ft-center-flash" style="background: rgba(13,14,18,0.62);"></div>
@@ -568,7 +563,7 @@ export class PlayerController {
                       <button id="pFitBtn" type="button" class="px-2 py-1 rounded-md text-[12px] text-fg-muted hover:text-fg hover:bg-surface-high transition-colors whitespace-nowrap" title="画面比例（去除上下黑边）">
                         <span id="pFitLabel">${this.videoFit === 'cover' ? '去黑边' : this.videoFit === 'fill' ? '拉伸' : '适应'}</span>
                       </button>
-                      <div id="pFitMenu" class="hidden absolute bottom-9 right-0 w-36 rounded-xl bg-surface-high border border-hairline shadow-xl p-1.5 z-40 space-y-0.5">
+                      <div id="pFitMenu" class="hidden ft-popover-up absolute bottom-9 right-0 w-36 rounded-xl bg-surface-high border border-hairline shadow-xl p-1.5 z-40 space-y-0.5">
                         ${(
                           [
                             ['contain', '适应（完整画面）'],
@@ -605,7 +600,7 @@ export class PlayerController {
                       }" title="WebGL2 AMD CAS 显卡实时锐化（真正增强边缘清晰度）">
                         <span id="pEnhanceLabel">${this.enhanceLevel === 'text' ? '锐化·文字' : this.enhanceLevel === 'strong' ? '锐化·板书' : '锐化'}</span>
                       </button>
-                      <div id="pEnhanceMenu" class="hidden absolute bottom-9 right-0 w-[232px] rounded-xl bg-surface-high border border-hairline shadow-xl p-1.5 z-40 space-y-0.5">
+                      <div id="pEnhanceMenu" class="hidden ft-popover-up absolute bottom-9 right-0 w-[232px] rounded-xl bg-surface-high border border-hairline shadow-xl p-1.5 z-40 space-y-0.5">
                         <div class="px-2 pt-1 pb-1 text-[12px] text-fg-subtle leading-snug">
                           使用 WebGL2 AMD CAS 显卡算法实时增强文字与板书边缘
                         </div>
@@ -631,7 +626,7 @@ export class PlayerController {
                       <button id="pSpeedBtn" type="button" class="px-2.5 py-1 rounded-md text-[12px] font-mono font-medium tabular-nums text-fg hover:bg-surface-high transition-colors" title="倍速 ([ / ])">
                         ${formatSpeed(this.speed)}
                       </button>
-                      <div id="pSpeedMenu" class="hidden absolute bottom-9 right-0 w-24 rounded-xl bg-surface-high border border-hairline shadow-xl py-1 z-40">
+                      <div id="pSpeedMenu" class="hidden ft-popover-up absolute bottom-9 right-0 w-24 rounded-xl bg-surface-high border border-hairline shadow-xl py-1 z-40">
                         ${SPEED_STEPS.map(
                           (s) => `
                           <button type="button" data-speed="${s}" class="w-full px-3 py-1.5 text-left text-[12px] font-mono tabular-nums hover:bg-surface-highest transition-colors ${
@@ -644,7 +639,7 @@ export class PlayerController {
                     <!-- Subtitle Toggle -->
                     <button id="pSubBtn" type="button" class="w-8 h-8 rounded-full flex items-center justify-center transition-colors ${
                       this.subtitlesOn ? 'bg-secondary-container text-primary' : 'text-fg-muted hover:text-fg hover:bg-surface-high'
-                    }" title="字幕开关 (C)">
+                    }" title="字幕开关">
                       ${icons.subtitles(16)}
                     </button>
 
@@ -658,7 +653,7 @@ export class PlayerController {
                           ? `<button id="pAudioMenuBtn" type="button" class="w-5 h-7 rounded-md flex items-center justify-center text-fg-subtle hover:text-fg hover:bg-surface-high transition-colors" title="声音来源（若听不到声音点这里切换）">
                               ${icons.chevronDown(12)}
                             </button>
-                            <div id="pAudioMenu" class="hidden absolute bottom-9 right-0 w-[236px] rounded-xl bg-surface-high border border-hairline shadow-xl p-2 z-40 space-y-1">
+                            <div id="pAudioMenu" class="hidden ft-popover-up absolute bottom-9 right-0 w-[236px] rounded-xl bg-surface-high border border-hairline shadow-xl p-2 z-40 space-y-1">
                               <div class="px-2 pt-1 pb-1">
                                 <div class="text-[12px] font-semibold text-fg">声音来源</div>
                                 <div class="text-[12px] text-fg-subtle leading-snug mt-0.5">学校麦克风通常录在「教师/黑板」画面中，若无声可切换</div>
@@ -724,8 +719,6 @@ export class PlayerController {
                     ? `<span>·</span><span>Tab 换屏</span>`
                     : ''
                 }
-                <span>·</span>
-                <span>S 截PPT</span>
               </div>
             </div>
           </div>
@@ -748,7 +741,7 @@ export class PlayerController {
 
         <!-- Slide-over Modal for AI Summary / Courseware -->
         <div id="pModal" class="hidden fixed inset-0 z-50 ft-modal-backdrop flex items-center justify-center p-6">
-          <div class="w-full max-w-[520px] max-h-[80vh] rounded-2xl bg-surface-container border border-hairline shadow-2xl flex flex-col overflow-hidden ft-fade-in">
+          <div class="w-full max-w-[520px] max-h-[80vh] rounded-2xl bg-surface-container border border-hairline shadow-2xl flex flex-col overflow-hidden ft-modal-panel">
             <div class="px-5 py-3.5 border-b border-hairline flex items-center justify-between">
               <h3 id="pModalTitle" class="text-[14px] font-semibold text-fg"></h3>
               <button id="pModalClose" type="button" class="w-7 h-7 rounded-full flex items-center justify-center text-fg-muted hover:text-fg hover:bg-surface-high">${icons.close(16)}</button>
@@ -803,6 +796,7 @@ export class PlayerController {
         .then(() => {
           if (!this.destroyed) {
             this.playing = true;
+            if (this.audioEnhance) this.vocalEnhancer.resumeIfNeeded();
             this.updatePlayIcon();
           }
         })
@@ -1214,7 +1208,10 @@ export class PlayerController {
       for (const v of this.getActiveVideos()) {
         if (Math.abs(v.playbackRate - this.speed) > 0.01) v.playbackRate = this.speed;
         if (this.playing) {
-          if (this.audioEnhance) this.vocalEnhancer.resumeIfNeeded();
+          if (this.audioEnhance && v === (this.getMediaEl(this.audioRole) || this.getMasterVideo())) {
+            this.vocalEnhancer.attach(v);
+            this.vocalEnhancer.setEnabled(true);
+          }
           v.play().catch(() => { /* ignore autoplay block */ });
         } else {
           v.pause();
@@ -1533,7 +1530,7 @@ export class PlayerController {
           sortedNotes.length === 0
             ? `<div class="py-12 text-center text-[12px] text-fg-muted space-y-1">
                 <div>还没有笔记</div>
-                <div class="text-fg-subtle">按 S 或点击「截 PPT」保存带图笔记</div>
+                <div class="text-fg-subtle">点击「截 PPT」保存带图笔记</div>
               </div>`
             : sortedNotes
                 .map(
@@ -2007,10 +2004,6 @@ export class PlayerController {
       e.stopPropagation();
       this.resetZoomAndCrop();
     });
-    c.querySelector('#pZoomBadge')?.addEventListener('click', (e) => {
-      e.stopPropagation();
-      this.resetZoomAndCrop();
-    });
     c.querySelectorAll<HTMLButtonElement>('[data-crop]').forEach((btn) => {
       btn.addEventListener('click', () => {
         const mode = btn.dataset.crop || 'off';
@@ -2086,6 +2079,13 @@ export class PlayerController {
         const role = btn.dataset.audioRole as StreamRole;
         this.audioRole = role;
         this.setVolume(this.volume, this.muted);
+        if (this.audioEnhance) {
+          const nextMaster = this.getMediaEl(role);
+          if (nextMaster) {
+            this.vocalEnhancer.attach(nextMaster);
+            this.vocalEnhancer.setEnabled(true);
+          }
+        }
         c.querySelectorAll<HTMLButtonElement>('[data-audio-role]').forEach((b) => {
           const active = b.dataset.audioRole === role;
           b.className = `w-full px-2.5 py-1.5 rounded-lg text-left text-[12px] flex items-center justify-between hover:bg-surface-highest transition-colors ${
@@ -2308,6 +2308,8 @@ export class PlayerController {
   }
 
   private handleKeyDown(e: KeyboardEvent): void {
+    // NEVER hijack system shortcuts like Cmd+C / Cmd+V / Cmd+A / Ctrl+C!
+    if (e.metaKey || e.ctrlKey || e.altKey) return;
     const tag = ((e.target as HTMLElement)?.tagName || '').toLowerCase();
     if (tag === 'input' || tag === 'textarea' || tag === 'select') return;
 
@@ -2330,7 +2332,7 @@ export class PlayerController {
     } else if (e.key === 'ArrowRight') {
       e.preventDefault();
       this.seekTo(this.currentTime + 5);
-    } else if (e.key === 'Tab' && this.layout !== 'single') {
+    } else if (e.key === 'Tab' && this.effectiveStreamCount >= 2 && this.layout !== 'single') {
       e.preventDefault();
       this.swapScreens();
     } else if (e.key === '[') {
@@ -2339,14 +2341,6 @@ export class PlayerController {
     } else if (e.key === ']') {
       this.setSpeed(nextSpeedStep(this.speed, 1));
       this.opts.onToast(`倍速 ${formatSpeed(this.speed)}`);
-    } else if (e.key.toLowerCase() === 's') {
-      e.preventDefault();
-      void this.capturePptScreenshot();
-    } else if (e.key.toLowerCase() === 'c') {
-      this.subtitlesOn = !this.subtitlesOn;
-      this.opts.onSubtitleToggle(this.subtitlesOn);
-      this.updateTimeDisplay();
-      this.opts.onToast(this.subtitlesOn ? '字幕已开启' : '字幕已关闭');
     } else if (e.key.toLowerCase() === 'f') {
       this.opts.onToggleFullscreen();
     }
@@ -2419,7 +2413,7 @@ export class PlayerController {
         this.customCrop = { x, y, w, h };
         this.applyVideoFitAndEnhance();
         this.applyZoomTransform();
-        this.opts.onToast('已放大区域 · 按 Esc 返回');
+        this.opts.onToast('已放大区域');
       }
     };
 
@@ -2466,8 +2460,6 @@ export class PlayerController {
     const cropBtn = this.opts.container.querySelector<HTMLButtonElement>('#pCropBtn');
     const cropLbl = this.opts.container.querySelector<HTMLElement>('#pCropBtnLabel');
     const readout = this.opts.container.querySelector<HTMLElement>('#pZoomReadout');
-    const badge = this.opts.container.querySelector<HTMLElement>('#pZoomBadge');
-    const splitSwap = this.opts.container.querySelector<HTMLElement>('#pSplitSwapBtn');
     if (!primary || !stage) return;
 
     if (this.zoom > 1.01) {
@@ -2501,16 +2493,6 @@ export class PlayerController {
           this.opts.resolvedTheme === 'dark' ? 'var(--surface-highest)' : 'var(--surface-lowest)';
       } else {
         cropBtn.style.background = '';
-      }
-    }
-    if (badge) {
-      if (isActive) {
-        const text = isZoomed ? `${this.zoom.toFixed(1)}× · 按 Esc 返回` : '按 Esc 返回';
-        badge.textContent = text;
-        badge.style.top = this.layout === 'split' && splitSwap && !splitSwap.classList.contains('hidden') ? '44px' : '12px';
-        badge.classList.remove('hidden');
-      } else {
-        badge.classList.add('hidden');
       }
     }
   }

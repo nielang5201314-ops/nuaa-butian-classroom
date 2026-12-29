@@ -979,6 +979,30 @@ export async function startOfflineDownload(payload: {
   }
 }
 
+export async function pauseOfflineDownload(courId: string): Promise<OfflineRecord | null> {
+  try {
+    const res = await fetchJson<{ record: OfflineRecord }>('/local/offline/pause', {
+      method: 'POST',
+      body: JSON.stringify({ courId }),
+    });
+    return res.record;
+  } catch {
+    return null;
+  }
+}
+
+export async function resumeOfflineDownload(courId: string): Promise<OfflineRecord | null> {
+  try {
+    const res = await fetchJson<{ record: OfflineRecord }>('/local/offline/resume', {
+      method: 'POST',
+      body: JSON.stringify({ courId }),
+    });
+    return res.record;
+  } catch {
+    return null;
+  }
+}
+
 export async function removeOfflineRecord(courId: string): Promise<void> {
   try {
     await fetch(`/local/offline/${encodeURIComponent(courId)}`, { method: 'DELETE' });

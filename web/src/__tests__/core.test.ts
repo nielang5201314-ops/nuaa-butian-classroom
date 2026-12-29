@@ -74,7 +74,7 @@ describe('format helpers', () => {
     expect(md.indexOf('00:30 · 概览')).toBeLessThan(md.indexOf('02:00'));
     expect(md).toContain('# 深度学习');
     expect(md).toContain('**主讲教师**：李野');
-    expect(md).toContain('![课堂截图 00:30](./images/c1_note-1.png)');
+    expect(md).toContain('![课堂截图 00:30](images/c1_note-1.png)');
     expect(md).not.toContain('（无文字内容）');
   });
 

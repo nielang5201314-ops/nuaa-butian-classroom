@@ -332,6 +332,36 @@ final class LocalServer {
             return
         }
 
+        if path == "/local/offline/pause" && method == "POST" {
+            guard let payload = (try? JSONSerialization.jsonObject(with: body)) as? [String: Any],
+                  let courId = payload["courId"] as? String else {
+                sendJSON(fd: fd, status: 400, obj: ["error": "invalid payload"])
+                return
+            }
+            guard let rec = StorageManager.shared.pauseOffline(courId: courId) else {
+                sendJSON(fd: fd, status: 404, obj: ["error": "no active download"])
+                return
+            }
+            let data = (try? JSONEncoder().encode(["record": rec])) ?? Data("{}".utf8)
+            sendRaw(fd: fd, status: 200, contentType: "application/json; charset=utf-8", body: data)
+            return
+        }
+
+        if path == "/local/offline/resume" && method == "POST" {
+            guard let payload = (try? JSONSerialization.jsonObject(with: body)) as? [String: Any],
+                  let courId = payload["courId"] as? String else {
+                sendJSON(fd: fd, status: 400, obj: ["error": "invalid payload"])
+                return
+            }
+            guard let rec = StorageManager.shared.resumeOffline(courId: courId) else {
+                sendJSON(fd: fd, status: 404, obj: ["error": "no paused download"])
+                return
+            }
+            let data = (try? JSONEncoder().encode(["record": rec])) ?? Data("{}".utf8)
+            sendRaw(fd: fd, status: 200, contentType: "application/json; charset=utf-8", body: data)
+            return
+        }
+
         if path.hasPrefix("/local/offline/") && method == "DELETE" {
             let courId = String(path.dropFirst("/local/offline/".count)).removingPercentEncoding ?? ""
             StorageManager.shared.deleteOffline(courId: courId)

@@ -1,11 +1,15 @@
 import Cocoa
 import WebKit
 
-final class LoginWindowController: NSWindowController, WKNavigationDelegate {
+final class LoginWindowController: NSWindowController, WKNavigationDelegate, NSWindowDelegate {
     private let webView: WKWebView
     private let onSuccess: () -> Void
     private var checking = false
-    private let statusLabel = NSTextField(labelWithString: "请通过学校官方统一身份认证登录（支持 i 南航扫码），密码仅提交给学校官网。")
+    private var didFinishLogin = false
+    private var pollTimer: Timer?
+    private let statusLabel = NSTextField(labelWithString: "请使用南航统一身份认证登录，账号密码仅提交给学校官方认证页。")
+    private let hintLabel = NSTextField(labelWithString: "登录成功后将自动跳转")
+    private let spinner = NSProgressIndicator()
 
     init(onSuccess: @escaping () -> Void) {
         self.onSuccess = onSuccess
@@ -20,19 +24,30 @@ final class LoginWindowController: NSWindowController, WKNavigationDelegate {
             backing: .buffered,
             defer: false
         )
-        window.title = "登录飞天云课堂 · 南航统一身份认证"
+        window.title = "登录云翼课堂 · 南航统一身份认证"
         window.center()
         window.minSize = NSSize(width: 720, height: 540)
 
         super.init(window: window)
 
+        window.delegate = self
         webView.navigationDelegate = self
         setupLayout(in: window)
         loadLoginPage()
+        startPolling()
     }
 
     required init?(coder: NSCoder) {
         fatalError("init(coder:) not supported")
+    }
+
+    deinit {
+        pollTimer?.invalidate()
+    }
+
+    func windowWillClose(_ notification: Notification) {
+        pollTimer?.invalidate()
+        pollTimer = nil
     }
 
     private func setupLayout(in window: NSWindow) {
@@ -49,10 +64,14 @@ final class LoginWindowController: NSWindowController, WKNavigationDelegate {
         statusLabel.lineBreakMode = .byTruncatingTail
         statusLabel.translatesAutoresizingMaskIntoConstraints = false
 
-        let checkBtn = NSButton(title: "我已完成登录", target: self, action: #selector(manualCheck))
-        checkBtn.bezelStyle = .rounded
-        checkBtn.controlSize = .small
-        checkBtn.translatesAutoresizingMaskIntoConstraints = false
+        hintLabel.font = NSFont.systemFont(ofSize: 12)
+        hintLabel.textColor = .tertiaryLabelColor
+        hintLabel.translatesAutoresizingMaskIntoConstraints = false
+
+        spinner.style = .spinning
+        spinner.controlSize = .small
+        spinner.isDisplayedWhenStopped = false
+        spinner.translatesAutoresizingMaskIntoConstraints = false
 
         let sep = NSBox()
         sep.boxType = .separator
@@ -61,7 +80,8 @@ final class LoginWindowController: NSWindowController, WKNavigationDelegate {
         webView.translatesAutoresizingMaskIntoConstraints = false
 
         bar.addSubview(statusLabel)
-        bar.addSubview(checkBtn)
+        bar.addSubview(spinner)
+        bar.addSubview(hintLabel)
         root.addSubview(bar)
         root.addSubview(sep)
         root.addSubview(webView)
@@ -74,10 +94,13 @@ final class LoginWindowController: NSWindowController, WKNavigationDelegate {
 
             statusLabel.leadingAnchor.constraint(equalTo: bar.leadingAnchor, constant: 16),
             statusLabel.centerYAnchor.constraint(equalTo: bar.centerYAnchor),
-            statusLabel.trailingAnchor.constraint(lessThanOrEqualTo: checkBtn.leadingAnchor, constant: -12),
+            statusLabel.trailingAnchor.constraint(lessThanOrEqualTo: spinner.leadingAnchor, constant: -10),
 
-            checkBtn.trailingAnchor.constraint(equalTo: bar.trailingAnchor, constant: -16),
-            checkBtn.centerYAnchor.constraint(equalTo: bar.centerYAnchor),
+            spinner.trailingAnchor.constraint(equalTo: hintLabel.leadingAnchor, constant: -8),
+            spinner.centerYAnchor.constraint(equalTo: bar.centerYAnchor),
+
+            hintLabel.trailingAnchor.constraint(equalTo: bar.trailingAnchor, constant: -16),
+            hintLabel.centerYAnchor.constraint(equalTo: bar.centerYAnchor),
 
             sep.topAnchor.constraint(equalTo: bar.bottomAnchor),
             sep.leadingAnchor.constraint(equalTo: root.leadingAnchor),
@@ -96,23 +119,32 @@ final class LoginWindowController: NSWindowController, WKNavigationDelegate {
         }
     }
 
-    @objc private func manualCheck() {
-        statusLabel.stringValue = "正在核验登录状态..."
-        syncCookiesAndVerify()
+    private func startPolling() {
+        pollTimer?.invalidate()
+        pollTimer = Timer.scheduledTimer(withTimeInterval: 1.0, repeats: true) { [weak self] _ in
+            guard let self = self, !self.didFinishLogin else { return }
+            if let host = self.webView.url?.host?.lowercased(), host == "ft.nuaa.edu.cn" {
+                self.syncCookiesAndVerify()
+            }
+        }
     }
 
     func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
-        guard let host = webView.url?.host?.lowercased() else { return }
+        guard !didFinishLogin, let host = webView.url?.host?.lowercased() else { return }
         if host == "ft.nuaa.edu.cn" {
             syncCookiesAndVerify()
         }
     }
 
     private func syncCookiesAndVerify() {
-        guard !checking else { return }
+        guard !checking, !didFinishLogin else { return }
         checking = true
+        DispatchQueue.main.async {
+            self.spinner.startAnimation(nil)
+            self.hintLabel.stringValue = "正在完成登录并自动跳转..."
+        }
         webView.configuration.websiteDataStore.httpCookieStore.getAllCookies { [weak self] allCookies in
-            guard let self = self else { return }
+            guard let self = self, !self.didFinishLogin else { return }
             let nuaaCookies = allCookies.filter { c in
                 let d = c.domain.lowercased()
                 return d == "nuaa.edu.cn" || d.hasSuffix(".nuaa.edu.cn")
@@ -121,6 +153,10 @@ final class LoginWindowController: NSWindowController, WKNavigationDelegate {
 
             guard let verifyURL = URL(string: "https://ft.nuaa.edu.cn/jy-application-resourcemanage/v1/currentuser") else {
                 self.checking = false
+                DispatchQueue.main.async {
+                    self.spinner.stopAnimation(nil)
+                    self.hintLabel.stringValue = "登录成功后将自动跳转"
+                }
                 return
             }
             var req = URLRequest(url: verifyURL)
@@ -141,9 +177,15 @@ final class LoginWindowController: NSWindowController, WKNavigationDelegate {
                 }
                 DispatchQueue.main.async {
                     self.checking = false
-                    if ok {
+                    self.spinner.stopAnimation(nil)
+                    if ok && !self.didFinishLogin {
+                        self.didFinishLogin = true
+                        self.pollTimer?.invalidate()
+                        self.pollTimer = nil
                         self.window?.close()
                         self.onSuccess()
+                    } else if !self.didFinishLogin {
+                        self.hintLabel.stringValue = "登录成功后将自动跳转"
                     }
                 }
             }.resume()

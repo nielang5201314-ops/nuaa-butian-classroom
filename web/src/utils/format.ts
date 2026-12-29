@@ -178,7 +178,7 @@ export function buildMarkdownExport(
     lines.push(`## ${formatTime(n.timeSec)}${n.slideTitle ? ` · ${n.slideTitle}` : ''}`);
     lines.push('');
     if (n.imageName) {
-      lines.push(`![课堂截图 ${formatTime(n.timeSec)}](./images/${n.imageName})`);
+      lines.push(`![课堂截图 ${formatTime(n.timeSec)}](images/${n.imageName})`);
       lines.push('');
     }
     const cleanText = n.text.trim();

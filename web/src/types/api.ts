@@ -147,7 +147,7 @@ export interface OfflineRecord {
   speedBytesPerSec?: number;
   stage?: string;
   progress: number; // 0..1
-  status: 'downloading' | 'done' | 'error';
+  status: 'downloading' | 'paused' | 'done' | 'error';
   totalBytes: number;
   receivedBytes: number;
   error?: string;

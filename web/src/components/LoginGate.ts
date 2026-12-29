@@ -33,20 +33,20 @@ export function renderLoginGate(
           </div>
 
           <div class="space-y-2">
-            <h1 class="text-[26px] font-semibold tracking-tight text-fg font-display">飞天云课堂</h1>
+            <h1 class="text-[26px] font-semibold tracking-tight text-fg font-display">云翼课堂</h1>
             <p class="text-[13px] leading-relaxed text-fg-muted">
               为南航课程回放重新设计的 Mac 桌面播放器<br/>
-              清晰双屏课件 · AI 字幕搜索 · 截 PPT 笔记 · 深浅色跟随系统
+              清晰双屏课件 · AI 字幕搜索 · 截图笔记 · 深浅色跟随系统
             </p>
           </div>
 
           <div class="pt-2 space-y-3">
-            <button id="openLoginBtn" type="button" class="w-full h-11 rounded-full bg-primary text-primary-fg text-[13px] font-semibold hover:opacity-90 active:scale-[0.99] transition-all flex items-center justify-center gap-2 shadow-sm">
+            <button id="openLoginBtn" type="button" class="ft-press w-full h-11 rounded-full bg-primary text-primary-fg text-[13px] font-semibold hover:opacity-90 flex items-center justify-center gap-2 shadow-sm">
               ${icons.shield(16)}
-              <span>统一身份认证登录（支持 i 南航扫码）</span>
+              <span>南航统一身份认证登录</span>
             </button>
 
-            <button id="enterDemoBtn" type="button" class="w-full h-10 rounded-full bg-surface-container text-fg-muted hover:text-fg hover:bg-surface-high text-[13px] font-medium transition-colors">
+            <button id="enterDemoBtn" type="button" class="ft-press w-full h-10 rounded-full bg-surface-container text-fg-muted hover:text-fg hover:bg-surface-high text-[13px] font-medium transition-colors">
               先进入演示模式体验界面
             </button>
           </div>

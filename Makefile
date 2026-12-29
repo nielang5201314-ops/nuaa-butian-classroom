@@ -15,4 +15,4 @@ app:
 	./scripts/build_app.sh
 
 clean:
-	rm -rf build web/dist "飞天云课堂.app"
+	rm -rf build web/dist "云翼课堂.app" "飞天云课堂.app"

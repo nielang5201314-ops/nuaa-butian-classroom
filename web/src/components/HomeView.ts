@@ -40,6 +40,8 @@ export interface HomeViewProps {
   onOpenHistoryEntry: (entry: WatchProgressEntry) => void;
   onDeleteHistoryEntry: (courId: string) => void;
   onOpenOffline: (record: OfflineRecord) => void;
+  onPauseOffline: (courId: string) => void;
+  onResumeOffline: (courId: string) => void;
   onDeleteOffline: (courId: string) => void;
   onOpenLogin: () => void;
 }
@@ -121,7 +123,7 @@ export function renderHomeView(container: HTMLElement, props: HomeViewProps): vo
             <div
               id="homeTermMenu"
               role="listbox"
-              class="hidden absolute right-0 top-11 min-w-[200px] max-h-[320px] overflow-y-auto ft-scroll rounded-2xl bg-surface-high border border-hairline shadow-xl p-1.5 z-50 space-y-0.5 ft-fade-in"
+              class="hidden ft-popover absolute right-0 top-11 min-w-[200px] max-h-[320px] overflow-y-auto ft-scroll rounded-2xl bg-surface-high border border-hairline shadow-xl p-1.5 z-50 space-y-0.5"
             >
               ${props.terms
                 .map((t) => {
@@ -269,13 +271,14 @@ export function updateHomeMain(container: HTMLElement, props: HomeViewProps): vo
                   : `
                     <section class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-x-5 gap-y-6">
                       ${filtered
-                        .map((course) =>
+                        .map((course, idx) =>
                           renderCard(
                             course,
                             props.favorites.has(course.teclId),
                             offlineDoneSet.has(course.teclId),
                             props.courseRemarks[course.teclId] || '',
-                            props.resolvedTheme
+                            props.resolvedTheme,
+                            idx
                           )
                         )
                         .join('')}
@@ -368,6 +371,18 @@ export function updateHomeMain(container: HTMLElement, props: HomeViewProps): vo
     btn.addEventListener('click', () => {
       const rec = props.offlineRecords.find((r) => r.courId === btn.dataset.offlinePlay);
       if (rec) props.onOpenOffline(rec);
+    });
+  });
+
+  mainEl.querySelectorAll<HTMLButtonElement>('[data-offline-pause]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      props.onPauseOffline(btn.dataset.offlinePause || '');
+    });
+  });
+
+  mainEl.querySelectorAll<HTMLButtonElement>('[data-offline-resume]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      props.onResumeOffline(btn.dataset.offlineResume || '');
     });
   });
 
@@ -633,7 +648,7 @@ function renderResumeBanner(
       <button
         id="resumePlayBtn"
         type="button"
-        class="h-10 px-5 rounded-full bg-primary text-primary-fg text-[13px] font-semibold hover:opacity-90 active:scale-[0.98] transition-all inline-flex items-center justify-center gap-1.5 shrink-0"
+        class="ft-press h-10 px-5 rounded-full bg-primary text-primary-fg text-[13px] font-semibold hover:opacity-90 inline-flex items-center justify-center gap-1.5 shrink-0"
       >
         ${icons.play(15)}
         <span>继续播放</span>
@@ -647,14 +662,16 @@ function renderCard(
   isFav: boolean,
   isOffline: boolean,
   remark: string,
-  theme: ResolvedTheme
+  theme: ResolvedTheme,
+  index = 0
 ): string {
   const pct = course.courTimes > 0 ? Math.min(100, Math.round((course.watchedLectures / course.courTimes) * 100)) : 0;
 
   return `
     <article
       data-course-id="${escapeHtml(course.teclId)}"
-      class="ft-course-card cursor-pointer group flex flex-col gap-2 min-w-0"
+      class="ft-course-card ft-card-enter cursor-pointer group flex flex-col gap-2 min-w-0"
+      style="--stagger: ${index};"
     >
       <div
         class="relative w-full aspect-video rounded-2xl overflow-hidden bg-surface-container border border-hairline group-hover:shadow-lg transition-shadow duration-150"
@@ -827,22 +844,28 @@ function renderOfflineSection(records: OfflineRecord[]): string {
                     ${
                       r.status === 'done'
                         ? `<span class="text-success font-medium">已缓存</span><span>${formatBytes(r.totalBytes || r.receivedBytes)}</span>`
-                        : r.status === 'error'
-                          ? `<span class="text-danger">失败：${escapeHtml(r.error || '未知错误')}</span>`
-                          : `<span class="text-primary font-medium">${escapeHtml(stageText)} ${pct}%</span>${speedText ? `<span class="text-fg font-medium">${speedText}</span>` : ''}${r.totalBytes > 0 ? `<span>${formatBytes(r.receivedBytes)} / ${formatBytes(r.totalBytes)}</span>` : ''}`
+                        : r.status === 'paused'
+                          ? `<span class="text-fg-muted font-medium">已暂停 ${pct}%</span>${r.totalBytes > 0 ? `<span>${formatBytes(r.receivedBytes)} / ${formatBytes(r.totalBytes)}</span>` : ''}`
+                          : r.status === 'error'
+                            ? `<span class="text-danger">失败：${escapeHtml(r.error || '未知错误')}</span>`
+                            : `<span class="text-primary font-medium">${escapeHtml(stageText)} ${pct}%</span>${speedText ? `<span class="text-fg font-medium">${speedText}</span>` : ''}${r.totalBytes > 0 ? `<span>${formatBytes(r.receivedBytes)} / ${formatBytes(r.totalBytes)}</span>` : ''}`
                     }
                   </div>
                   ${
-                    r.status === 'downloading'
-                      ? `<div class="w-full max-w-[360px] h-[4px] rounded-full overflow-hidden bg-surface-highest"><div class="h-full bg-primary transition-all" style="width:${pct}%;"></div></div>`
+                    r.status === 'downloading' || r.status === 'paused'
+                      ? `<div class="w-full max-w-[360px] h-[4px] rounded-full overflow-hidden bg-surface-highest"><div class="h-full transition-all ${r.status === 'paused' ? 'bg-fg-subtle' : 'bg-primary'}" style="width:${pct}%;"></div></div>`
                       : ''
                   }
                 </div>
                 <div class="flex items-center gap-2 shrink-0">
                   ${
                     r.status === 'done'
-                      ? `<button type="button" data-offline-play="${escapeHtml(r.courId)}" class="px-4 py-1.5 rounded-full bg-primary text-primary-fg text-[12px] font-medium hover:opacity-90">播放</button>`
-                      : ''
+                      ? `<button type="button" data-offline-play="${escapeHtml(r.courId)}" class="ft-press px-4 py-1.5 rounded-full bg-primary text-primary-fg text-[12px] font-medium hover:opacity-90">播放</button>`
+                      : r.status === 'downloading' && (!r.stage || r.stage === '下载中')
+                        ? `<button type="button" data-offline-pause="${escapeHtml(r.courId)}" class="ft-press inline-flex items-center gap-1 px-3 py-1.5 rounded-full bg-surface-high text-fg text-[12px] font-medium hover:bg-surface-highest">${icons.pause(12)}<span>暂停</span></button>`
+                        : r.status === 'paused'
+                          ? `<button type="button" data-offline-resume="${escapeHtml(r.courId)}" class="ft-press inline-flex items-center gap-1 px-3 py-1.5 rounded-full bg-primary text-primary-fg text-[12px] font-medium hover:opacity-90">${icons.play(12)}<span>继续</span></button>`
+                          : ''
                   }
                   <button type="button" data-offline-del="${escapeHtml(r.courId)}" class="p-2 rounded-full text-fg-muted hover:text-danger hover:bg-surface-high transition-colors" title="删除缓存">
                     ${icons.trash(15)}

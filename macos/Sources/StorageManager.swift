@@ -137,12 +137,16 @@ private final class OfflineJobContext {
     let courId: String
     let viewMode: String
     let quality: String
+    let primaryUrlStr: String
+    let secondaryUrlStr: String?
+    let audioUrlStr: String?
     let primaryTemp: URL
     var secondaryTemp: URL?
     var audioTemp: URL?
     var needPrimary: Bool = true
     var needSecondary: Bool = false
     var needAudio: Bool = false
+    var isPaused: Bool = false
     var primaryDone = false
     var secondaryDone = false
     var audioDone = false
@@ -158,10 +162,23 @@ private final class OfflineJobContext {
     let primaryDest: URL
     let secondaryDest: URL?
 
-    init(courId: String, viewMode: String, quality: String, primaryTemp: URL, primaryDest: URL, secondaryDest: URL?) {
+    init(
+        courId: String,
+        viewMode: String,
+        quality: String,
+        primaryUrlStr: String,
+        secondaryUrlStr: String?,
+        audioUrlStr: String?,
+        primaryTemp: URL,
+        primaryDest: URL,
+        secondaryDest: URL?
+    ) {
         self.courId = courId
         self.viewMode = viewMode
         self.quality = quality
+        self.primaryUrlStr = primaryUrlStr
+        self.secondaryUrlStr = secondaryUrlStr
+        self.audioUrlStr = audioUrlStr
         self.primaryTemp = primaryTemp
         self.primaryDest = primaryDest
         self.secondaryDest = secondaryDest
@@ -206,6 +223,8 @@ final class StorageManager: NSObject, URLSessionDownloadDelegate {
     private let ioLock = NSLock()
     private var offlineRecords: [String: OfflineRecordModel] = [:]
     private var activeTasks: [Int: OfflineJob] = [:] // taskIdentifier -> job
+    private var taskMap: [Int: URLSessionDownloadTask] = [:] // taskIdentifier -> live task
+    private var resumeDataMap: [String: [String: Data]] = [:] // courId -> [role: resumeData]
     private var jobContexts: [String: OfflineJobContext] = [:] // courId -> context
     private let processQueue = DispatchQueue(label: "edu.nuaa.feitian.offline-process", attributes: .concurrent)
     private lazy var downloadSession: URLSession = {
@@ -433,6 +452,9 @@ final class StorageManager: NSObject, URLSessionDownloadDelegate {
                         try? fm.copyItem(at: item.url, to: target)
                     }
                     saved = true
+                    DispatchQueue.main.async {
+                        NSWorkspace.shared.activateFileViewerSelecting([mdURL])
+                    }
                 } catch {
                     saved = false
                 }
@@ -513,6 +535,15 @@ final class StorageManager: NSObject, URLSessionDownloadDelegate {
         return Array(offlineRecords.values).sorted { $0.createdAt > $1.createdAt }
     }
 
+    private func makeDownloadRequest(_ url: URL) -> URLRequest {
+        var req = URLRequest(url: url)
+        req.setValue("https://ft.nuaa.edu.cn/", forHTTPHeaderField: "Referer")
+        if let cookie = CookieStore.shared.header(for: url) {
+            req.setValue(cookie, forHTTPHeaderField: "Cookie")
+        }
+        return req
+    }
+
     func startOfflineDownload(payload: [String: Any]) -> OfflineRecordModel? {
         guard let courId = payload["courId"] as? String else { return nil }
         let primaryUrlStr = (payload["primaryUrl"] as? String) ?? (payload["rawUrl"] as? String) ?? ""
@@ -588,6 +619,9 @@ final class StorageManager: NSObject, URLSessionDownloadDelegate {
             courId: courId,
             viewMode: viewMode,
             quality: quality,
+            primaryUrlStr: primaryURL.absoluteString,
+            secondaryUrlStr: secondaryURL?.absoluteString,
+            audioUrlStr: audioURL?.absoluteString,
             primaryTemp: URL(fileURLWithPath: tmpBase.path + "_primary.mp4"),
             primaryDest: primaryDest,
             secondaryDest: secondaryDest
@@ -601,35 +635,30 @@ final class StorageManager: NSObject, URLSessionDownloadDelegate {
             ctx.audioTemp = URL(fileURLWithPath: tmpBase.path + "_audio_src.mp4")
         }
 
-        func makeReq(_ url: URL) -> URLRequest {
-            var req = URLRequest(url: url)
-            req.setValue("https://ft.nuaa.edu.cn/", forHTTPHeaderField: "Referer")
-            if let cookie = CookieStore.shared.header(for: url) {
-                req.setValue(cookie, forHTTPHeaderField: "Cookie")
-            }
-            return req
-        }
-
-        let pTask = downloadSession.downloadTask(with: makeReq(primaryURL))
+        let pTask = downloadSession.downloadTask(with: makeDownloadRequest(primaryURL))
         ioLock.lock()
         offlineRecords[courId] = record
         jobContexts[courId] = ctx
+        resumeDataMap.removeValue(forKey: courId)
         activeTasks[pTask.taskIdentifier] = OfflineJob(courId: courId, role: "primary")
+        taskMap[pTask.taskIdentifier] = pTask
         saveOfflineIndex()
         ioLock.unlock()
         pTask.resume()
 
         if let sURL = secondaryURL {
-            let sTask = downloadSession.downloadTask(with: makeReq(sURL))
+            let sTask = downloadSession.downloadTask(with: makeDownloadRequest(sURL))
             ioLock.lock()
             activeTasks[sTask.taskIdentifier] = OfflineJob(courId: courId, role: "secondary")
+            taskMap[sTask.taskIdentifier] = sTask
             ioLock.unlock()
             sTask.resume()
         }
         if let aURL = audioURL {
-            let aTask = downloadSession.downloadTask(with: makeReq(aURL))
+            let aTask = downloadSession.downloadTask(with: makeDownloadRequest(aURL))
             ioLock.lock()
             activeTasks[aTask.taskIdentifier] = OfflineJob(courId: courId, role: "audio")
+            taskMap[aTask.taskIdentifier] = aTask
             ioLock.unlock()
             aTask.resume()
         }
@@ -637,8 +666,121 @@ final class StorageManager: NSObject, URLSessionDownloadDelegate {
         return record
     }
 
-    func deleteOffline(courId: String) {
+    func pauseOffline(courId: String) -> OfflineRecordModel? {
+        var tasksToCancel: [(role: String, task: URLSessionDownloadTask)] = []
+        var updatedRecord: OfflineRecordModel?
+
         ioLock.lock()
+        guard let ctx = jobContexts[courId],
+              var rec = offlineRecords[courId],
+              rec.status == "downloading" else {
+            ioLock.unlock()
+            return nil
+        }
+        ctx.isPaused = true
+        rec.status = "paused"
+        rec.stage = "已暂停"
+        rec.speedBytesPerSec = 0
+        offlineRecords[courId] = rec
+        updatedRecord = rec
+
+        let matchingIds = activeTasks.compactMap { id, job in job.courId == courId ? id : nil }
+        for id in matchingIds {
+            if let job = activeTasks.removeValue(forKey: id),
+               let task = taskMap.removeValue(forKey: id) {
+                tasksToCancel.append((job.role, task))
+            }
+        }
+        saveOfflineIndex()
+        ioLock.unlock()
+
+        for item in tasksToCancel {
+            item.task.cancel { [weak self] data in
+                guard let self = self, let d = data else { return }
+                self.ioLock.lock()
+                if self.jobContexts[courId]?.isPaused == true {
+                    var roleMap = self.resumeDataMap[courId] ?? [:]
+                    roleMap[item.role] = d
+                    self.resumeDataMap[courId] = roleMap
+                }
+                self.ioLock.unlock()
+            }
+        }
+        return updatedRecord
+    }
+
+    func resumeOffline(courId: String) -> OfflineRecordModel? {
+        var tasksToStart: [URLSessionDownloadTask] = []
+        var updatedRecord: OfflineRecordModel?
+
+        ioLock.lock()
+        guard let ctx = jobContexts[courId],
+              var rec = offlineRecords[courId],
+              rec.status == "paused" else {
+            ioLock.unlock()
+            return nil
+        }
+        ctx.isPaused = false
+        ctx.lastSpeedSampleTime = CFAbsoluteTimeGetCurrent()
+        ctx.lastSpeedSampleBytes = ctx.totalReceived
+        ctx.smoothedSpeed = 0
+
+        rec.status = "downloading"
+        rec.stage = "下载中"
+        rec.speedBytesPerSec = 0
+        offlineRecords[courId] = rec
+        updatedRecord = rec
+
+        let savedResume = resumeDataMap.removeValue(forKey: courId) ?? [:]
+
+        func enqueue(role: String, urlStr: String?) {
+            let task: URLSessionDownloadTask
+            if let rData = savedResume[role] {
+                task = downloadSession.downloadTask(withResumeData: rData)
+            } else if let s = urlStr, let u = URL(string: s), Self.isAllowedNuaaURL(u) {
+                task = downloadSession.downloadTask(with: makeDownloadRequest(u))
+            } else {
+                return
+            }
+            activeTasks[task.taskIdentifier] = OfflineJob(courId: courId, role: role)
+            taskMap[task.taskIdentifier] = task
+            tasksToStart.append(task)
+        }
+
+        if ctx.needPrimary && !ctx.primaryDone {
+            enqueue(role: "primary", urlStr: ctx.primaryUrlStr)
+        }
+        if ctx.needSecondary && !ctx.secondaryDone {
+            enqueue(role: "secondary", urlStr: ctx.secondaryUrlStr)
+        }
+        if ctx.needAudio && !ctx.audioDone {
+            enqueue(role: "audio", urlStr: ctx.audioUrlStr)
+        }
+        saveOfflineIndex()
+        ioLock.unlock()
+
+        for t in tasksToStart { t.resume() }
+        return updatedRecord
+    }
+
+    func deleteOffline(courId: String) {
+        var toCancel: [URLSessionDownloadTask] = []
+        var tempFiles: [URL] = []
+
+        ioLock.lock()
+        let matchingIds = activeTasks.compactMap { id, job in job.courId == courId ? id : nil }
+        for id in matchingIds {
+            activeTasks.removeValue(forKey: id)
+            if let task = taskMap.removeValue(forKey: id) {
+                toCancel.append(task)
+            }
+        }
+        resumeDataMap.removeValue(forKey: courId)
+        if let ctx = jobContexts.removeValue(forKey: courId) {
+            tempFiles.append(ctx.primaryTemp)
+            if let st = ctx.secondaryTemp { tempFiles.append(st) }
+            if let at = ctx.audioTemp { tempFiles.append(at) }
+        }
         if let rec = offlineRecords.removeValue(forKey: courId) {
             let fileURL = offlineDir.appendingPathComponent(URL(fileURLWithPath: rec.fileName).lastPathComponent)
             try? FileManager.default.removeItem(at: fileURL)
@@ -646,10 +788,12 @@ final class StorageManager: NSObject, URLSessionDownloadDelegate {
                 let secURL = offlineDir.appendingPathComponent(URL(fileURLWithPath: sec).lastPathComponent)
                 try? FileManager.default.removeItem(at: secURL)
             }
-            jobContexts.removeValue(forKey: courId)
             saveOfflineIndex()
         }
         ioLock.unlock()
+
+        for t in toCancel { t.cancel() }
+        for u in tempFiles { try? FileManager.default.removeItem(at: u) }
     }
 
     func offlineVideoURL(fileName: String) -> URL? {
@@ -699,8 +843,10 @@ final class StorageManager: NSObject, URLSessionDownloadDelegate {
 
     func urlSession(_ session: URLSession, downloadTask: URLSessionDownloadTask, didFinishDownloadingTo location: URL) {
         ioLock.lock()
+        taskMap.removeValue(forKey: downloadTask.taskIdentifier)
         guard let job = activeTasks.removeValue(forKey: downloadTask.taskIdentifier),
-              let ctx = jobContexts[job.courId] else {
+              let ctx = jobContexts[job.courId],
+              !ctx.isPaused else {
             ioLock.unlock()
             return
         }
@@ -739,8 +885,15 @@ final class StorageManager: NSObject, URLSessionDownloadDelegate {
 
     func urlSession(_ session: URLSession, task: URLSessionTask, didCompleteWithError error: Error?) {
         guard let error = error else { return }
+        let isCancelled = (error as NSError).code == NSURLErrorCancelled
         ioLock.lock()
+        taskMap.removeValue(forKey: task.taskIdentifier)
         if let job = activeTasks.removeValue(forKey: task.taskIdentifier) {
+            let paused = jobContexts[job.courId]?.isPaused == true
+            if isCancelled || paused {
+                ioLock.unlock()
+                return
+            }
             jobContexts.removeValue(forKey: job.courId)
             ioLock.unlock()
             markOfflineError(courId: job.courId, message: error.localizedDescription)

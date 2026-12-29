@@ -47,6 +47,11 @@ html.light {
   --shadow-pip: 0 12px 32px rgba(13, 14, 18, 0.28);
   --highlight-bg: rgba(81, 93, 140, 0.16);
   --highlight-fg: #343F6D;
+
+  /* High-craft easing tokens (Emil Kowalski / Rauno Freiberg / Apple HIG) */
+  --ease-out-expo: cubic-bezier(0.16, 1, 0.3, 1);
+  --ease-out-quint: cubic-bezier(0.22, 1, 0.36, 1);
+  --ease-spring: cubic-bezier(0.34, 1.38, 0.64, 1);
   color-scheme: light;
 }
 
@@ -262,6 +267,120 @@ html.dark mark.ft-mark {
 .ft-modal-backdrop {
   background: rgba(8, 9, 12, 0.56);
   backdrop-filter: blur(8px);
+  animation: ftBackdropIn 160ms ease-out;
+}
+@keyframes ftBackdropIn {
+  from { opacity: 0; }
+  to { opacity: 1; }
+}
+
+.ft-modal-panel {
+  animation: ftModalIn 210ms var(--ease-out-expo);
+}
+@keyframes ftModalIn {
+  from {
+    opacity: 0;
+    transform: translateY(8px) scale(0.96);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+}
+
+/* Crisp origin-aware popovers */
+.ft-popover {
+  transform-origin: top right;
+  animation: ftPopoverIn 170ms var(--ease-out-expo);
+}
+@keyframes ftPopoverIn {
+  from {
+    opacity: 0;
+    transform: translateY(-4px) scale(0.95);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+}
+
+.ft-popover-up {
+  transform-origin: bottom right;
+  animation: ftPopoverUpIn 170ms var(--ease-out-expo);
+}
+@keyframes ftPopoverUpIn {
+  from {
+    opacity: 0;
+    transform: translateY(4px) scale(0.95);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+}
+
+/* Tactile press feedback */
+.ft-press {
+  transition: transform 120ms var(--ease-out-expo), background-color 140ms ease, color 140ms ease, opacity 140ms ease;
+}
+.ft-press:active {
+  transform: scale(0.97);
+}
+
+/* Subtle staggered reveal for course cards */
+.ft-card-enter {
+  animation: ftCardIn 250ms var(--ease-out-expo) both;
+  animation-delay: min(calc(var(--stagger, 0) * 28ms), 180ms);
+}
+@keyframes ftCardIn {
+  from {
+    opacity: 0;
+    transform: translateY(8px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+/* Bilibili mini-player dock-in animation */
+.ft-mini-enter {
+  animation: ftMiniIn 240ms var(--ease-out-expo) both;
+}
+@keyframes ftMiniIn {
+  from {
+    opacity: 0;
+    transform: translateY(14px) scale(0.92);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+}
+
+/* Toast crisp transition (Sonner-inspired) */
+.ft-toast {
+  transition: opacity 200ms var(--ease-out-expo), transform 220ms var(--ease-out-expo);
+}
+
+/* Respect macOS Reduce Motion accessibility preference */
+@media (prefers-reduced-motion: reduce) {
+  .ft-fade-in,
+  .ft-card-enter,
+  .ft-popover,
+  .ft-popover-up,
+  .ft-modal-panel,
+  .ft-modal-backdrop,
+  .ft-mini-enter,
+  .ft-center-flash {
+    animation: none !important;
+  }
+  .ft-layer,
+  .ft-press,
+  .ft-toast,
+  .ft-course-card {
+    transition-duration: 0.01ms !important;
+  }
 }
 
 /* Surface transition */
