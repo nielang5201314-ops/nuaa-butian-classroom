@@ -23,7 +23,6 @@ export function renderRail(container: HTMLElement, props: RailProps): void {
   ];
 
   const isDark = props.resolvedTheme === 'dark';
-  const isSystem = props.themeMode === 'system';
   const initials = props.user?.userName?.slice(0, 1) || (props.isDemo ? '演' : '我');
 
   container.innerHTML = `
@@ -76,20 +75,6 @@ export function renderRail(container: HTMLElement, props: RailProps): void {
         </button>
 
         <button
-          id="railSystemBtn"
-          type="button"
-          title="${isSystem ? '已开启跟随 macOS 系统外观，点击关闭' : '点击开启跟随 macOS 系统外观'}"
-          class="ft-press w-full py-1.5 rounded-xl flex flex-col items-center gap-1 transition-colors ${
-            isSystem
-              ? 'bg-secondary-container text-primary font-medium'
-              : 'text-fg-muted hover:text-fg hover:bg-surface-high'
-          }"
-        >
-          ${icons.monitor(15)}
-          <span class="text-[11px] leading-none">跟随系统</span>
-        </button>
-
-        <button
           id="railAccountBtn"
           type="button"
           title="${props.isDemo ? '当前为演示模式，点击登录学校账号' : `${props.user?.userName ?? ''} · 点击管理登录`}"
@@ -110,9 +95,6 @@ export function renderRail(container: HTMLElement, props: RailProps): void {
   });
   container.querySelector('#railDarkLightBtn')?.addEventListener('click', () => {
     props.onSetTheme(isDark ? 'light' : 'dark');
-  });
-  container.querySelector('#railSystemBtn')?.addEventListener('click', () => {
-    props.onSetTheme(isSystem ? props.resolvedTheme : 'system');
   });
   container.querySelector('#railAccountBtn')?.addEventListener('click', props.onOpenAccount);
 }

@@ -9,12 +9,11 @@ export interface LoginGateCallbacks {
 
 export function renderLoginGate(
   container: HTMLElement,
-  themeMode: ThemeMode,
+  _themeMode: ThemeMode,
   resolvedTheme: ResolvedTheme,
   cb: LoginGateCallbacks
 ): void {
   const isDark = resolvedTheme === 'dark';
-  const isSystem = themeMode === 'system';
 
   container.innerHTML = `
     <div class="h-full w-full flex flex-col bg-bg text-fg ft-fade-in">
@@ -23,14 +22,6 @@ export function renderLoginGate(
         <button id="loginDarkLightBtn" type="button" class="mac-no-drag ft-press inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full text-xs font-medium text-fg-muted hover:text-fg hover:bg-surface-high transition-colors">
           ${isDark ? icons.moon(14) : icons.sun(14)}
           <span>${isDark ? '暗夜' : '浅色'}</span>
-        </button>
-        <button id="loginSystemBtn" type="button" class="mac-no-drag ft-press inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full text-xs font-medium transition-colors ${
-          isSystem
-            ? 'bg-secondary-container text-primary'
-            : 'text-fg-muted hover:text-fg hover:bg-surface-high'
-        }">
-          ${icons.monitor(14)}
-          <span>跟随系统</span>
         </button>
       </header>
 
@@ -73,8 +64,5 @@ export function renderLoginGate(
   container.querySelector('#enterDemoBtn')?.addEventListener('click', cb.onEnterDemo);
   container.querySelector('#loginDarkLightBtn')?.addEventListener('click', () => {
     cb.onSetTheme(isDark ? 'light' : 'dark');
-  });
-  container.querySelector('#loginSystemBtn')?.addEventListener('click', () => {
-    cb.onSetTheme(isSystem ? resolvedTheme : 'system');
   });
 }
