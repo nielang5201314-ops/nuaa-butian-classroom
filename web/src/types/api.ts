@@ -39,6 +39,8 @@ export interface CourseItem {
   coverUrl?: string;
   coverSeed: number;
   updateTime: string;
+  totalDurationSec?: number; // exact summed duration in seconds when known
+  durationEstimated?: boolean; // true if estimated from courTimes * 45min
   // Local/derived state
   watchedLectures: number;
   lastProgressSec: number;

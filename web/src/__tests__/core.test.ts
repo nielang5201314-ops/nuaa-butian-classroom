@@ -4,9 +4,11 @@ import {
   classifyStreamRole,
   formatLectureTitle,
   formatShortDate,
+  formatCompactHours,
   formatSpeed,
   formatSpeedBytes,
   formatTime,
+  formatTotalHours,
   formatTranscriptAsSrt,
   formatTranscriptForCopy,
   safeFilename,
@@ -37,6 +39,19 @@ describe('format helpers', () => {
     expect(formatSpeed(1)).toBe('1.0x');
     expect(formatSpeed(1.5)).toBe('1.5x');
     expect(formatSpeed(2)).toBe('2.0x');
+  });
+
+  it('formats total and compact course hours accurately', () => {
+    expect(formatTotalHours(0)).toBe('');
+    expect(formatTotalHours(1800)).toBe('30 分钟');
+    expect(formatTotalHours(1800, true)).toBe('约 30 分钟');
+    expect(formatTotalHours(7200)).toBe('2 小时');
+    expect(formatTotalHours(5400)).toBe('1.5 小时');
+    expect(formatTotalHours(5400, true)).toBe('约 1.5 小时');
+    expect(formatCompactHours(0)).toBe('');
+    expect(formatCompactHours(1800)).toBe('30m');
+    expect(formatCompactHours(7200)).toBe('2h');
+    expect(formatCompactHours(5400, true)).toBe('~1.5h');
   });
 
   it('sanitizes filenames', () => {

@@ -18,8 +18,6 @@ import {
   DEFAULT_PREFS,
   deleteNote,
   downloadPdfFile,
-  exportMarkdownFile,
-  exportNotesHtmlFile,
   exportNotesPdfFile,
   exportTextFile,
   getAiSummary,
@@ -92,6 +90,8 @@ class FeitianApp {
   private homeLoading = false;
   private player: PlayerController | null = null;
   private activeCourId = '';
+  private openSeq = 0;
+  private durationHydrateSeq = 0;
   private homeLayer: HTMLElement;
   private playerLayer: HTMLElement;
   private miniEl: HTMLElement;
@@ -312,6 +312,7 @@ class FeitianApp {
         termId === 'ALL'
           ? await getAllTermsCourseList(this.terms, this.prefs.watchProgress)
           : await getCourseList(termId, this.prefs.watchProgress);
+      void this.hydrateCourseDurations(this.courses);
     } catch (err) {
       if (err instanceof AuthRequiredError) {
         this.screen = 'login';
@@ -322,6 +323,37 @@ class FeitianApp {
     } finally {
       this.homeLoading = false;
       this.render();
+    }
+  }
+
+  private async hydrateCourseDurations(courses: CourseItem[]): Promise<void> {
+    const seq = ++this.durationHydrateSeq;
+    const targets = courses.filter((c) => c.durationEstimated && c.teclId);
+    if (!targets.length) return;
+    let idx = 0;
+    const concurrency = 3;
+    const worker = async () => {
+      while (idx < targets.length) {
+        if (seq !== this.durationHydrateSeq) return;
+        const course = targets[idx++];
+        try {
+          const lecs = await getLectures(course.teclId);
+          if (seq !== this.durationHydrateSeq) return;
+          if (lecs.length > 0) {
+            const sum = lecs.reduce((acc, l) => acc + (l.durationSec > 0 ? l.durationSec : 45 * 60), 0);
+            course.totalDurationSec = sum;
+            course.durationEstimated = false;
+          }
+        } catch {
+          // Keep estimated fallback quietly
+        }
+      }
+    };
+    await Promise.all(Array.from({ length: Math.min(concurrency, targets.length) }, () => worker()));
+    if (seq !== this.durationHydrateSeq) return;
+    if (this.screen === 'home' && this.nav === 'courses') {
+      const homeSlot = this.homeLayer.querySelector<HTMLElement>('#homeSlot');
+      if (homeSlot) this.refreshHomeMainOnly(homeSlot);
     }
   }
 
@@ -353,6 +385,7 @@ class FeitianApp {
           renderRail(railSlot, {
             activeNav: this.nav,
             themeMode: themeController.getMode(),
+            resolvedTheme: themeController.getResolved(),
             user: this.user,
             isDemo: this.isDemo,
             activeDownloads: activeCount,
@@ -361,7 +394,7 @@ class FeitianApp {
               this.searchQuery = '';
               this.render();
             },
-            onCycleTheme: () => this.cycleTheme(),
+            onSetTheme: (mode) => this.setTheme(mode),
             onOpenAccount: () => {
               if (this.isDemo) postNative({ type: 'openLogin' });
               else this.showAccountDialog();
@@ -416,7 +449,7 @@ class FeitianApp {
     backdrop.innerHTML = `
       <div class="w-full max-w-[420px] rounded-2xl bg-surface-container border border-hairline shadow-2xl p-5 space-y-4 ft-modal-panel">
         <div class="text-[15px] font-semibold text-fg">${title}</div>
-        <textarea id="rmInput" rows="3" placeholder="${placeholder}" class="w-full rounded-xl bg-surface-high border border-hairline p-3 text-[13px] text-fg placeholder:text-fg-subtle outline-none focus:border-primary resize-none">${initialValue.replace(/</g, '&lt;')}</textarea>
+        <textarea id="rmInput" rows="3" placeholder="${placeholder}" class="ft-field w-full rounded-xl bg-surface-high border border-hairline p-3 text-[13px] text-fg placeholder:text-fg-subtle resize-none">${initialValue.replace(/</g, '&lt;')}</textarea>
         <div class="flex items-center justify-between gap-2">
           ${onRemove ? `<button id="rmDelete" type="button" class="px-3 py-1.5 rounded-full text-[12px] text-danger hover:bg-surface-high">取消收藏</button>` : '<span></span>'}
           <div class="flex items-center gap-2">
@@ -654,11 +687,12 @@ class FeitianApp {
     }
 
     this.destroyPlayer();
+    const seq = ++this.openSeq;
     this.screen = 'player';
     this.showPlayerLayer();
     this.playerLayer.innerHTML = `<div class="h-full w-full flex flex-col items-center justify-center bg-bg text-fg-muted text-[13px] gap-3">
       <div class="w-6 h-6 rounded-full border-2 border-primary border-t-transparent animate-spin"></div>
-      <span>正在加载《${course.subjName}》...</span>
+      <span>正在打开《${course.subjName}》...</span>
     </div>`;
 
     try {
@@ -670,11 +704,19 @@ class FeitianApp {
         return;
       }
 
-      const [lectures, lastCourId] = await Promise.all([
-        getLectures(course.teclId),
-        preferredCourId ? Promise.resolve(preferredCourId) : getLastPlayCourId(course.teclId),
-      ]);
-      const targetCourId = preferredCourId || lastCourId || course.latestCourId || lectures[0]?.courId;
+      // Fast path: resolve targetCourId without waiting for full lecture list
+      const localLastId =
+        course.lastCourId && this.prefs.watchProgress[course.lastCourId] ? course.lastCourId : '';
+      let targetCourId = preferredCourId || localLastId;
+      if (!targetCourId) {
+        targetCourId = (await getLastPlayCourId(course.teclId)) || course.latestCourId || '';
+      }
+      let prefetchedLectures: LectureItem[] | null = null;
+      if (!targetCourId) {
+        prefetchedLectures = await getLectures(course.teclId);
+        targetCourId = prefetchedLectures[0]?.courId || '';
+      }
+      if (seq !== this.openSeq) return;
       if (!targetCourId) {
         this.toast('该课程暂时没有回放录像', 'warn');
         this.screen = 'home';
@@ -683,22 +725,76 @@ class FeitianApp {
         return;
       }
 
-      // Check again after resolving lastCourId in case it matches the cached player
-      const [detail, trData, heatmap, notes, summary, courseware] = await Promise.all([
+      // Progressive mounting: fetch ONLY critical video metadata + local notes first!
+      const [detail, notes] = await Promise.all([
         getVodDetail(targetCourId, course.teacNames),
-        getTranscriptData(targetCourId),
-        getHeatmap(targetCourId),
         loadNotes(targetCourId),
-        getAiSummary(targetCourId),
-        getCourseware(targetCourId),
       ]);
+      if (seq !== this.openSeq) return;
 
-      this.mountPlayer(course, lectures, detail, trData.paragraphs, trData.cues, heatmap, notes, summary, courseware, offlineLocalUrl, offlineSecondaryUrl, initialSeekSec);
+      this.mountPlayer(
+        course,
+        prefetchedLectures ?? [],
+        detail,
+        [],
+        [],
+        [],
+        notes,
+        [],
+        [],
+        offlineLocalUrl,
+        offlineSecondaryUrl,
+        initialSeekSec,
+        {
+          lecturesLoading: !prefetchedLectures,
+          transcriptLoading: true,
+          summaryLoading: true,
+          coursewareLoading: true,
+        }
+      );
+
+      // Stream all secondary data asynchronously in parallel (never blocks video startup!)
+      if (!prefetchedLectures) {
+        void getLectures(course.teclId)
+          .then((list) => {
+            if (seq === this.openSeq) this.player?.setLectures(list);
+          })
+          .catch(() => {
+            if (seq === this.openSeq) this.player?.setLectures([]);
+          });
+      }
+      void getTranscriptData(targetCourId)
+        .then((trData) => {
+          if (seq === this.openSeq) this.player?.setTranscriptData(trData.paragraphs, trData.cues);
+        })
+        .catch(() => {
+          if (seq === this.openSeq) this.player?.setTranscriptData([], []);
+        });
+      void getHeatmap(targetCourId)
+        .then((hm) => {
+          if (seq === this.openSeq) this.player?.setHeatmap(hm);
+        })
+        .catch(() => { /* ignore */ });
+      void getAiSummary(targetCourId)
+        .then((sum) => {
+          if (seq === this.openSeq) this.player?.setSummary(sum);
+        })
+        .catch(() => {
+          if (seq === this.openSeq) this.player?.setSummary([]);
+        });
+      void getCourseware(targetCourId)
+        .then((cw) => {
+          if (seq === this.openSeq) this.player?.setCourseware(cw);
+        })
+        .catch(() => {
+          if (seq === this.openSeq) this.player?.setCourseware([]);
+        });
 
       this.keepAliveTimer = window.setInterval(() => {
         void sendKeepAlive(targetCourId);
       }, 60_000);
     } catch (err) {
+      if (seq !== this.openSeq) return;
       this.showHomeLayer();
       if (err instanceof AuthRequiredError) {
         this.screen = 'login';
@@ -724,7 +820,13 @@ class FeitianApp {
     courseware: Awaited<ReturnType<typeof getCourseware>>,
     offlineLocalUrl?: string,
     offlineSecondaryUrl?: string,
-    initialSeekSec?: number
+    initialSeekSec?: number,
+    loadingFlags?: {
+      lecturesLoading?: boolean;
+      transcriptLoading?: boolean;
+      summaryLoading?: boolean;
+      coursewareLoading?: boolean;
+    }
   ): void {
     const existingFav = this.prefs.favoriteLectures.find((f) => f.courId === detail.courId);
     this.activeCourId = detail.courId;
@@ -751,6 +853,10 @@ class FeitianApp {
       initialSubtitles: this.prefs.subtitleEnabled,
       initialSidebarOpen: this.prefs.sidebarOpen,
       initialSeekSec,
+      lecturesLoading: loadingFlags?.lecturesLoading,
+      transcriptLoading: loadingFlags?.transcriptLoading,
+      summaryLoading: loadingFlags?.summaryLoading,
+      coursewareLoading: loadingFlags?.coursewareLoading,
       progressMap: this.prefs.watchProgress,
       offlineLocalUrl,
       offlineSecondaryUrl,
@@ -857,11 +963,6 @@ class FeitianApp {
         await deleteNote(detail.courId, noteId);
         this.allNotes = this.allNotes.filter((n) => n.id !== noteId);
       },
-      onExportMarkdown: async (filename, content, imageNames) => {
-        const hasImgs = Array.isArray(imageNames) && imageNames.length > 0;
-        const saved = await exportMarkdownFile(filename, content, imageNames || []);
-        if (saved) this.toast(hasImgs ? '已导出笔记文件夹（含截图）' : '笔记已导出为 Markdown');
-      },
       onExportPdf: async (filename, notes) => {
         const saved = await exportNotesPdfFile({
           filename,
@@ -872,17 +973,6 @@ class FeitianApp {
         });
         if (saved) this.toast('已导出 PDF 笔记（图文一体）');
         else this.toast('PDF 导出失败或已取消', 'warn');
-      },
-      onExportHtml: async (filename, notes) => {
-        const saved = await exportNotesHtmlFile({
-          filename,
-          courseName: detail.subjName || course.subjName,
-          lectureTitle: detail.title,
-          teacherName: detail.teacherName || course.teacNames,
-          notes,
-        });
-        if (saved) this.toast('已导出单文件网页笔记');
-        else this.toast('HTML 导出失败或已取消', 'warn');
       },
       onExportSubtitles: async (filename, content) => {
         if (!content.trim()) {
@@ -1215,10 +1305,10 @@ class FeitianApp {
     }
 
     if (this.screen === 'login') {
-      renderLoginGate(this.homeLayer, themeController.getMode(), {
+      renderLoginGate(this.homeLayer, themeController.getMode(), themeController.getResolved(), {
         onOpenLogin: () => postNative({ type: 'openLogin' }),
         onEnterDemo: () => this.enterDemoMode(false),
-        onCycleTheme: () => this.cycleTheme(),
+        onSetTheme: (mode) => this.setTheme(mode),
       });
       return;
     }
@@ -1236,6 +1326,7 @@ class FeitianApp {
       renderRail(railSlot, {
         activeNav: this.nav,
         themeMode: themeController.getMode(),
+        resolvedTheme: themeController.getResolved(),
         user: this.user,
         isDemo: this.isDemo,
         activeDownloads,
@@ -1245,7 +1336,7 @@ class FeitianApp {
           if (nav === 'notes') void this.refreshAllNotes();
           this.render();
         },
-        onCycleTheme: () => this.cycleTheme(),
+        onSetTheme: (mode) => this.setTheme(mode),
         onOpenAccount: () => {
           if (this.isDemo) {
             postNative({ type: 'openLogin' });

@@ -1,27 +1,36 @@
 import { icons } from './icons.ts';
-import type { ThemeMode } from '../types/api.ts';
-import { themeModeLabel } from '../services/theme.ts';
+import type { ResolvedTheme, ThemeMode } from '../types/api.ts';
 
 export interface LoginGateCallbacks {
   onOpenLogin: () => void;
   onEnterDemo: () => void;
-  onCycleTheme: () => void;
+  onSetTheme: (mode: ThemeMode) => void;
 }
 
 export function renderLoginGate(
   container: HTMLElement,
   themeMode: ThemeMode,
+  resolvedTheme: ResolvedTheme,
   cb: LoginGateCallbacks
 ): void {
-  const themeIcon = themeMode === 'system' ? icons.monitor(15) : themeMode === 'dark' ? icons.moon(15) : icons.sun(15);
+  const isDark = resolvedTheme === 'dark';
+  const isSystem = themeMode === 'system';
 
   container.innerHTML = `
     <div class="h-full w-full flex flex-col bg-bg text-fg ft-fade-in">
       <!-- Minimal macOS title drag bar -->
-      <header class="h-12 shrink-0 flex items-center justify-end px-4 mac-drag">
-        <button id="loginThemeBtn" type="button" class="mac-no-drag inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full text-xs font-medium text-fg-muted hover:text-fg hover:bg-surface-high transition-colors">
-          ${themeIcon}
-          <span>${themeModeLabel(themeMode)}</span>
+      <header class="h-12 shrink-0 flex items-center justify-end gap-1.5 px-4 mac-drag">
+        <button id="loginDarkLightBtn" type="button" class="mac-no-drag ft-press inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full text-xs font-medium text-fg-muted hover:text-fg hover:bg-surface-high transition-colors">
+          ${isDark ? icons.moon(14) : icons.sun(14)}
+          <span>${isDark ? '暗夜' : '浅色'}</span>
+        </button>
+        <button id="loginSystemBtn" type="button" class="mac-no-drag ft-press inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full text-xs font-medium transition-colors ${
+          isSystem
+            ? 'bg-secondary-container text-primary'
+            : 'text-fg-muted hover:text-fg hover:bg-surface-high'
+        }">
+          ${icons.monitor(14)}
+          <span>跟随系统</span>
         </button>
       </header>
 
@@ -62,5 +71,10 @@ export function renderLoginGate(
 
   container.querySelector('#openLoginBtn')?.addEventListener('click', cb.onOpenLogin);
   container.querySelector('#enterDemoBtn')?.addEventListener('click', cb.onEnterDemo);
-  container.querySelector('#loginThemeBtn')?.addEventListener('click', cb.onCycleTheme);
+  container.querySelector('#loginDarkLightBtn')?.addEventListener('click', () => {
+    cb.onSetTheme(isDark ? 'light' : 'dark');
+  });
+  container.querySelector('#loginSystemBtn')?.addEventListener('click', () => {
+    cb.onSetTheme(isSystem ? resolvedTheme : 'system');
+  });
 }

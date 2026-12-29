@@ -177,7 +177,7 @@ export const DEMO_COURSES: CourseItem[] = [
     lastLectureTitle: '第14周 周四 第5节 · KKT 最优性条件',
     lastCourId: 'demo-opt-12',
   },
-];
+].map((c) => ({ ...c, totalDurationSec: c.courTimes * 45 * 60, durationEstimated: false }));
 
 export const DEMO_OFFLINE: OfflineRecord[] = [
   {

@@ -1,15 +1,15 @@
-import type { NavSection, ThemeMode, UserInfo } from '../types/api.ts';
+import type { NavSection, ResolvedTheme, ThemeMode, UserInfo } from '../types/api.ts';
 import { icons } from './icons.ts';
-import { themeModeLabel } from '../services/theme.ts';
 
 export interface RailProps {
   activeNav: NavSection;
   themeMode: ThemeMode;
+  resolvedTheme: ResolvedTheme;
   user: UserInfo | null;
   isDemo: boolean;
   activeDownloads?: number;
   onSelectNav: (nav: NavSection) => void;
-  onCycleTheme: () => void;
+  onSetTheme: (mode: ThemeMode) => void;
   onOpenAccount: () => void;
 }
 
@@ -22,13 +22,8 @@ export function renderRail(container: HTMLElement, props: RailProps): void {
     { id: 'offline', label: '离线', icon: icons.download(20) },
   ];
 
-  const themeIcon =
-    props.themeMode === 'system'
-      ? icons.monitor(18)
-      : props.themeMode === 'dark'
-        ? icons.moon(18)
-        : icons.sun(18);
-
+  const isDark = props.resolvedTheme === 'dark';
+  const isSystem = props.themeMode === 'system';
   const initials = props.user?.userName?.slice(0, 1) || (props.isDemo ? '演' : '我');
 
   container.innerHTML = `
@@ -69,22 +64,36 @@ export function renderRail(container: HTMLElement, props: RailProps): void {
       </div>
 
       <!-- Bottom Pinned Controls -->
-      <div class="flex flex-col items-center gap-2.5 w-full px-2">
+      <div class="flex flex-col items-center gap-2 w-full px-1.5">
         <button
-          id="railThemeBtn"
+          id="railDarkLightBtn"
           type="button"
-          title="切换外观：${themeModeLabel(props.themeMode)}（点击切换）"
-          class="w-full py-2 rounded-xl flex flex-col items-center gap-1 text-fg-muted hover:text-fg hover:bg-surface-high transition-colors"
+          title="${isDark ? '当前为暗夜模式，点击切换浅色' : '当前为浅色模式，点击切换暗夜'}"
+          class="ft-press w-full py-1.5 rounded-xl flex flex-col items-center gap-1 text-fg-muted hover:text-fg hover:bg-surface-high transition-colors"
         >
-          ${themeIcon}
-          <span class="text-[12px] leading-none">${themeModeLabel(props.themeMode).replace('跟随', '')}</span>
+          ${isDark ? icons.moon(17) : icons.sun(17)}
+          <span class="text-[11px] leading-none">${isDark ? '暗夜' : '浅色'}</span>
+        </button>
+
+        <button
+          id="railSystemBtn"
+          type="button"
+          title="${isSystem ? '已开启跟随 macOS 系统外观，点击关闭' : '点击开启跟随 macOS 系统外观'}"
+          class="ft-press w-full py-1.5 rounded-xl flex flex-col items-center gap-1 transition-colors ${
+            isSystem
+              ? 'bg-secondary-container text-primary font-medium'
+              : 'text-fg-muted hover:text-fg hover:bg-surface-high'
+          }"
+        >
+          ${icons.monitor(15)}
+          <span class="text-[11px] leading-none">跟随系统</span>
         </button>
 
         <button
           id="railAccountBtn"
           type="button"
           title="${props.isDemo ? '当前为演示模式，点击登录学校账号' : `${props.user?.userName ?? ''} · 点击管理登录`}"
-          class="w-9 h-9 rounded-full flex items-center justify-center text-[12px] font-semibold transition-all ${
+          class="mt-0.5 w-9 h-9 rounded-full flex items-center justify-center text-[12px] font-semibold transition-all ${
             props.isDemo
               ? 'bg-surface-highest text-fg-muted hover:bg-primary hover:text-primary-fg'
               : 'bg-primary-container text-primary-container-fg hover:opacity-90'
@@ -99,6 +108,11 @@ export function renderRail(container: HTMLElement, props: RailProps): void {
   container.querySelectorAll<HTMLButtonElement>('[data-nav]').forEach((btn) => {
     btn.addEventListener('click', () => props.onSelectNav(btn.dataset.nav as NavSection));
   });
-  container.querySelector('#railThemeBtn')?.addEventListener('click', props.onCycleTheme);
+  container.querySelector('#railDarkLightBtn')?.addEventListener('click', () => {
+    props.onSetTheme(isDark ? 'light' : 'dark');
+  });
+  container.querySelector('#railSystemBtn')?.addEventListener('click', () => {
+    props.onSetTheme(isSystem ? props.resolvedTheme : 'system');
+  });
   container.querySelector('#railAccountBtn')?.addEventListener('click', props.onOpenAccount);
 }

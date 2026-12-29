@@ -19,6 +19,7 @@ export class VocalEnhancer {
   private masterGain: GainNode | null = null;
   private enabled = false;
   private muted = false;
+  private paused = false;
 
   public attach(video: HTMLVideoElement): void {
     try {
@@ -30,7 +31,7 @@ export class VocalEnhancer {
         const dry = ctx.createGain();
         const wet = ctx.createGain();
         const master = ctx.createGain();
-        master.gain.value = this.muted ? 0 : 1;
+        master.gain.value = (this.muted || this.paused) ? 0 : 1;
 
         const hp = ctx.createBiquadFilter();
         hp.type = 'highpass';
@@ -115,14 +116,35 @@ export class VocalEnhancer {
 
   public setMuted(muted: boolean): void {
     this.muted = muted;
+    this.updateMasterGain();
+  }
+
+  public setPaused(paused: boolean): void {
+    this.paused = paused;
+    if (!paused) {
+      this.resumeIfNeeded();
+    }
+    this.updateMasterGain();
+  }
+
+  private updateMasterGain(): void {
     if (!this.masterGain || !this.ctx) return;
-    const target = muted ? 0 : 1;
+    const silent = this.muted || this.paused;
     const now = this.ctx.currentTime;
     this.masterGain.gain.cancelScheduledValues(now);
-    if (this.ctx.state === 'running') {
-      this.masterGain.gain.setValueAtTime(target, now);
+    if (silent) {
+      if (this.ctx.state === 'running') {
+        this.masterGain.gain.setValueAtTime(0, now);
+      } else {
+        this.masterGain.gain.value = 0;
+      }
     } else {
-      this.masterGain.gain.value = target;
+      if (this.ctx.state === 'running') {
+        this.masterGain.gain.setValueAtTime(this.masterGain.gain.value, now);
+        this.masterGain.gain.linearRampToValueAtTime(1, now + 0.005);
+      } else {
+        this.masterGain.gain.value = 1;
+      }
     }
   }
 

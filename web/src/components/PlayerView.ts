@@ -20,7 +20,6 @@ import type {
   WatchProgressEntry,
 } from '../types/api.ts';
 import {
-  buildMarkdownExport,
   escapeHtml,
   escapeRegex,
   formatShortDate,
@@ -69,6 +68,10 @@ export interface PlayerControllerOptions {
   initialSubtitles: boolean;
   initialSidebarOpen: boolean;
   initialSeekSec?: number;
+  lecturesLoading?: boolean;
+  transcriptLoading?: boolean;
+  summaryLoading?: boolean;
+  coursewareLoading?: boolean;
   progressMap: Record<string, WatchProgressEntry>;
   offlineLocalUrl?: string;
   offlineSecondaryUrl?: string;
@@ -95,9 +98,7 @@ export interface PlayerControllerOptions {
   }) => Promise<LectureNote>;
   onUpdateNote: (noteId: string, text: string) => Promise<void>;
   onDeleteNote: (noteId: string) => Promise<void>;
-  onExportMarkdown: (filename: string, content: string, imageNames?: string[]) => Promise<void>;
   onExportPdf: (filename: string, notes: LectureNote[]) => Promise<void>;
-  onExportHtml: (filename: string, notes: LectureNote[]) => Promise<void>;
   onExportSubtitles: (filename: string, content: string) => Promise<void>;
   onDownloadPdf: (file: CoursewareFile) => Promise<void>;
   onOfflineDownload: (opts: { viewMode: OfflineViewMode; quality: OfflineQuality }) => Promise<void>;
@@ -151,6 +152,9 @@ export class PlayerController {
   private autoFocusNoteId: string | null = null;
   private noteSaveTimers = new Map<string, number>();
   private suppressMediaPauseEvents = false;
+  private userPickedSideTab = false;
+  private openModalKind: 'summary' | 'courseware' | 'offline' | null = null;
+  private stageLoadingHidden = false;
 
   // Persistent media elements (never recreated on layout switch!)
   private videoPpt: HTMLVideoElement | null = null;
@@ -209,7 +213,6 @@ export class PlayerController {
       this.opts.container.querySelector('#pAudioMenu')?.classList.add('hidden');
       this.opts.container.querySelector('#pFitMenu')?.classList.add('hidden');
       this.opts.container.querySelector('#pEnhanceMenu')?.classList.add('hidden');
-      this.opts.container.querySelector('#pExportMenu')?.classList.add('hidden');
       this.opts.container.querySelector('#pExportSubMenu')?.classList.add('hidden');
     };
 
@@ -229,6 +232,62 @@ export class PlayerController {
     this.notes = [...notes];
     this.renderSidePanelContent();
     this.renderTimelineMarkers();
+  }
+
+  public setLectures(lectures: LectureItem[]): void {
+    this.opts.lectures = lectures;
+    this.opts.lecturesLoading = false;
+    if (this.sideTab === 'lectures') {
+      this.renderSidePanelContent();
+    }
+  }
+
+  public setTranscriptData(paragraphs: TranscriptLine[], cues: TranscriptLine[]): void {
+    this.opts.transcript = paragraphs;
+    this.opts.subtitleCues = cues;
+    this.opts.transcriptLoading = false;
+    if (paragraphs.length === 0 && !this.userPickedSideTab && this.sideTab === 'transcript') {
+      this.sideTab = 'lectures';
+      this.syncSideTabs();
+      this.renderSidePanelContent();
+    } else if (this.sideTab === 'transcript') {
+      this.renderSidePanelContent();
+    }
+    this.updateTimeDisplay();
+  }
+
+  public setHeatmap(heatmap: HeatmapPoint[]): void {
+    this.opts.heatmap = heatmap;
+    const svg = this.opts.container.querySelector('#pHeatSvg');
+    if (svg) svg.classList.toggle('opacity-20', heatmap.length === 0);
+    this.renderHeatmap();
+  }
+
+  public setSummary(summary: SummarySection[]): void {
+    this.opts.summary = summary;
+    this.opts.summaryLoading = false;
+    if (this.openModalKind === 'summary') {
+      this.showSummaryModal();
+    }
+  }
+
+  public setCourseware(courseware: CoursewareFile[]): void {
+    this.opts.courseware = courseware;
+    this.opts.coursewareLoading = false;
+    if (this.openModalKind === 'courseware') {
+      this.showCoursewareModal();
+    }
+  }
+
+  private hideStageLoading(): void {
+    if (this.stageLoadingHidden) return;
+    this.stageLoadingHidden = true;
+    const overlay = this.opts.container.querySelector<HTMLElement>('#pStageLoading');
+    if (!overlay) return;
+    overlay.classList.add('opacity-0');
+    window.setTimeout(() => {
+      overlay.classList.add('hidden');
+    }, 220);
   }
 
   public pauseForBackground(): void {
@@ -520,6 +579,12 @@ export class PlayerController {
                   <span>互换左右</span>
                 </button>
 
+                <!-- Smooth Buffering Overlay (prevents jarring black screen flash) -->
+                <div id="pStageLoading" class="${this.opts.isDemo ? 'hidden' : ''} pointer-events-none absolute inset-0 z-15 flex flex-col items-center justify-center gap-2.5 transition-opacity duration-200" style="background: radial-gradient(circle at 50% 40%, rgba(81,93,140,0.18), rgba(13,14,18,0.92));">
+                  <div class="w-6 h-6 rounded-full border-2 border-primary border-t-transparent animate-spin"></div>
+                  <span class="text-[12px] text-white/75">正在缓冲画面...</span>
+                </div>
+
                 <!-- Centered Play/Pause Flash Feedback -->
                 <div id="pCenterFlash" class="pointer-events-none hidden absolute inset-0 z-20 flex items-center justify-center">
                   <div class="w-16 h-16 rounded-full flex items-center justify-center text-white backdrop-blur-md ft-center-flash" style="background: rgba(13,14,18,0.62);"></div>
@@ -609,18 +674,15 @@ export class PlayerController {
                         this.enhanceLevel === 'off'
                           ? 'text-fg-muted hover:text-fg hover:bg-surface-high'
                           : 'bg-secondary-container text-primary font-medium'
-                      }" title="WebGL2 双通道超分（Catmull-Rom Bicubic + AMD RCAS）">
+                      }" title="画面超分">
                         <span id="pEnhanceLabel">${this.enhanceLevel === 'text' ? '超分·清晰' : this.enhanceLevel === 'strong' ? '超分·板书' : '超分'}</span>
                       </button>
-                      <div id="pEnhanceMenu" class="hidden ft-popover-up absolute bottom-9 right-0 w-[244px] rounded-xl bg-surface-high border border-hairline shadow-xl p-1.5 z-40 space-y-0.5">
-                        <div class="px-2 pt-1 pb-1 text-[12px] text-fg-subtle leading-snug">
-                          双通道显卡渲染：Bicubic 放大至 Retina 分辨率 + AMD RCAS 抗振铃锐化
-                        </div>
+                      <div id="pEnhanceMenu" class="hidden ft-popover-up absolute bottom-9 right-0 w-36 rounded-xl bg-surface-high border border-hairline shadow-xl p-1.5 z-40 space-y-0.5">
                         ${(
                           [
-                            ['off', '关闭（原画）'],
-                            ['text', '清晰超分（推荐 PPT / 文字）'],
-                            ['strong', '板书去雾增强（黑板公式）'],
+                            ['off', '关闭'],
+                            ['text', '清晰超分'],
+                            ['strong', '板书增强'],
                           ] as Array<[EnhanceLevel, string]>
                         )
                           .map(
@@ -797,6 +859,7 @@ export class PlayerController {
 
   private startAutoplay(): void {
     this.playing = true;
+    this.vocalEnhancer.setPaused(false);
     this.updatePlayIcon();
     const videos = this.getAllVideos();
     let startedAny = false;
@@ -901,10 +964,10 @@ export class PlayerController {
     return role === 'ppt' ? 'PPT' : role === 'teacher' ? '教师/黑板' : '教室';
   }
 
-  private createVideoEl(streamUrl: string, isMaster: boolean, role: StreamRole): HTMLVideoElement {
+  private createVideoEl(streamUrl: string, isMaster: boolean, role: StreamRole, eagerPreload = true): HTMLVideoElement {
     const v = document.createElement('video');
     v.playsInline = true;
-    v.preload = 'metadata';
+    v.preload = eagerPreload ? 'auto' : 'none';
     v.crossOrigin = 'anonymous';
     v.className = 'w-full h-full object-contain bg-black';
     v.muted = this.muted || role !== this.audioRole;
@@ -940,6 +1003,15 @@ export class PlayerController {
       }
     });
 
+    v.addEventListener('loadeddata', () => {
+      if (this.destroyed) return;
+      if (isMaster || role === this.primaryRole) this.hideStageLoading();
+    });
+    v.addEventListener('canplay', () => {
+      if (this.destroyed) return;
+      if (isMaster || role === this.primaryRole) this.hideStageLoading();
+    });
+
     if (isMaster) {
       v.addEventListener('timeupdate', () => {
         if (this.destroyed) return;
@@ -949,18 +1021,23 @@ export class PlayerController {
       });
       v.addEventListener('ended', () => {
         this.playing = false;
+        this.vocalEnhancer.setPaused(true);
         this.updatePlayIcon();
         this.saveProgressNow(true);
       });
       v.addEventListener('playing', () => {
-        if (!this.destroyed && !this.playing) {
+        if (this.destroyed) return;
+        this.hideStageLoading();
+        if (!this.playing) {
           this.playing = true;
+          this.vocalEnhancer.setPaused(false);
           this.updatePlayIcon();
         }
       });
       v.addEventListener('pause', () => {
         if (!this.destroyed && this.playing && !this.suppressMediaPauseEvents) {
           this.playing = false;
+          this.vocalEnhancer.setPaused(true);
           this.updatePlayIcon();
         }
       });
@@ -996,7 +1073,10 @@ export class PlayerController {
 
     for (const s of streams) {
       const isMaster = s.role === masterRole;
-      const v = this.createVideoEl(s.playUrl, isMaster, s.role);
+      const isInitiallyVisible =
+        s.role === (this.layout === 'single' ? this.singleRole : this.primaryRole) ||
+        (this.layout !== 'single' && s.role === this.secondaryRole);
+      const v = this.createVideoEl(s.playUrl, isMaster, s.role, isMaster || isInitiallyVisible);
       if (s.role === 'ppt') this.videoPpt = v;
       else if (s.role === 'teacher') this.videoTeacher = v;
       else if (s.role === 'room') this.videoRoom = v;
@@ -1165,6 +1245,7 @@ export class PlayerController {
       const master = this.getMasterVideo();
       for (const v of this.getAllVideos()) {
         if (activeSet.has(v)) {
+          if (v.preload === 'none') v.preload = 'auto';
           if (master && v !== master && shouldResyncSlave(master.currentTime, v.currentTime, 0.35)) {
             try { v.currentTime = master.currentTime; } catch { /* ignore */ }
           }
@@ -1235,20 +1316,30 @@ export class PlayerController {
         }, 1000);
       }
     } else {
-      for (const v of this.getActiveVideos()) {
-        if (Math.abs(v.playbackRate - this.speed) > 0.01) v.playbackRate = this.speed;
-        if (this.playing) {
-          if (this.audioEnhance && v === (this.getMediaEl(this.audioRole) || this.getMasterVideo())) {
-            this.vocalEnhancer.attach(v);
-            this.vocalEnhancer.setEnabled(true);
-          }
-          v.play().catch(() => { /* ignore autoplay block */ });
-        } else {
-          v.pause();
-        }
-      }
       if (!this.playing) {
-        for (const v of this.getAllVideos()) v.pause();
+        // Instant 0ms silence on Web Audio pipeline before pausing decoders
+        this.vocalEnhancer.setPaused(true);
+        const master = this.getMasterVideo();
+        if (master) master.pause();
+        for (const v of this.getAllVideos()) {
+          if (v !== master) v.pause();
+        }
+      } else {
+        const master = this.getMediaEl(this.audioRole) || this.getMasterVideo();
+        if (this.audioEnhance && master) {
+          this.vocalEnhancer.attach(master);
+          this.vocalEnhancer.setEnabled(true);
+        }
+        this.vocalEnhancer.setPaused(false);
+        if (master) {
+          if (Math.abs(master.playbackRate - this.speed) > 0.01) master.playbackRate = this.speed;
+          master.play().catch(() => { /* ignore autoplay block */ });
+        }
+        for (const v of this.getActiveVideos()) {
+          if (v === master) continue;
+          if (Math.abs(v.playbackRate - this.speed) > 0.01) v.playbackRate = this.speed;
+          v.play().catch(() => { /* ignore autoplay block */ });
+        }
       }
     }
     this.updatePlayIcon();
@@ -1428,6 +1519,13 @@ export class PlayerController {
     if (badge) badge.textContent = String(this.notes.length);
 
     if (this.sideTab === 'lectures') {
+      if (this.opts.lecturesLoading && this.opts.lectures.length === 0) {
+        body.innerHTML = `<div class="flex-1 flex flex-col items-center justify-center gap-2 text-[12px] text-fg-muted">
+          <div class="w-5 h-5 rounded-full border-2 border-primary border-t-transparent animate-spin"></div>
+          <span>正在加载课次目录...</span>
+        </div>`;
+        return;
+      }
       body.innerHTML = `
         <div class="flex-1 overflow-y-auto ft-scroll p-3 space-y-1.5">
           ${this.opts.lectures
@@ -1477,7 +1575,7 @@ export class PlayerController {
               type="text"
               value="${escapeHtml(this.transcriptQuery)}"
               placeholder="搜索 AI 字幕关键词..."
-              class="w-full h-9 pl-9 pr-14 rounded-full bg-surface-container text-[12px] text-fg placeholder:text-fg-subtle outline-none focus:bg-surface-high transition-colors"
+              class="ft-field w-full h-9 pl-9 pr-14 rounded-full bg-surface-container border border-transparent text-[12px] text-fg placeholder:text-fg-subtle focus:bg-surface-high"
             />
             <span id="pTrMatchCount" class="absolute right-3 text-[12px] text-fg-subtle tabular-nums"></span>
           </div>
@@ -1491,6 +1589,7 @@ export class PlayerController {
                       <span>复制</span>
                     </button>
                     <button id="pCopySubTimeBtn" type="button" class="inline-flex items-center gap-1 px-2 py-1 rounded-full text-[12px] bg-surface-container text-fg-muted hover:text-fg hover:bg-surface-high transition-colors">
+                      ${icons.clock(12)}
                       <span>带时间</span>
                     </button>
                     <div class="relative">
@@ -1585,27 +1684,10 @@ export class PlayerController {
     body.innerHTML = `
       <div class="shrink-0 px-3 pb-2 flex items-center justify-between">
         <span class="text-[12px] text-fg-subtle">共 ${sortedNotes.length} 条笔记</span>
-        <div class="relative">
-          <button id="pExportMenuBtn" type="button" class="ft-press inline-flex items-center gap-1 px-2.5 py-1 rounded-full text-[12px] font-medium bg-surface-container text-primary hover:bg-surface-high transition-colors">
-            <span>导出笔记</span>
-            ${icons.chevronDown(12)}
-          </button>
-          <div id="pExportMenu" class="hidden ft-popover absolute right-0 top-8 w-[240px] rounded-2xl bg-surface-high border border-hairline shadow-xl p-1.5 z-40 space-y-0.5">
-            <button type="button" data-export-fmt="pdf" class="w-full px-3 py-2 rounded-xl text-left hover:bg-surface-highest transition-colors space-y-0.5">
-              <div class="text-[12px] font-semibold text-primary">导出 PDF（推荐 · 图文一体）</div>
-              <div class="text-[12px] text-fg-subtle">不裂图，适合打印与 iPad 复习</div>
-            </button>
-            <button type="button" data-export-fmt="html" class="w-full px-3 py-2 rounded-xl text-left hover:bg-surface-highest transition-colors space-y-0.5">
-              <div class="text-[12px] font-medium text-fg">导出单文件 HTML</div>
-              <div class="text-[12px] text-fg-subtle">图文内嵌一个文件，浏览器离线看</div>
-            </button>
-            <div class="h-px bg-hairline my-1"></div>
-            <button type="button" data-export-fmt="md" class="w-full px-3 py-2 rounded-xl text-left hover:bg-surface-highest transition-colors space-y-0.5">
-              <div class="text-[12px] font-medium text-fg-muted">导出 Markdown（含图文件夹）</div>
-              <div class="text-[12px] text-fg-subtle">适合 Typora / Obsidian 本地库</div>
-            </button>
-          </div>
-        </div>
+        <button id="pExportPdfBtn" type="button" class="ft-press inline-flex items-center gap-1 px-2.5 py-1 rounded-full text-[12px] font-medium bg-surface-container text-primary hover:bg-surface-high transition-colors">
+          ${icons.download(12)}
+          <span>导出 PDF</span>
+        </button>
       </div>
       <div class="flex-1 overflow-y-auto ft-scroll px-3 pb-3 space-y-2.5">
         ${
@@ -1635,7 +1717,7 @@ export class PlayerController {
                     data-note-edit="${escapeHtml(n.id)}"
                     rows="2"
                     placeholder="输入笔记或重点标注..."
-                    class="w-full rounded-lg bg-surface-low border border-hairline px-2.5 py-2 text-[13px] leading-relaxed text-fg placeholder:text-fg-subtle outline-none focus:border-primary resize-y select-text"
+                    class="ft-field w-full rounded-lg bg-surface-low border border-hairline px-2.5 py-2 text-[13px] leading-relaxed text-fg placeholder:text-fg-subtle resize-y select-text"
                   >${escapeHtml(n.text)}</textarea>
                 </article>`
                 )
@@ -1652,38 +1734,13 @@ export class PlayerController {
       </div>
     `;
 
-    const exportBtn = body.querySelector('#pExportMenuBtn');
-    const exportMenu = body.querySelector('#pExportMenu');
-    exportBtn?.addEventListener('click', (e) => {
-      e.stopPropagation();
-      exportMenu?.classList.toggle('hidden');
-    });
-    body.querySelectorAll<HTMLButtonElement>('[data-export-fmt]').forEach((btn) => {
-      btn.addEventListener('click', () => {
-        exportMenu?.classList.add('hidden');
-        if (!this.notes.length) {
-          this.opts.onToast('暂无可导出的笔记', 'warn');
-          return;
-        }
-        const fmt = btn.dataset.exportFmt;
-        const base = `${safeFilename(this.opts.detail.subjName || this.opts.course.subjName)}_${safeFilename(this.opts.detail.title)}`;
-        if (fmt === 'pdf') {
-          void this.opts.onExportPdf(`${base}.pdf`, [...this.notes]);
-        } else if (fmt === 'html') {
-          void this.opts.onExportHtml(`${base}.html`, [...this.notes]);
-        } else {
-          const md = buildMarkdownExport(
-            this.opts.detail.subjName || this.opts.course.subjName,
-            this.opts.detail.title,
-            this.opts.detail.teacherName,
-            this.notes
-          );
-          const imageNames = this.notes
-            .map((n) => n.imageName)
-            .filter((x): x is string => Boolean(x));
-          void this.opts.onExportMarkdown(`${base}.md`, md, imageNames);
-        }
-      });
+    body.querySelector('#pExportPdfBtn')?.addEventListener('click', () => {
+      if (!this.notes.length) {
+        this.opts.onToast('暂无可导出的笔记', 'warn');
+        return;
+      }
+      const base = `${safeFilename(this.opts.detail.subjName || this.opts.course.subjName)}_${safeFilename(this.opts.detail.title)}`;
+      void this.opts.onExportPdf(`${base}.pdf`, [...this.notes]);
     });
 
     body.querySelectorAll<HTMLButtonElement>('[data-note-jump]').forEach((btn) => {
@@ -1755,8 +1812,13 @@ export class PlayerController {
     }
 
     listEl.innerHTML =
-      this.opts.transcript.length === 0
-        ? `<div class="py-12 text-center text-[12px] text-fg-muted">本节课暂无 AI 语音字幕</div>`
+      this.opts.transcriptLoading && this.opts.transcript.length === 0
+        ? `<div class="py-12 flex flex-col items-center justify-center gap-2 text-[12px] text-fg-muted">
+            <div class="w-5 h-5 rounded-full border-2 border-primary border-t-transparent animate-spin"></div>
+            <span>正在加载 AI 字幕...</span>
+          </div>`
+        : this.opts.transcript.length === 0
+          ? `<div class="py-12 text-center text-[12px] text-fg-muted">本节课暂无 AI 语音字幕</div>`
         : filtered.length === 0
           ? `<div class="py-12 text-center text-[12px] text-fg-muted">未找到包含「${escapeHtml(q)}」的片段</div>`
           : filtered
@@ -1929,7 +1991,8 @@ export class PlayerController {
     this.opts.onToast(`已保存截图笔记（${formatTime(note.timeSec)}）`);
   }
 
-  private openModal(title: string, html: string): void {
+  private openModal(title: string, html: string, kind: 'summary' | 'courseware' | 'offline' | null = null): void {
+    this.openModalKind = kind;
     const modal = this.opts.container.querySelector('#pModal');
     const titleEl = this.opts.container.querySelector('#pModalTitle');
     const bodyEl = this.opts.container.querySelector('#pModalBody');
@@ -1940,6 +2003,7 @@ export class PlayerController {
     bodyEl?.querySelectorAll<HTMLButtonElement>('[data-modal-jump]').forEach((btn) => {
       btn.addEventListener('click', () => {
         this.seekTo(Number(btn.dataset.modalJump));
+        this.openModalKind = null;
         modal?.classList.add('hidden');
       });
     });
@@ -1951,6 +2015,98 @@ export class PlayerController {
         if (file) void this.opts.onDownloadPdf(file);
       });
     });
+  }
+
+  private showSummaryModal(): void {
+    if (this.opts.summaryLoading && !this.opts.summary.length) {
+      this.openModal(
+        'AI 课程总结',
+        `<div class="py-10 flex flex-col items-center justify-center gap-2 text-fg-muted text-[13px]">
+          <div class="w-5 h-5 rounded-full border-2 border-primary border-t-transparent animate-spin"></div>
+          <span>正在加载 AI 总结...</span>
+        </div>`,
+        'summary'
+      );
+      return;
+    }
+    if (!this.opts.summary.length) {
+      this.openModal('AI 课程总结', `<p class="text-fg-muted py-4 text-center">本节课学校后台尚未生成 AI 总结。</p>`, 'summary');
+      return;
+    }
+    this.openModal(
+      'AI 课程总结',
+      this.opts.summary
+        .map((s) => {
+          const hasStart = typeof s.timeSec === 'number';
+          const hasEnd = typeof s.endTimeSec === 'number';
+          const rangeText = hasStart
+            ? hasEnd
+              ? `${formatTime(s.timeSec!)} – ${formatTime(s.endTimeSec!)}`
+              : formatTime(s.timeSec!)
+            : '';
+          const pointsHtml =
+            s.points && s.points.length > 0
+              ? `<div class="flex flex-wrap gap-1.5 pt-1">
+                  ${s.points
+                    .map((pt) =>
+                      typeof pt.timeSec === 'number'
+                        ? `<button type="button" data-modal-jump="${pt.timeSec}" class="px-2 py-0.5 rounded-full text-[12px] bg-surface-container text-fg-muted hover:text-primary hover:bg-surface-highest transition-colors">${escapeHtml(pt.label)} · ${formatTime(pt.timeSec)}</button>`
+                        : `<span class="px-2 py-0.5 rounded-full text-[12px] bg-surface-container text-fg-muted">${escapeHtml(pt.label)}</span>`
+                    )
+                    .join('')}
+                </div>`
+              : '';
+          return `
+            <div class="rounded-xl bg-surface-high p-3.5 space-y-2">
+              <div class="flex items-start justify-between gap-2">
+                <span class="font-semibold text-fg leading-snug">${escapeHtml(s.title)}</span>
+                ${
+                  hasStart
+                    ? `<button type="button" data-modal-jump="${s.timeSec}" class="px-2 py-0.5 rounded bg-secondary-container text-primary text-[12px] font-mono tabular-nums shrink-0">${rangeText}</button>`
+                    : ''
+                }
+              </div>
+              <p class="text-fg-muted leading-relaxed whitespace-pre-wrap">${escapeHtml(s.content)}</p>
+              ${pointsHtml}
+            </div>`;
+        })
+        .join(''),
+      'summary'
+    );
+  }
+
+  private showCoursewareModal(): void {
+    if (this.opts.coursewareLoading && !this.opts.courseware.length) {
+      this.openModal(
+        '课程资料与课件',
+        `<div class="py-10 flex flex-col items-center justify-center gap-2 text-fg-muted text-[13px]">
+          <div class="w-5 h-5 rounded-full border-2 border-primary border-t-transparent animate-spin"></div>
+          <span>正在检查可下载课件...</span>
+        </div>`,
+        'courseware'
+      );
+      return;
+    }
+    if (!this.opts.courseware.length) {
+      this.openModal('课程资料与课件', `<p class="text-fg-muted py-6 text-center">本节课暂无可下载的 PPT 或附件课件。</p>`, 'courseware');
+      return;
+    }
+    this.openModal(
+      '课程资料与课件',
+      this.opts.courseware
+        .map(
+          (f, idx) => `
+        <div class="rounded-xl bg-surface-high p-3.5 flex items-center justify-between gap-3">
+          <div class="min-w-0">
+            <div class="font-medium text-fg truncate">${escapeHtml(f.name)}</div>
+            <div class="text-[12px] text-fg-subtle">${f.kind === 'ppt-pdf' ? 'AI 提取课件 PDF' : '课程附件'}${f.sizeText ? ` · ${escapeHtml(f.sizeText)}` : ''}</div>
+          </div>
+          <button type="button" data-dl-cw="${idx}" class="px-3.5 py-1.5 rounded-full bg-primary text-primary-fg text-[12px] font-medium hover:opacity-90 shrink-0">下载</button>
+        </div>`
+        )
+        .join(''),
+      'courseware'
+    );
   }
 
   private bindEvents(): void {
@@ -2131,7 +2287,7 @@ export class PlayerController {
         });
         c.querySelector('#pEnhanceMenu')?.classList.add('hidden');
         this.opts.onEnhanceChange(lv);
-        this.opts.onToast(lv === 'text' ? '已开启清晰超分（Bicubic + RCAS）' : lv === 'strong' ? '已开启板书去雾增强' : '已关闭实时超分');
+        this.opts.onToast(lv === 'text' ? '已开启清晰超分' : lv === 'strong' ? '已开启板书增强' : '已关闭超分');
       });
     });
 
@@ -2213,73 +2369,9 @@ export class PlayerController {
       this.opts.onToggleBookmarkLecture(Math.round(this.currentTime), Math.round(this.duration))
     );
 
-    c.querySelector('#pSummaryBtn')?.addEventListener('click', () => {
-      if (!this.opts.summary.length) {
-        this.openModal('AI 课程总结', `<p class="text-fg-muted py-4 text-center">本节课学校后台尚未生成 AI 总结。</p>`);
-        return;
-      }
-      this.openModal(
-        'AI 课程总结',
-        this.opts.summary
-          .map((s) => {
-            const hasStart = typeof s.timeSec === 'number';
-            const hasEnd = typeof s.endTimeSec === 'number';
-            const rangeText = hasStart
-              ? hasEnd
-                ? `${formatTime(s.timeSec!)} – ${formatTime(s.endTimeSec!)}`
-                : formatTime(s.timeSec!)
-              : '';
-            const pointsHtml =
-              s.points && s.points.length > 0
-                ? `<div class="flex flex-wrap gap-1.5 pt-1">
-                    ${s.points
-                      .map((pt) =>
-                        typeof pt.timeSec === 'number'
-                          ? `<button type="button" data-modal-jump="${pt.timeSec}" class="px-2 py-0.5 rounded-full text-[12px] bg-surface-container text-fg-muted hover:text-primary hover:bg-surface-highest transition-colors">${escapeHtml(pt.label)} · ${formatTime(pt.timeSec)}</button>`
-                          : `<span class="px-2 py-0.5 rounded-full text-[12px] bg-surface-container text-fg-muted">${escapeHtml(pt.label)}</span>`
-                      )
-                      .join('')}
-                  </div>`
-                : '';
-            return `
-              <div class="rounded-xl bg-surface-high p-3.5 space-y-2">
-                <div class="flex items-start justify-between gap-2">
-                  <span class="font-semibold text-fg leading-snug">${escapeHtml(s.title)}</span>
-                  ${
-                    hasStart
-                      ? `<button type="button" data-modal-jump="${s.timeSec}" class="px-2 py-0.5 rounded bg-secondary-container text-primary text-[12px] font-mono tabular-nums shrink-0">${rangeText}</button>`
-                      : ''
-                  }
-                </div>
-                <p class="text-fg-muted leading-relaxed whitespace-pre-wrap">${escapeHtml(s.content)}</p>
-                ${pointsHtml}
-              </div>`;
-          })
-          .join('')
-      );
-    });
+    c.querySelector('#pSummaryBtn')?.addEventListener('click', () => this.showSummaryModal());
 
-    c.querySelector('#pCoursewareBtn')?.addEventListener('click', () => {
-      if (!this.opts.courseware.length) {
-        this.openModal('课程资料与课件', `<p class="text-fg-muted py-6 text-center">本节课暂无可下载的 PPT 或附件课件。</p>`);
-        return;
-      }
-      this.openModal(
-        '课程资料与课件',
-        this.opts.courseware
-          .map(
-            (f, idx) => `
-          <div class="rounded-xl bg-surface-high p-3.5 flex items-center justify-between gap-3">
-            <div class="min-w-0">
-              <div class="font-medium text-fg truncate">${escapeHtml(f.name)}</div>
-              <div class="text-[12px] text-fg-subtle">${f.kind === 'ppt-pdf' ? 'AI 提取课件 PDF' : '课程附件'}${f.sizeText ? ` · ${escapeHtml(f.sizeText)}` : ''}</div>
-            </div>
-            <button type="button" data-dl-cw="${idx}" class="px-3.5 py-1.5 rounded-full bg-primary text-primary-fg text-[12px] font-medium hover:opacity-90 shrink-0">下载</button>
-          </div>`
-          )
-          .join('')
-      );
-    });
+    c.querySelector('#pCoursewareBtn')?.addEventListener('click', () => this.showCoursewareModal());
 
     c.querySelector('#pOfflineBtn')?.addEventListener('click', () => {
       if (this.opts.offlineLocalUrl) {
@@ -2292,6 +2384,7 @@ export class PlayerController {
     // Right sidebar tabs
     c.querySelectorAll<HTMLButtonElement>('[data-side]').forEach((btn) => {
       btn.addEventListener('click', () => {
+        this.userPickedSideTab = true;
         this.sideTab = btn.dataset.side as PlayerSideTab;
         this.syncSideTabs();
         this.renderSidePanelContent();
@@ -2300,9 +2393,15 @@ export class PlayerController {
 
     // Modal close
     const modal = c.querySelector('#pModal');
-    c.querySelector('#pModalClose')?.addEventListener('click', () => modal?.classList.add('hidden'));
+    c.querySelector('#pModalClose')?.addEventListener('click', () => {
+      this.openModalKind = null;
+      modal?.classList.add('hidden');
+    });
     modal?.addEventListener('click', (e) => {
-      if (e.target === modal) modal.classList.add('hidden');
+      if (e.target === modal) {
+        this.openModalKind = null;
+        modal.classList.add('hidden');
+      }
     });
   }
 
@@ -2385,6 +2484,7 @@ export class PlayerController {
     if (e.key === 'Escape') {
       const modal = this.opts.container.querySelector('#pModal');
       if (modal && !modal.classList.contains('hidden')) {
+        this.openModalKind = null;
         modal.classList.add('hidden');
         return;
       }
@@ -2647,7 +2747,7 @@ export class PlayerController {
           clickTimer = null;
           this.togglePlay();
           this.flashCenterPlayIcon();
-        }, 220);
+        }, 140);
       } else {
         this.togglePlay();
         this.flashCenterPlayIcon();
@@ -2730,7 +2830,8 @@ export class PlayerController {
             <button id="offCancelBtn" type="button" class="px-4 py-2 rounded-full text-[12px] font-medium text-fg-muted hover:bg-surface-high">取消</button>
             <button id="offStartBtn" type="button" class="px-5 py-2 rounded-full bg-primary text-primary-fg text-[12px] font-semibold hover:opacity-90">开始缓存</button>
           </div>
-        </div>`
+        </div>`,
+        'offline'
       );
 
       const body = this.opts.container.querySelector('#pModalBody');
@@ -2747,9 +2848,11 @@ export class PlayerController {
         });
       });
       body?.querySelector('#offCancelBtn')?.addEventListener('click', () => {
+        this.openModalKind = null;
         this.opts.container.querySelector('#pModal')?.classList.add('hidden');
       });
       body?.querySelector('#offStartBtn')?.addEventListener('click', () => {
+        this.openModalKind = null;
         this.opts.container.querySelector('#pModal')?.classList.add('hidden');
         void this.opts.onOfflineDownload({ viewMode: selectedView, quality: selectedQuality });
       });

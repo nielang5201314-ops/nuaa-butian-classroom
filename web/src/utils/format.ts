@@ -48,6 +48,27 @@ export function formatSpeedBytes(bytesPerSec: number): string {
   return `${(bytesPerSec / (1024 * 1024)).toFixed(1)} MB/s`;
 }
 
+export function formatTotalHours(seconds: number, estimated = false): string {
+  if (!Number.isFinite(seconds) || seconds <= 0) return '';
+  const prefix = estimated ? '约 ' : '';
+  if (seconds < 3600) {
+    return `${prefix}${Math.max(1, Math.round(seconds / 60))} 分钟`;
+  }
+  const hours = seconds / 3600;
+  const hStr = Math.abs(hours - Math.round(hours)) < 0.05 ? String(Math.round(hours)) : hours.toFixed(1);
+  return `${prefix}${hStr} 小时`;
+}
+
+export function formatCompactHours(seconds: number, estimated = false): string {
+  if (!Number.isFinite(seconds) || seconds <= 0) return '';
+  if (seconds < 3600) {
+    return `${estimated ? '~' : ''}${Math.max(1, Math.round(seconds / 60))}m`;
+  }
+  const hours = seconds / 3600;
+  const hStr = Math.abs(hours - Math.round(hours)) < 0.05 ? String(Math.round(hours)) : hours.toFixed(1);
+  return `${estimated ? '~' : ''}${hStr}h`;
+}
+
 export function getTermLabel(acyeCode: string, acteTerm: number): string {
   const suffix = acteTerm === 1 ? '第一学期' : acteTerm === 2 ? '第二学期' : `第${acteTerm}学期`;
   return `${acyeCode} ${suffix}`;

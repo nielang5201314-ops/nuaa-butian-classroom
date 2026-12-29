@@ -8,7 +8,7 @@ import type {
   TermInfo,
   WatchProgressEntry,
 } from '../types/api.ts';
-import { escapeHtml, formatBytes, formatSpeedBytes, formatTime } from '../utils/format.ts';
+import { escapeHtml, formatBytes, formatCompactHours, formatSpeedBytes, formatTime, formatTotalHours } from '../utils/format.ts';
 import { renderCourseCover } from './covers.ts';
 import { icons } from './icons.ts';
 
@@ -59,6 +59,28 @@ export interface HomeViewProps {
 
 let activeTermAbort: AbortController | null = null;
 
+function computeTotalCourseDuration(courses: CourseItem[]): { totalSec: number; anyEstimated: boolean } {
+  let totalSec = 0;
+  let anyEstimated = false;
+  for (const c of courses) {
+    if (c.totalDurationSec && c.totalDurationSec > 0) {
+      totalSec += c.totalDurationSec;
+      if (c.durationEstimated) anyEstimated = true;
+    } else if (c.courTimes > 0) {
+      totalSec += c.courTimes * 45 * 60;
+      anyEstimated = true;
+    }
+  }
+  return { totalSec, anyEstimated };
+}
+
+function renderHeaderTotalDuration(courses: CourseItem[]): string {
+  const { totalSec, anyEstimated } = computeTotalCourseDuration(courses);
+  const label = formatTotalHours(totalSec, anyEstimated);
+  if (!label) return '';
+  return `<span id="homeTotalDuration" class="hidden sm:inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-[12px] bg-surface-container text-fg-muted tabular-nums whitespace-nowrap" title="当前列表全部课程总时长">${icons.clock(12)}<span>共 ${label}</span></span>`;
+}
+
 /**
  * Renders HomeView with a dedicated 28px macOS titlebar drag strip ABOVE the
  * interactive header bar so NSTitlebarContainerView never intercepts search clicks!
@@ -93,6 +115,7 @@ export function renderHomeView(container: HTMLElement, props: HomeViewProps): vo
       <header class="h-[52px] shrink-0 px-6 flex items-center justify-between gap-4 relative z-20">
         <div class="flex items-center gap-2.5 min-w-[132px]">
           <h1 class="text-[16px] font-semibold text-fg whitespace-nowrap">${sectionTitle}</h1>
+          ${props.nav === 'courses' && props.courses.length > 0 ? renderHeaderTotalDuration(props.courses) : ''}
           ${
             props.isDemo
               ? `<button id="homeDemoLoginBtn" type="button" class="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-[12px] font-medium bg-surface-container text-primary hover:bg-surface-high transition-colors whitespace-nowrap">
@@ -112,7 +135,7 @@ export function renderHomeView(container: HTMLElement, props: HomeViewProps): vo
               type="text"
               value="${escapeHtml(props.searchQuery)}"
               placeholder="${props.nav === 'history' ? '搜索观看历史...' : props.nav === 'favorites' ? '搜索收藏的课次、备注...' : props.nav === 'notes' ? '搜索笔记内容、课程或节次...' : '搜索课程、老师、教室或备注...'}"
-              class="w-full h-9 pl-10 pr-4 rounded-full bg-surface-container text-[13px] text-fg placeholder:text-fg-subtle border border-transparent focus:border-primary focus:bg-surface-high transition-colors outline-none"
+              class="ft-field w-full h-9 pl-10 pr-4 rounded-full bg-surface-container text-[13px] text-fg placeholder:text-fg-subtle border border-transparent focus:bg-surface-high"
             />
           </div>`
             : `<div class="flex-1"></div>`
@@ -229,9 +252,33 @@ export function updateHomeMain(container: HTMLElement, props: HomeViewProps): vo
   const mainEl = container.querySelector<HTMLElement>('#homeMain');
   if (!mainEl) return;
 
-  const offlineDoneSet = new Set(
-    props.offlineRecords.filter((r) => r.status === 'done').map((r) => r.teclId)
-  );
+  if (props.nav === 'courses') {
+    const durBadge = container.querySelector<HTMLElement>('#homeTotalDuration');
+    const { totalSec, anyEstimated } = computeTotalCourseDuration(props.courses);
+    const label = formatTotalHours(totalSec, anyEstimated);
+    if (durBadge && label) {
+      const span = durBadge.querySelector('span');
+      if (span) span.textContent = `共 ${label}`;
+    } else if (!durBadge && label) {
+      const titleEl = container.querySelector('header h1');
+      titleEl?.insertAdjacentHTML('afterend', renderHeaderTotalDuration(props.courses));
+    }
+  }
+
+  const offlineDoneCourses = new Map<string, Set<string>>();
+  for (const r of props.offlineRecords) {
+    if (r.status !== 'done' || !r.teclId) continue;
+    let set = offlineDoneCourses.get(r.teclId);
+    if (!set) {
+      set = new Set<string>();
+      offlineDoneCourses.set(r.teclId, set);
+    }
+    set.add(r.courId || r.fileName);
+  }
+  const offlineDoneCountByCourse = new Map<string, number>();
+  for (const [teclId, set] of offlineDoneCourses.entries()) {
+    offlineDoneCountByCourse.set(teclId, set.size);
+  }
 
   const q = props.searchQuery.trim().toLowerCase();
   let filtered = [...props.courses];
@@ -269,7 +316,7 @@ export function updateHomeMain(container: HTMLElement, props: HomeViewProps): vo
         : props.nav === 'history'
         ? renderHistorySection(props.history, props.courses, props.searchQuery, props.resolvedTheme)
         : props.nav === 'favorites'
-          ? renderFavoritesSection(props, filtered, offlineDoneSet)
+          ? renderFavoritesSection(props, filtered, offlineDoneCountByCourse)
           : `
             ${
               resumeCourse && !q
@@ -290,7 +337,7 @@ export function updateHomeMain(container: HTMLElement, props: HomeViewProps): vo
                           renderCard(
                             course,
                             props.favorites.has(course.teclId),
-                            offlineDoneSet.has(course.teclId),
+                            offlineDoneCountByCourse.get(course.teclId) ?? 0,
                             props.courseRemarks[course.teclId] || '',
                             props.resolvedTheme,
                             idx
@@ -529,7 +576,7 @@ function renderFavLectureRow(f: FavoriteLectureEntry, showCourseName: boolean): 
 function renderFavoritesSection(
   props: HomeViewProps,
   pinnedCourses: CourseItem[],
-  offlineDoneSet: Set<string>
+  offlineDoneCountByCourse: Map<string, number>
 ): string {
   const q = props.searchQuery.trim().toLowerCase();
   const baseFavLectures = props.favoriteLectures.filter((f) => {
@@ -691,7 +738,7 @@ function renderFavoritesSection(
                 renderCard(
                   course,
                   true,
-                  offlineDoneSet.has(course.teclId),
+                  offlineDoneCountByCourse.get(course.teclId) ?? 0,
                   props.courseRemarks[course.teclId] || '',
                   props.resolvedTheme
                 )
@@ -753,12 +800,17 @@ function renderResumeBanner(
 function renderCard(
   course: CourseItem,
   isFav: boolean,
-  isOffline: boolean,
+  cachedCount: number,
   remark: string,
   theme: ResolvedTheme,
   index = 0
 ): string {
   const pct = course.courTimes > 0 ? Math.min(100, Math.round((course.watchedLectures / course.courTimes) * 100)) : 0;
+  const durCompact = formatCompactHours(course.totalDurationSec || 0, course.durationEstimated);
+  const cachedLabel =
+    cachedCount > 0
+      ? `<span class="text-success mr-1.5">已缓存 ${course.courTimes > 0 ? `${cachedCount}/${course.courTimes}` : `${cachedCount} 节`}</span>`
+      : '';
 
   return `
     <article
@@ -796,7 +848,7 @@ function renderCard(
           }"
           style="background: ${theme === 'dark' ? 'rgba(13, 14, 18, 0.58)' : 'rgba(255, 255, 255, 0.72)'};"
         >
-          ${course.watchedLectures}/${course.courTimes} 节
+          ${course.watchedLectures}/${course.courTimes} 节${durCompact ? ` · ${durCompact}` : ''}
         </div>
 
         <div class="absolute bottom-0 left-0 right-0 h-[3px]" style="background: ${theme === 'dark' ? 'rgba(255,255,255,0.16)' : 'rgba(37,40,54,0.12)'};">
@@ -808,7 +860,7 @@ function renderCard(
         <div class="flex items-center justify-between gap-2 text-[12px] text-fg-muted tabular-nums">
           <span class="truncate">${escapeHtml(course.teacNames || '未标注教师')}${course.clroName ? ` · ${escapeHtml(course.clroName)}` : ''}</span>
           <div class="flex items-center gap-1.5 shrink-0">
-            <span>${isOffline ? '<span class="text-success mr-1">已缓存</span>' : ''}${pct > 0 ? `已看 ${pct}%` : `共 ${course.courTimes} 节`}</span>
+            <span>${cachedLabel}${pct > 0 ? `已看 ${pct}%` : `共 ${course.courTimes} 节`}</span>
             <button type="button" data-remark-btn="${escapeHtml(course.teclId)}" title="${remark ? '编辑课程备注' : '添加课程备注'}" class="p-1 rounded hover:bg-surface-high text-fg-subtle hover:text-fg transition-colors">
               ${icons.edit(13)}
             </button>
@@ -932,7 +984,7 @@ function renderNotesRow(n: LectureNote, showCourse: boolean): string {
           data-cour-id="${escapeHtml(n.courId)}"
           rows="${n.imageUrl ? 4 : 2}"
           placeholder="输入笔记内容（自动保存）..."
-          class="flex-1 w-full rounded-xl bg-surface-container border border-hairline px-3 py-2 text-[13px] leading-relaxed text-fg placeholder:text-fg-subtle outline-none focus:border-primary resize-y select-text"
+          class="ft-field flex-1 w-full rounded-xl bg-surface-container border border-hairline px-3 py-2 text-[13px] leading-relaxed text-fg placeholder:text-fg-subtle resize-y select-text"
         >${escapeHtml(n.text || '')}</textarea>
       </div>
     </article>

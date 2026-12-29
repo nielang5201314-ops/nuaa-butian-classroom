@@ -15,6 +15,42 @@ final class LocalServer {
     private let workerQueue = DispatchQueue(label: "edu.nuaa.feitian.worker", attributes: .concurrent)
     private let webRoot: URL
 
+    private let apiDelegate = NoRedirectDelegate()
+    private var _apiSession: URLSession?
+    private let mediaRouter = MediaProxyRouter()
+    private var _mediaSession: URLSession?
+    private let sessionLock = NSLock()
+
+    private var apiSession: URLSession {
+        sessionLock.lock()
+        defer { sessionLock.unlock() }
+        if let s = _apiSession { return s }
+        let cfg = URLSessionConfiguration.default
+        cfg.httpMaximumConnectionsPerHost = 12
+        cfg.timeoutIntervalForRequest = 25
+        cfg.waitsForConnectivity = false
+        let s = URLSession(configuration: cfg, delegate: apiDelegate, delegateQueue: nil)
+        _apiSession = s
+        return s
+    }
+
+    private var mediaSession: URLSession {
+        sessionLock.lock()
+        defer { sessionLock.unlock() }
+        if let s = _mediaSession { return s }
+        let cfg = URLSessionConfiguration.default
+        cfg.requestCachePolicy = .reloadIgnoringLocalCacheData
+        cfg.httpMaximumConnectionsPerHost = 12
+        cfg.timeoutIntervalForRequest = 30
+        cfg.waitsForConnectivity = false
+        let queue = OperationQueue()
+        queue.name = "edu.nuaa.feitian.mediaProxy"
+        queue.maxConcurrentOperationCount = 16
+        let s = URLSession(configuration: cfg, delegate: mediaRouter, delegateQueue: queue)
+        _mediaSession = s
+        return s
+    }
+
     init(webRoot: URL) {
         self.webRoot = webRoot
     }
@@ -70,6 +106,14 @@ final class LocalServer {
             Darwin.close(listenFD)
             listenFD = -1
         }
+        sessionLock.lock()
+        let a = _apiSession
+        let m = _mediaSession
+        _apiSession = nil
+        _mediaSession = nil
+        sessionLock.unlock()
+        a?.invalidateAndCancel()
+        m?.invalidateAndCancel()
     }
 
     private func acceptLoop() {
@@ -88,6 +132,9 @@ final class LocalServer {
             // Prevent SIGPIPE when video element cancels a Range request mid-stream
             var noSigPipe: Int32 = 1
             setsockopt(clientFD, SOL_SOCKET, SO_NOSIGPIPE, &noSigPipe, socklen_t(MemoryLayout<Int32>.size))
+            // Disable Nagle algorithm for lower latency on loopback Range headers
+            var noDelay: Int32 = 1
+            setsockopt(clientFD, IPPROTO_TCP, TCP_NODELAY, &noDelay, socklen_t(MemoryLayout<Int32>.size))
 
             workerQueue.async { [weak self] in
                 self?.handleClient(clientFD)
@@ -107,7 +154,7 @@ final class LocalServer {
         if path == "/api" || path.hasPrefix("/api/") {
             handleApiProxy(fd: fd, method: request.method, path: path, query: query, headers: request.headers, body: request.body)
         } else if path == "/media" {
-            handleMediaStream(fd: fd, query: query, headers: request.headers)
+            handleMediaStream(fd: fd, method: request.method, query: query, headers: request.headers)
         } else if path.hasPrefix("/local/") {
             handleLocalAPI(fd: fd, method: request.method, path: path, query: query, headers: request.headers, body: request.body)
         } else {
@@ -141,10 +188,8 @@ final class LocalServer {
             req.httpBody = body
         }
 
-        // Prevent automatic redirect to authserver so we can return clean 401
-        let delegate = NoRedirectDelegate()
-        let session = URLSession(configuration: .default, delegate: delegate, delegateQueue: nil)
-        defer { session.finishTasksAndInvalidate() }
+        // Reuse shared HTTP/2 + TLS session pool (prevents automatic CAS redirect)
+        let session = self.apiSession
 
         let sem = DispatchSemaphore(value: 0)
         var outData = Data()
@@ -196,7 +241,7 @@ final class LocalServer {
     }
 
     // MARK: - Streaming Media Proxy (/media?url=...)
-    private func handleMediaStream(fd: Int32, query: String, headers: [String: String]) {
+    private func handleMediaStream(fd: Int32, method: String, query: String, headers: [String: String]) {
         guard let encoded = queryParam(query, name: "url"),
               let decoded = encoded.removingPercentEncoding,
               let url = URL(string: decoded),
@@ -206,7 +251,7 @@ final class LocalServer {
         }
 
         var req = URLRequest(url: url)
-        req.httpMethod = "GET"
+        req.httpMethod = (method == "HEAD") ? "HEAD" : "GET"
         req.timeoutInterval = 30
         req.setValue("https://ft.nuaa.edu.cn/", forHTTPHeaderField: "Referer")
         if let range = headers["range"] {
@@ -216,14 +261,15 @@ final class LocalServer {
             req.setValue(cookie, forHTTPHeaderField: "Cookie")
         }
 
-        let proxy = StreamingProxyDelegate(clientFD: fd)
-        let cfg = URLSessionConfiguration.default
-        cfg.requestCachePolicy = .reloadIgnoringLocalCacheData
-        let session = URLSession(configuration: cfg, delegate: proxy, delegateQueue: nil)
+        let handler = MediaStreamHandler(clientFD: fd)
+        let session = self.mediaSession
         let task = session.dataTask(with: req)
+        mediaRouter.register(taskId: task.taskIdentifier, handler: handler)
         task.resume()
-        proxy.wait()
-        session.finishTasksAndInvalidate()
+        if !handler.wait(timeout: 600) {
+            task.cancel()
+            mediaRouter.remove(taskId: task.taskIdentifier)
+        }
     }
 
     // MARK: - Local API (/local/*)
@@ -649,21 +695,35 @@ private final class NoRedirectDelegate: NSObject, URLSessionTaskDelegate {
     }
 }
 
-private final class StreamingProxyDelegate: NSObject, URLSessionDataDelegate {
+private final class MediaStreamHandler {
     private let clientFD: Int32
     private let sem = DispatchSemaphore(value: 0)
+    private let stateLock = NSLock()
     private var headerSent = false
     private var aborted = false
+    private var signaled = false
 
     init(clientFD: Int32) {
         self.clientFD = clientFD
     }
 
-    func wait() {
-        _ = sem.wait(timeout: .now() + 600)
+    @discardableResult
+    func wait(timeout seconds: TimeInterval) -> Bool {
+        let res = sem.wait(timeout: .now() + seconds)
+        return res == .success
     }
 
-    func urlSession(_ session: URLSession, dataTask: URLSessionDataTask, didReceive response: URLResponse, completionHandler: @escaping (URLSession.ResponseDisposition) -> Void) {
+    private func finish() {
+        stateLock.lock()
+        let shouldSignal = !signaled
+        signaled = true
+        stateLock.unlock()
+        if shouldSignal {
+            sem.signal()
+        }
+    }
+
+    func handleResponse(_ response: URLResponse, completionHandler: @escaping (URLSession.ResponseDisposition) -> Void) {
         if let http = response as? HTTPURLResponse {
             let status = http.statusCode
             let reason = status == 206 ? "Partial Content" : (status == 200 ? "OK" : "Status")
@@ -689,24 +749,74 @@ private final class StreamingProxyDelegate: NSObject, URLSessionDataDelegate {
         completionHandler(.allow)
     }
 
-    func urlSession(_ session: URLSession, dataTask: URLSessionDataTask, didReceive data: Data) {
+    func handleData(_ data: Data, task: URLSessionDataTask) {
         guard !aborted else {
-            dataTask.cancel()
+            task.cancel()
             return
         }
         if !writeAll(clientFD, data: data) {
             aborted = true
-            dataTask.cancel()
+            task.cancel()
         }
     }
 
-    func urlSession(_ session: URLSession, task: URLSessionTask, didCompleteWithError error: Error?) {
+    func handleComplete(error: Error?) {
         if !headerSent && !aborted {
             let body = Data("{\"error\":\"stream failed\"}".utf8)
             let hdr = "HTTP/1.1 502 Bad Gateway\r\nContent-Type: application/json\r\nContent-Length: \(body.count)\r\nConnection: close\r\n\r\n"
             _ = writeAll(clientFD, data: Data(hdr.utf8))
             _ = writeAll(clientFD, data: body)
         }
-        sem.signal()
+        finish()
+    }
+}
+
+private final class MediaProxyRouter: NSObject, URLSessionDataDelegate {
+    private let lock = NSLock()
+    private var handlers: [Int: MediaStreamHandler] = [:]
+
+    func register(taskId: Int, handler: MediaStreamHandler) {
+        lock.lock()
+        handlers[taskId] = handler
+        lock.unlock()
+    }
+
+    func remove(taskId: Int) {
+        lock.lock()
+        handlers.removeValue(forKey: taskId)
+        lock.unlock()
+    }
+
+    private func handler(for taskId: Int) -> MediaStreamHandler? {
+        lock.lock()
+        defer { lock.unlock() }
+        return handlers[taskId]
+    }
+
+    private func takeHandler(for taskId: Int) -> MediaStreamHandler? {
+        lock.lock()
+        defer { lock.unlock() }
+        return handlers.removeValue(forKey: taskId)
+    }
+
+    func urlSession(_ session: URLSession, dataTask: URLSessionDataTask, didReceive response: URLResponse, completionHandler: @escaping (URLSession.ResponseDisposition) -> Void) {
+        guard let h = handler(for: dataTask.taskIdentifier) else {
+            completionHandler(.cancel)
+            return
+        }
+        h.handleResponse(response, completionHandler: completionHandler)
+    }
+
+    func urlSession(_ session: URLSession, dataTask: URLSessionDataTask, didReceive data: Data) {
+        guard let h = handler(for: dataTask.taskIdentifier) else {
+            dataTask.cancel()
+            return
+        }
+        h.handleData(data, task: dataTask)
+    }
+
+    func urlSession(_ session: URLSession, task: URLSessionTask, didCompleteWithError error: Error?) {
+        let h = takeHandler(for: task.taskIdentifier)
+        h?.handleComplete(error: error)
     }
 }

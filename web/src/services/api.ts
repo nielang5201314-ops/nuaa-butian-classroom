@@ -191,6 +191,9 @@ export async function getCourseList(
     const teclId = String(r.teclId ?? r.id ?? '');
     const subjName = String(r.subjName ?? r.teclName ?? '未命名课程');
     const courTimes = Number(r.courTimes ?? 0);
+    const apiDurationSec = Number(r.totalVodTime ?? r.sumVodTime ?? r.totalTime ?? r.vodTime ?? r.courseDuration ?? 0);
+    const totalDurationSec = apiDurationSec > 0 ? apiDurationSec : courTimes > 0 ? courTimes * 45 * 60 : 0;
+    const durationEstimated = apiDurationSec <= 0 && courTimes > 0;
     const entries = Object.values(progressMap).filter((p) => p.teclId === teclId);
     entries.sort((a, b) => b.updatedAt - a.updatedAt);
     const latest = entries[0];
@@ -210,6 +213,8 @@ export async function getCourseList(
       coverUrl: resolveCoverUrl(r.teclImgUrl, mediaHost),
       coverSeed: hashString(teclId || subjName),
       updateTime: String(r.updateTime ?? ''),
+      totalDurationSec,
+      durationEstimated,
       watchedLectures: Math.min(courTimes || watchedLectures, watchedLectures),
       lastProgressSec: latest?.positionSec ?? Number(r.playSecond ?? 0),
       lastDurationSec: latest?.durationSec ?? 0,
@@ -330,6 +335,9 @@ export async function getLectures(teclId: string): Promise<LectureItem[]> {
       if (Number.isFinite(t1) && Number.isFinite(t2) && t2 > t1) {
         durationSec = Math.round((t2 - t1) / 1000);
       }
+    }
+    if (durationSec <= 0) {
+      durationSec = Number(r.vodTime ?? r.duration ?? 0);
     }
     const letiNumber = Number(r.letiNumber ?? records.length - idx);
     const clroName = String(r.clroName ?? '');

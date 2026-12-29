@@ -119,11 +119,24 @@ html.dark {
   }
 
   button:focus-visible,
-  input:focus-visible,
-  textarea:focus-visible,
   select:focus-visible {
     outline: 2px solid var(--primary);
     outline-offset: 2px;
+  }
+
+  input:focus,
+  input:focus-visible,
+  textarea:focus,
+  textarea:focus-visible {
+    outline: none;
+  }
+
+  .ft-field {
+    transition: border-color 140ms ease, box-shadow 140ms ease, background-color 140ms ease;
+  }
+  .ft-field:focus {
+    border-color: var(--primary);
+    box-shadow: 0 0 0 3px var(--highlight-bg);
   }
 }
 
@@ -248,19 +261,19 @@ input[type="range"].ft-range::-webkit-slider-thumb {
   cursor: pointer;
 }
 
-/* High-contrast search highlight in AI subtitle list */
+/* Refined UI 2.0 search highlight in AI subtitle list */
 mark.ft-mark {
-  background: #FEF08A;
-  color: #78350F;
+  background: rgba(81, 93, 140, 0.16);
+  color: var(--primary);
   border-radius: 4px;
-  padding: 1px 4px;
+  padding: 0 3px;
   font-weight: 600;
-  box-shadow: 0 0 0 1px rgba(217, 119, 6, 0.35);
+  box-decoration-break: clone;
+  -webkit-box-decoration-break: clone;
 }
 html.dark mark.ft-mark {
-  background: rgba(245, 158, 11, 0.34);
-  color: #FEF08A;
-  box-shadow: 0 0 0 1px rgba(251, 191, 36, 0.55);
+  background: rgba(189, 197, 238, 0.22);
+  color: #E5EAFF;
 }
 
 /* Modal backdrop */
