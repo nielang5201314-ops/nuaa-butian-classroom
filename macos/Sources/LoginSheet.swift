@@ -24,7 +24,7 @@ final class LoginWindowController: NSWindowController, WKNavigationDelegate, NSW
             backing: .buffered,
             defer: false
         )
-        window.title = "登录云翼课堂 · 南航统一身份认证"
+        window.title = "登录补天云课堂 · 南航统一身份认证"
         window.center()
         window.minSize = NSSize(width: 720, height: 540)
 

@@ -1299,7 +1299,7 @@ class FeitianApp {
     if (this.screen === 'loading') {
       this.homeLayer.innerHTML = `<div class="h-full w-full flex flex-col items-center justify-center bg-bg text-fg-muted text-[13px] gap-3">
         <div class="w-6 h-6 rounded-full border-2 border-primary border-t-transparent animate-spin"></div>
-        <span>正在连接云翼课堂...</span>
+        <span>正在连接补天云课堂...</span>
       </div>`;
       return;
     }

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Generate a sculpted macOS squircle AppIcon.icns for 云翼课堂 (zero external Python deps)."""
+"""Generate a sculpted macOS squircle AppIcon.icns for 补天云课堂 (zero external Python deps)."""
 
 import math
 import pathlib

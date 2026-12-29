@@ -639,7 +639,7 @@ final class StorageManager: NSObject, URLSessionDownloadDelegate {
         var y: CGFloat = marginTop
 
         func drawFooter() {
-            let text = "第 \(pageNum) 页 · 云翼课堂笔记"
+            let text = "第 \(pageNum) 页 · 补天云课堂笔记"
             let attrs: [NSAttributedString.Key: Any] = [.font: footerFont, .foregroundColor: mutedColor]
             let size = (text as NSString).size(withAttributes: attrs)
             let rect = CGRect(x: (pageW - size.width) / 2, y: pageH - 28, width: size.width, height: size.height)

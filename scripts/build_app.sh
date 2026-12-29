@@ -2,8 +2,9 @@
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
-APP_NAME="云翼课堂.app"
+APP_NAME="补天云课堂.app"
 LEGACY_APP="$ROOT/飞天云课堂.app"
+LEGACY_APP_2="$ROOT/云翼课堂.app"
 APP_DIR="$ROOT/$APP_NAME"
 BUILD_DIR="$ROOT/build"
 MACOS_BIN="$APP_DIR/Contents/MacOS/FeitianClassroom"
@@ -17,7 +18,7 @@ mkdir -p "$BUILD_DIR"
 python3 "$ROOT/scripts/generate_icon.py"
 
 echo "[3/5] Preparing app bundle layout..."
-rm -rf "$APP_DIR" "$LEGACY_APP"
+rm -rf "$APP_DIR" "$LEGACY_APP" "$LEGACY_APP_2"
 mkdir -p "$APP_DIR/Contents/MacOS" "$RES_DIR/web"
 cp "$ROOT/macos/Info.plist" "$APP_DIR/Contents/Info.plist"
 cp "$BUILD_DIR/AppIcon.icns" "$RES_DIR/AppIcon.icns"
