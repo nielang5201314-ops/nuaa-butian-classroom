@@ -38,16 +38,24 @@ import {
   loadAllNotes,
   loadNotes,
   loadPrefs,
+  loadSearchIndex,
   openOfflineFolder,
   pauseOfflineDownload,
   removeOfflineRecord,
   resumeOfflineDownload,
+  saveCourseSearchIndex,
   savePrefs,
   sendKeepAlive,
   startOfflineDownload,
   updateNote,
 } from './services/api.ts';
 import { formatTranscriptAsSrt, formatTranscriptForCopy, safeFilename } from './utils/format.ts';
+import {
+  upsertLectureInIndex,
+  type CourseKnowledgeIndex,
+  type KnowledgeIndexingState,
+  type KnowledgeMatchHit,
+} from './services/knowledgeSearch.ts';
 import { icons } from './components/icons.ts';
 import { MAX_WATCH_HISTORY, pruneWatchHistory } from './utils/sync.ts';
 import {
@@ -89,6 +97,9 @@ class FeitianApp {
   private notesGroupMode: 'course' | 'time' = 'course';
   private notesCourseFilter = 'ALL';
   private searchQuery = '';
+  private knowledgeIndex: Record<string, CourseKnowledgeIndex> = {};
+  private indexingState: KnowledgeIndexingState = { running: false, done: 0, total: 0 };
+  private indexSeq = 0;
   private homeLoading = false;
   private player: PlayerController | null = null;
   private activeCourId = '';
@@ -262,9 +273,14 @@ class FeitianApp {
       this.terms = this.withAllTerm(apiTerms);
       const current = apiTerms.find((t) => t.currentTerm) ?? apiTerms[0];
       this.selectedTermId = current?.id ?? 'ALL';
-      const [offline, srvHist] = await Promise.all([getOfflineRecords(), getRecentWatchRecords()]);
+      const [offline, srvHist, searchIdx] = await Promise.all([
+        getOfflineRecords(),
+        getRecentWatchRecords(),
+        loadSearchIndex(),
+      ]);
       this.offlineRecords = offline;
       this.serverHistory = srvHist;
+      this.knowledgeIndex = searchIdx;
       void this.refreshAllNotes();
       this.screen = 'home';
       this.render();
@@ -294,6 +310,7 @@ class FeitianApp {
     }
     this.courses = DEMO_COURSES.filter((c) => c.acteId === this.selectedTermId);
     this.allNotes = DEMO_NOTES.map((n) => ({ ...n, courseName: this.courses[0]?.subjName || '演示课程', teclId: this.courses[0]?.teclId, teacherName: this.courses[0]?.teacNames }));
+    this.seedDemoKnowledgeIndex();
     this.screen = 'home';
     this.render();
     if (openPlayer && this.courses[0]) {
@@ -755,6 +772,31 @@ class FeitianApp {
       );
 
       // Stream all secondary data asynchronously in parallel (never blocks video startup!)
+      let loadedTr: Awaited<ReturnType<typeof getTranscriptData>> | null = null;
+      let loadedSum: Awaited<ReturnType<typeof getAiSummary>> | null = null;
+      const syncSearchIdx = () => {
+        if (seq !== this.openSeq || this.isDemo) return;
+        const tr = loadedTr?.paragraphs ?? [];
+        const sum = loadedSum ?? [];
+        if (!tr.length && !sum.length) return;
+        const updated = upsertLectureInIndex(
+          this.knowledgeIndex,
+          {
+            teclId: course.teclId,
+            courseName: detail.subjName || course.subjName,
+            teacherName: detail.teacherName || course.teacNames,
+            courId: detail.courId,
+            lectureTitle: detail.title,
+            courBeginTime: detail.beginTime,
+            hasAi: true,
+          },
+          tr,
+          sum
+        );
+        void saveCourseSearchIndex(course.teclId, updated);
+        this.player?.updateCourseKnowledgeIndex(updated);
+      };
+
       if (!prefetchedLectures) {
         void getLectures(course.teclId)
           .then((list) => {
@@ -766,7 +808,11 @@ class FeitianApp {
       }
       void getTranscriptData(targetCourId)
         .then((trData) => {
-          if (seq === this.openSeq) this.player?.setTranscriptData(trData.paragraphs, trData.cues);
+          loadedTr = trData;
+          if (seq === this.openSeq) {
+            this.player?.setTranscriptData(trData.paragraphs, trData.cues);
+            syncSearchIdx();
+          }
         })
         .catch(() => {
           if (seq === this.openSeq) this.player?.setTranscriptData([], []);
@@ -778,7 +824,11 @@ class FeitianApp {
         .catch(() => { /* ignore */ });
       void getAiSummary(targetCourId)
         .then((sum) => {
-          if (seq === this.openSeq) this.player?.setSummary(sum);
+          loadedSum = sum;
+          if (seq === this.openSeq) {
+            this.player?.setSummary(sum);
+            syncSearchIdx();
+          }
         })
         .catch(() => {
           if (seq === this.openSeq) this.player?.setSummary([]);
@@ -866,14 +916,51 @@ class FeitianApp {
         initialSeekSec,
       });
 
+      let loadedTr: Awaited<ReturnType<typeof getTranscriptData>> | null = null;
+      let loadedSum: Awaited<ReturnType<typeof getAiSummary>> | null = null;
+      const syncSearchIdx = () => {
+        if (seq !== this.openSeq || this.isDemo) return;
+        const tr = loadedTr?.paragraphs ?? [];
+        const sum = loadedSum ?? [];
+        if (!tr.length && !sum.length) return;
+        const updated = upsertLectureInIndex(
+          this.knowledgeIndex,
+          {
+            teclId: course.teclId,
+            courseName: detail.subjName || course.subjName,
+            teacherName: detail.teacherName || course.teacNames,
+            courId: detail.courId,
+            lectureTitle: detail.title,
+            courBeginTime: detail.beginTime,
+            hasAi: true,
+          },
+          tr,
+          sum
+        );
+        void saveCourseSearchIndex(course.teclId, updated);
+        this.player?.updateCourseKnowledgeIndex(updated);
+      };
+
       void getTranscriptData(detail.courId)
-        .then((tr) => { if (seq === this.openSeq) this.player?.setTranscriptData(tr.paragraphs, tr.cues); })
+        .then((tr) => {
+          loadedTr = tr;
+          if (seq === this.openSeq) {
+            this.player?.setTranscriptData(tr.paragraphs, tr.cues);
+            syncSearchIdx();
+          }
+        })
         .catch(() => { if (seq === this.openSeq) this.player?.setTranscriptData([], []); });
       void getHeatmap(detail.courId)
         .then((hm) => { if (seq === this.openSeq) this.player?.setHeatmap(hm); })
         .catch(() => { /* ignore */ });
       void getAiSummary(detail.courId)
-        .then((sum) => { if (seq === this.openSeq) this.player?.setSummary(sum); })
+        .then((sum) => {
+          loadedSum = sum;
+          if (seq === this.openSeq) {
+            this.player?.setSummary(sum);
+            syncSearchIdx();
+          }
+        })
         .catch(() => { if (seq === this.openSeq) this.player?.setSummary([]); });
       void getCourseware(detail.courId)
         .then((cw) => { if (seq === this.openSeq) this.player?.setCourseware(cw); })
@@ -947,14 +1034,22 @@ class FeitianApp {
       offlineLocalUrl,
       offlineSecondaryUrl,
       cachedCourIds: new Set(this.offlineRecords.filter((r) => r.status === 'done').map((r) => r.courId)),
+      courseKnowledgeIndex: this.knowledgeIndex[course.teclId],
       onBack: () => {
         // Keep playback running inside Bilibili-style floating mini-player on Home!
         this.screen = 'home';
         this.render();
         this.showMiniPlayer();
       },
-      onSwitchLecture: (lec) => {
-        void this.switchLectureInPlace(course, lec);
+      onSwitchLecture: (lec, seekSec) => {
+        void this.switchLectureInPlace(course, lec, seekSec);
+      },
+      onEnsureCourseKnowledgeIndex: async () => {
+        await this.buildKnowledgeIndexForCourses([course], (courseIdx, text) => {
+          if (this.player && this.activeCourId) {
+            this.player.updateCourseKnowledgeIndex(courseIdx, text);
+          }
+        });
       },
       onToggleBookmarkLecture: (positionSec, durationSec) => {
         const cur = this.prefs.favoriteLectures.find((f) => f.courId === detail.courId);
@@ -1246,6 +1341,8 @@ class FeitianApp {
       courseRemarks: this.prefs.courseRemarks,
       offlineRecords: this.offlineRecords,
       searchQuery: this.searchQuery,
+      knowledgeIndex: this.knowledgeIndex,
+      indexingState: this.indexingState,
       resolvedTheme: themeController.getResolved(),
       isDemo: this.isDemo,
       loading: this.homeLoading,
@@ -1446,6 +1543,39 @@ class FeitianApp {
           if (saved) this.toast(`已导出《${courseName}》PDF 笔记`);
         });
       },
+      onBuildAllKnowledgeIndex: () => {
+        void this.buildKnowledgeIndexForCourses(this.courses);
+      },
+      onJumpToKnowledgeHit: (hit: KnowledgeMatchHit) => {
+        const matchedCourse: CourseItem =
+          this.courses.find((c) => c.teclId === hit.teclId) ?? {
+            teclId: hit.teclId,
+            latestCourId: hit.courId,
+            subjName: hit.courseName,
+            teacNames: hit.teacherName,
+            clroName: '',
+            acteId: this.selectedTermId,
+            courTimes: 1,
+            courPlayCount: 0,
+            hasAiTranscript: true,
+            hasPptSlice: false,
+            coverSeed: 0,
+            updateTime: '',
+            watchedLectures: 0,
+            lastProgressSec: hit.timeSec,
+            lastDurationSec: 0,
+            lastLectureTitle: hit.lectureTitle,
+            lastCourId: hit.courId,
+          };
+        const offRec = this.offlineRecords.find((r) => r.courId === hit.courId && r.status === 'done');
+        void this.openCourse(
+          matchedCourse,
+          hit.courId,
+          offRec?.localUrl,
+          offRec?.secondaryLocalUrl,
+          hit.timeSec
+        );
+      },
       onPauseOffline: (courId: string) => {
         void pauseOfflineDownload(courId).then((rec) => {
           if (rec) {
@@ -1475,6 +1605,156 @@ class FeitianApp {
       },
       onOpenLogin: () => postNative({ type: 'openLogin' }),
     };
+  }
+
+  private seedDemoKnowledgeIndex(): void {
+    for (const course of DEMO_COURSES) {
+      const lectures = getDemoLectures(course);
+      for (const lec of lectures.slice(0, 4)) {
+        upsertLectureInIndex(
+          this.knowledgeIndex,
+          {
+            teclId: course.teclId,
+            courseName: course.subjName,
+            teacherName: course.teacNames,
+            courId: lec.courId,
+            lectureTitle: lec.title,
+            courBeginTime: lec.courBeginTime,
+            hasAi: true,
+          },
+          DEMO_TRANSCRIPT,
+          DEMO_SUMMARY
+        );
+      }
+    }
+  }
+
+  private async buildKnowledgeIndexForCourses(
+    targetCourses: CourseItem[],
+    onCourseProgress?: (courseIdx: CourseKnowledgeIndex | undefined, progressText: string) => void
+  ): Promise<void> {
+    if (this.indexingState.running) {
+      this.toast('正在建立索引，请稍候…', 'warn');
+      return;
+    }
+    if (this.isDemo) {
+      this.seedDemoKnowledgeIndex();
+      onCourseProgress?.(targetCourses[0] ? this.knowledgeIndex[targetCourses[0].teclId] : undefined, '');
+      this.toast('演示模式：已完成知识点索引');
+      if (this.screen === 'home') {
+        const homeSlot = this.homeLayer.querySelector<HTMLElement>('#homeSlot');
+        if (homeSlot) this.refreshHomeMainOnly(homeSlot);
+      }
+      return;
+    }
+
+    const seq = ++this.indexSeq;
+    const isSingleCourse = targetCourses.length === 1;
+    const notifyHome = () => {
+      if (this.screen === 'home' && this.nav === 'courses') {
+        const homeSlot = this.homeLayer.querySelector<HTMLElement>('#homeSlot');
+        if (homeSlot) this.refreshHomeMainOnly(homeSlot);
+      }
+    };
+
+    const jobs: Array<{ course: CourseItem; lec: LectureItem }> = [];
+    this.indexingState = { running: true, done: 0, total: Math.max(1, targetCourses.length), currentCourseName: '准备课次列表' };
+    notifyHome();
+    onCourseProgress?.(undefined, '正在读取课次列表…');
+
+    try {
+      for (const course of targetCourses) {
+        if (seq !== this.indexSeq) return;
+        const lectures = await getLectures(course.teclId).catch(() => []);
+        const existingMap = this.knowledgeIndex[course.teclId]?.lectures ?? {};
+        const aiLecs = lectures.filter((l) => l.hasAi);
+        const pool = aiLecs.length > 0 ? aiLecs : lectures;
+        const pending = pool.filter((l) => !existingMap[l.courId]);
+        for (const lec of pending) {
+          jobs.push({ course, lec });
+        }
+      }
+
+      if (jobs.length === 0) {
+        this.indexingState = { running: false, done: 0, total: 0 };
+        const onlyIdx = isSingleCourse ? this.knowledgeIndex[targetCourses[0].teclId] : undefined;
+        onCourseProgress?.(onlyIdx, '');
+        notifyHome();
+        this.toast('当前范围的课次已全部索引完成');
+        return;
+      }
+
+      this.indexingState = { running: true, done: 0, total: jobs.length, currentCourseName: jobs[0].course.subjName };
+      notifyHome();
+      onCourseProgress?.(isSingleCourse ? this.knowledgeIndex[targetCourses[0].teclId] : undefined, `正在建立索引 0/${jobs.length}…`);
+
+      const dirtyCourseIds = new Set<string>();
+      let cursor = 0;
+      let done = 0;
+      const concurrency = 4;
+
+      const worker = async () => {
+        while (cursor < jobs.length) {
+          if (seq !== this.indexSeq) return;
+          const job = jobs[cursor++];
+          const [tr, sum] = await Promise.all([
+            getTranscriptData(job.lec.courId).catch(() => ({ paragraphs: [], cues: [] })),
+            getAiSummary(job.lec.courId).catch(() => []),
+          ]);
+          const updated = upsertLectureInIndex(
+            this.knowledgeIndex,
+            {
+              teclId: job.course.teclId,
+              courseName: job.course.subjName,
+              teacherName: job.course.teacNames,
+              courId: job.lec.courId,
+              lectureTitle: job.lec.title,
+              courBeginTime: job.lec.courBeginTime,
+              hasAi: job.lec.hasAi || tr.paragraphs.length > 0 || sum.length > 0,
+            },
+            tr.paragraphs,
+            sum
+          );
+          dirtyCourseIds.add(job.course.teclId);
+          done++;
+          this.indexingState = {
+            running: true,
+            done,
+            total: jobs.length,
+            currentCourseName: job.course.subjName,
+          };
+          if (done % 4 === 0 || done === jobs.length) {
+            for (const cid of dirtyCourseIds) {
+              const idxObj = this.knowledgeIndex[cid];
+              if (idxObj) void saveCourseSearchIndex(cid, idxObj);
+            }
+            dirtyCourseIds.clear();
+            notifyHome();
+            onCourseProgress?.(
+              isSingleCourse ? updated : undefined,
+              done < jobs.length ? `正在建立索引 ${done}/${jobs.length}…` : ''
+            );
+          }
+        }
+      };
+
+      await Promise.all(Array.from({ length: Math.min(concurrency, jobs.length) }, () => worker()));
+      for (const cid of dirtyCourseIds) {
+        const idxObj = this.knowledgeIndex[cid];
+        if (idxObj) await saveCourseSearchIndex(cid, idxObj);
+      }
+
+      this.indexingState = { running: false, done: 0, total: 0 };
+      const finalSingleIdx = isSingleCourse ? this.knowledgeIndex[targetCourses[0].teclId] : undefined;
+      onCourseProgress?.(finalSingleIdx, '');
+      notifyHome();
+      this.toast(`已完成 ${done} 节课的知识点索引`);
+    } catch {
+      this.indexingState = { running: false, done: 0, total: 0 };
+      onCourseProgress?.(isSingleCourse ? this.knowledgeIndex[targetCourses[0].teclId] : undefined, '');
+      notifyHome();
+      this.toast('建立索引时遇到网络波动，已完成部分已保存', 'warn');
+    }
   }
 
   private refreshHomeMainOnly(homeSlot: HTMLElement): void {

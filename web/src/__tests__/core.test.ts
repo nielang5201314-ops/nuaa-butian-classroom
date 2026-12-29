@@ -28,6 +28,13 @@ import {
   shouldResyncSlave,
 } from '../utils/sync.ts';
 import { extractSummarySections } from '../services/api.ts';
+import {
+  buildSnippet,
+  computeIndexStats,
+  highlightKnowledgeText,
+  searchKnowledgeIndex,
+  type CourseKnowledgeIndex,
+} from '../services/knowledgeSearch.ts';
 import type { LectureItem, LectureNote, TranscriptLine, WatchProgressEntry } from '../types/api.ts';
 
 describe('format helpers', () => {
@@ -258,5 +265,105 @@ describe('sync & theme helpers', () => {
     expect(findNextLecture(lectures, 'l3')?.courId).toBe('l4');
     expect(findNextLecture(lectures, 'l4')).toBeNull();
     expect(findNextLecture(lectures, 'missing')).toBeNull();
+  });
+});
+
+describe('knowledge search engine', () => {
+  const sampleIndices: Record<string, CourseKnowledgeIndex> = {
+    'course-sig': {
+      teclId: 'course-sig',
+      courseName: '信号与系统',
+      teacherName: '孙建华',
+      updatedAt: 1000,
+      lectures: {
+        'sig-1': {
+          courId: 'sig-1',
+          title: '第16周 周二 第7节 · 拉普拉斯变换',
+          courBeginTime: '2026-12-24 16:00:00',
+          hasAi: true,
+          summary: [
+            { title: '拉普拉斯变换收敛域判定', content: '结合极点位置分析因果信号与双边信号的收敛域性质。', timeSec: 420 },
+          ],
+          transcript: [
+            { timeSec: 418, text: '这里我们看拉普拉斯变换收敛域的几何意义。' },
+            { timeSec: 426, text: '极点右侧区域就是因果信号的拉普拉斯变换收敛域。' },
+            { timeSec: 900, text: '另一种常见题型是一致收敛判别法与积分号下求导。' },
+            { timeSec: 1200, text: '再复习一下拉普拉斯变换的初值定理。' },
+            { timeSec: 1500, text: '以及拉普拉斯变换的终值定理应用条件。' },
+          ],
+          updatedAt: 1000,
+        },
+      },
+    },
+    'course-dl': {
+      teclId: 'course-dl',
+      courseName: '深度学习与计算物理',
+      teacherName: '李野',
+      updatedAt: 2000,
+      lectures: {
+        'dl-1': {
+          courId: 'dl-1',
+          title: '第18周 周二 第3节 · 反向传播',
+          courBeginTime: '2026-12-29 10:15:00',
+          hasAi: true,
+          summary: [],
+          transcript: [
+            { timeSec: 1104, text: '多层连乘导致浅层权重衰减，这就是典型的梯度消失现象。' },
+            { timeSec: 1500, text: '如果用 BatchNorm 配合残差连接，收敛域和训练稳定性都会更好。' },
+          ],
+          updatedAt: 2000,
+        },
+      },
+    },
+  };
+
+  it('finds exact matches and ranks summary hits above transcript hits', () => {
+    const hits = searchKnowledgeIndex(sampleIndices, '拉普拉斯变换');
+    expect(hits.length).toBeGreaterThanOrEqual(2);
+    expect(hits[0].source).toBe('summary');
+    expect(hits[0].score).toBe(100);
+    expect(hits[0].courId).toBe('sig-1');
+    // 20s dedup collapses 418s and 426s against summary at 420s
+    expect(hits.filter((h) => Math.abs(h.timeSec - 420) < 20)).toHaveLength(1);
+    // Capped at maxPerLecture = 3
+    expect(hits.filter((h) => h.courId === 'sig-1')).toHaveLength(3);
+  });
+
+  it('supports multi-word matching and teclId scoping', () => {
+    const globalHits = searchKnowledgeIndex(sampleIndices, '收敛 稳定性');
+    expect(globalHits).toHaveLength(1);
+    expect(globalHits[0].teclId).toBe('course-dl');
+
+    const scopedHits = searchKnowledgeIndex(sampleIndices, '收敛', { teclId: 'course-sig' });
+    expect(scopedHits.length).toBeGreaterThan(0);
+    expect(scopedHits.every((h) => h.teclId === 'course-sig')).toBe(true);
+  });
+
+  it('falls back to 2-char CJK bigram overlap for minor ASR typos', () => {
+    // 1-char typo at end: 拉普拉斯变幻 vs 拉普拉斯变换 (4/5 = 0.8 >= 0.66)
+    const typoHits = searchKnowledgeIndex(sampleIndices, '拉普拉斯变幻');
+    expect(typoHits.length).toBeGreaterThan(0);
+    expect(typoHits[0].score).toBe(30);
+    expect(typoHits[0].courId).toBe('sig-1');
+
+    // Unrelated term should return nothing
+    expect(searchKnowledgeIndex(sampleIndices, '量子纠缠隧穿')).toHaveLength(0);
+  });
+
+  it('trims snippets with ellipsis and escapes HTML while highlighting', () => {
+    const longText = '这是一段很长很长的课堂讲解前缀用来测试截断效果，核心考点叫做拉普拉斯变换收敛域判定规则，后面还有很多补充说明以及课后练习题目的详细步骤。';
+    const snippet = buildSnippet(longText, '拉普拉斯变换', 36);
+    expect(snippet.length).toBeLessThanOrEqual(38);
+    expect(snippet).toContain('拉普拉斯变换');
+    expect(snippet).toContain('…');
+
+    const hl = highlightKnowledgeText('<script>拉普拉斯变换</script>', '拉普拉斯变换');
+    expect(hl).toContain('&lt;script&gt;');
+    expect(hl).not.toContain('<script>');
+    expect(hl).toContain('<mark class="ft-mark">拉普拉斯变换</mark>');
+
+    const stats = computeIndexStats([], sampleIndices);
+    expect(stats.indexedCourses).toBe(2);
+    expect(stats.indexedLectures).toBe(2);
   });
 });

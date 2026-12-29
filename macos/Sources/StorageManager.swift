@@ -217,6 +217,7 @@ final class StorageManager: NSObject, URLSessionDownloadDelegate {
     let baseDir: URL
     let prefsURL: URL
     let notesDir: URL
+    let searchIndexDir: URL
     let offlineRootDir: URL
     let offlineDir: URL // Dedicated pure-MP4 folder: offline/videos/
     let offlineTmpDir: URL
@@ -242,6 +243,7 @@ final class StorageManager: NSObject, URLSessionDownloadDelegate {
         baseDir = appSupport.appendingPathComponent("FeitianClassroom", isDirectory: true)
         prefsURL = baseDir.appendingPathComponent("prefs.json")
         notesDir = baseDir.appendingPathComponent("notes", isDirectory: true)
+        searchIndexDir = baseDir.appendingPathComponent("search_index", isDirectory: true)
         offlineRootDir = baseDir.appendingPathComponent("offline", isDirectory: true)
         offlineDir = offlineRootDir.appendingPathComponent("videos", isDirectory: true)
         offlineTmpDir = offlineRootDir.appendingPathComponent("tmp", isDirectory: true)
@@ -250,6 +252,7 @@ final class StorageManager: NSObject, URLSessionDownloadDelegate {
 
         let fm = FileManager.default
         try? fm.createDirectory(at: notesDir, withIntermediateDirectories: true)
+        try? fm.createDirectory(at: searchIndexDir, withIntermediateDirectories: true)
         try? fm.createDirectory(at: offlineRootDir, withIntermediateDirectories: true)
         try? fm.createDirectory(at: offlineDir, withIntermediateDirectories: true)
         try? fm.createDirectory(at: offlineTmpDir, withIntermediateDirectories: true)
@@ -310,6 +313,56 @@ final class StorageManager: NSObject, URLSessionDownloadDelegate {
         } catch {
             return false
         }
+    }
+
+    // MARK: - Knowledge Search Index
+    private func searchIndexFile(for teclId: String) -> URL {
+        return searchIndexDir.appendingPathComponent("\(Self.sanitizeToken(teclId)).json")
+    }
+
+    func readAllSearchIndices() -> Data {
+        ioLock.lock()
+        defer { ioLock.unlock() }
+        let fm = FileManager.default
+        guard let files = try? fm.contentsOfDirectory(at: searchIndexDir, includingPropertiesForKeys: nil) else {
+            return Data("{\"courses\":{}}".utf8)
+        }
+        var courses: [String: Any] = [:]
+        for file in files where file.pathExtension.lowercased() == "json" {
+            guard let data = try? Data(contentsOf: file),
+                  let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else {
+                continue
+            }
+            let key = (obj["teclId"] as? String).flatMap { $0.isEmpty ? nil : $0 }
+                ?? file.deletingPathExtension().lastPathComponent
+            courses[key] = obj
+        }
+        let payload: [String: Any] = ["courses": courses]
+        return (try? JSONSerialization.data(withJSONObject: payload)) ?? Data("{\"courses\":{}}".utf8)
+    }
+
+    func writeSearchIndex(teclId: String, data: Data) -> Bool {
+        let trimmed = teclId.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty,
+              let parsed = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else {
+            return false
+        }
+        var obj = parsed
+        obj["teclId"] = trimmed
+        guard let out = try? JSONSerialization.data(withJSONObject: obj) else { return false }
+        ioLock.lock()
+        defer { ioLock.unlock() }
+        do {
+            try fmEnsureSearchIndexDir()
+            try out.write(to: searchIndexFile(for: trimmed), options: .atomic)
+            return true
+        } catch {
+            return false
+        }
+    }
+
+    private func fmEnsureSearchIndexDir() throws {
+        try FileManager.default.createDirectory(at: searchIndexDir, withIntermediateDirectories: true)
     }
 
     // MARK: - Notes

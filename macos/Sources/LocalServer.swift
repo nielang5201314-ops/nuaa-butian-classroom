@@ -286,6 +286,23 @@ final class LocalServer {
             }
         }
 
+        if path == "/local/search-index" && method == "GET" {
+            sendRaw(
+                fd: fd,
+                status: 200,
+                contentType: "application/json; charset=utf-8",
+                body: StorageManager.shared.readAllSearchIndices()
+            )
+            return
+        }
+
+        if path.hasPrefix("/local/search-index/") && (method == "PUT" || method == "POST") {
+            let teclId = String(path.dropFirst("/local/search-index/".count)).removingPercentEncoding ?? ""
+            let ok = StorageManager.shared.writeSearchIndex(teclId: teclId, data: body)
+            sendJSON(fd: fd, status: ok ? 200 : 400, obj: ["ok": ok])
+            return
+        }
+
         if path == "/local/notes" && method == "GET" {
             let notes = StorageManager.shared.listAllNotes()
             sendJSON(fd: fd, status: 200, obj: ["notes": notes])

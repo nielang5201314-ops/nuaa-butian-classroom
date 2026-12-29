@@ -9,6 +9,14 @@ import type {
   WatchProgressEntry,
 } from '../types/api.ts';
 import { escapeHtml, formatBytes, formatCompactHours, formatSpeedBytes, formatTime } from '../utils/format.ts';
+import {
+  computeIndexStats,
+  highlightKnowledgeText,
+  searchKnowledgeIndex,
+  type CourseKnowledgeIndex,
+  type KnowledgeIndexingState,
+  type KnowledgeMatchHit,
+} from '../services/knowledgeSearch.ts';
 import { renderCourseCover } from './covers.ts';
 import { icons } from './icons.ts';
 
@@ -28,6 +36,8 @@ export interface HomeViewProps {
   courseRemarks: Record<string, string>;
   offlineRecords: OfflineRecord[];
   searchQuery: string;
+  knowledgeIndex: Record<string, CourseKnowledgeIndex>;
+  indexingState: KnowledgeIndexingState;
   resolvedTheme: ResolvedTheme;
   isDemo: boolean;
   loading: boolean;
@@ -54,6 +64,8 @@ export interface HomeViewProps {
   onDeleteGlobalNote: (courId: string, noteId: string) => void;
   onJumpToNote: (note: LectureNote) => void;
   onExportCourseNotesPdf: (courseName: string, notes: LectureNote[]) => void;
+  onBuildAllKnowledgeIndex: () => void;
+  onJumpToKnowledgeHit: (hit: KnowledgeMatchHit) => void;
   onOpenLogin: () => void;
 }
 
@@ -111,7 +123,7 @@ export function renderHomeView(container: HTMLElement, props: HomeViewProps): vo
               id="homeSearchInput"
               type="text"
               value="${escapeHtml(props.searchQuery)}"
-              placeholder="${props.nav === 'history' ? '搜索观看历史...' : props.nav === 'favorites' ? '搜索收藏的课次、备注...' : props.nav === 'notes' ? '搜索笔记内容、课程或节次...' : '搜索课程、老师、教室或备注...'}"
+              placeholder="${props.nav === 'history' ? '搜索观看历史...' : props.nav === 'favorites' ? '搜索收藏的课次、备注...' : props.nav === 'notes' ? '搜索笔记内容、课程或节次...' : '搜索课程、老师或知识点（如：一致收敛）...'}"
               class="ft-field w-full h-9 pl-10 pr-4 rounded-full bg-surface-container text-[13px] text-fg placeholder:text-fg-subtle border border-transparent focus:bg-surface-high"
             />
           </div>`
@@ -272,6 +284,14 @@ export function updateHomeMain(container: HTMLElement, props: HomeViewProps): vo
     props.courses[0] ??
     null;
 
+  const knowledgeHits =
+    props.nav === 'courses' && q.length >= 2
+      ? searchKnowledgeIndex(props.knowledgeIndex, props.searchQuery, {
+          maxPerLecture: 3,
+          maxTotal: 60,
+        })
+      : [];
+
   mainEl.innerHTML =
     props.nav === 'offline'
       ? renderOfflineSection(props.offlineRecords)
@@ -288,13 +308,25 @@ export function updateHomeMain(container: HTMLElement, props: HomeViewProps): vo
                 : ''
             }
             ${
+              q.length >= 2
+                ? renderKnowledgeSearchSection(props, knowledgeHits)
+                : ''
+            }
+            ${
               props.loading
                 ? renderSkeletonGrid()
                 : filtered.length === 0
-                  ? `<div class="py-16 text-center rounded-2xl bg-surface-container text-[13px] text-fg-muted">
-                      ${q ? `未找到包含「${escapeHtml(q)}」的课程` : '当前学期暂无课程回放。'}
-                    </div>`
+                  ? knowledgeHits.length > 0
+                    ? ''
+                    : `<div class="py-16 text-center rounded-2xl bg-surface-container text-[13px] text-fg-muted">
+                        ${q ? `未找到包含「${escapeHtml(q)}」的课程` : '当前学期暂无课程回放。'}
+                      </div>`
                   : `
+                    ${
+                      q.length >= 2
+                        ? `<div class="text-[12px] font-medium text-fg-subtle pt-1">匹配课程（${filtered.length}）</div>`
+                        : ''
+                    }
                     <section class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-x-5 gap-y-6">
                       ${filtered
                         .map((course, idx) =>
@@ -314,6 +346,19 @@ export function updateHomeMain(container: HTMLElement, props: HomeViewProps): vo
           `;
 
   // Wire dynamic main events
+  mainEl.querySelectorAll<HTMLButtonElement>('[data-build-knowledge]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      props.onBuildAllKnowledgeIndex();
+    });
+  });
+  mainEl.querySelectorAll<HTMLButtonElement>('[data-khit-idx]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      const idx = Number(btn.dataset.khitIdx);
+      const hit = knowledgeHits[idx];
+      if (hit) props.onJumpToKnowledgeHit(hit);
+    });
+  });
+
   mainEl.querySelector('#resumePlayBtn')?.addEventListener('click', () => {
     if (latestHistory && resumeCourse && latestHistory.teclId === resumeCourse.teclId) {
       props.onOpenCourse(resumeCourse, latestHistory.courId);
@@ -713,6 +758,130 @@ function renderFavoritesSection(
           : ''
       }
     </div>
+  `;
+}
+
+function renderKnowledgeSearchSection(
+  props: HomeViewProps,
+  hits: KnowledgeMatchHit[]
+): string {
+  const stats = computeIndexStats(props.courses, props.knowledgeIndex);
+  const idxState = props.indexingState;
+  const q = props.searchQuery.trim();
+  const hasAnyIndex = stats.indexedLectures > 0;
+  const pct =
+    idxState.running && idxState.total > 0
+      ? Math.min(100, Math.round((idxState.done / idxState.total) * 100))
+      : 0;
+
+  // Group hits by course while keeping index references into `hits`
+  const grouped = new Map<
+    string,
+    { courseName: string; teacherName: string; items: Array<{ hit: KnowledgeMatchHit; idx: number }> }
+  >();
+  hits.forEach((hit, idx) => {
+    let grp = grouped.get(hit.teclId);
+    if (!grp) {
+      grp = { courseName: hit.courseName, teacherName: hit.teacherName, items: [] };
+      grouped.set(hit.teclId, grp);
+    }
+    grp.items.push({ hit, idx });
+  });
+
+  return `
+    <section class="rounded-2xl bg-surface-container border border-hairline p-4 space-y-3">
+      <div class="flex flex-wrap items-center justify-between gap-2.5">
+        <div class="flex items-center gap-2 min-w-0 flex-wrap">
+          <span class="text-primary shrink-0">${icons.sparkles(15)}</span>
+          <h2 class="text-[14px] font-semibold text-fg">知识点定位</h2>
+          ${
+            hasAnyIndex
+              ? `<span class="px-2 py-0.5 rounded-full text-[12px] bg-secondary-container text-primary font-medium tabular-nums">${hits.length} 处匹配</span>`
+              : ''
+          }
+          <span class="text-[12px] text-fg-subtle tabular-nums">已索引 ${stats.indexedLectures}/${stats.totalLectures} 节</span>
+        </div>
+
+        ${
+          idxState.running
+            ? `<div class="inline-flex items-center gap-2 px-3 py-1 rounded-full bg-surface-high text-[12px] text-primary tabular-nums">
+                <span class="w-3 h-3 rounded-full border-2 border-primary border-t-transparent animate-spin shrink-0"></span>
+                <span>正在索引 ${idxState.done}/${idxState.total}${idxState.currentCourseName ? ` · ${escapeHtml(idxState.currentCourseName)}` : ''}</span>
+              </div>`
+            : `<button data-build-knowledge type="button" class="ft-press inline-flex items-center gap-1.5 px-3 py-1 rounded-full text-[12px] font-medium bg-surface-high text-primary hover:bg-surface-highest transition-colors whitespace-nowrap">
+                ${icons.refresh(12)}
+                <span>${hasAnyIndex ? '更新索引' : '建立全部课程索引'}</span>
+              </button>`
+        }
+      </div>
+
+      ${
+        idxState.running
+          ? `<div class="h-[3px] rounded-full overflow-hidden bg-surface-highest"><div class="h-full bg-primary transition-all duration-200" style="width:${pct}%;"></div></div>`
+          : ''
+      }
+
+      ${
+        !hasAnyIndex
+          ? `<div class="rounded-xl bg-surface-low border border-hairline px-4 py-5 text-center space-y-2.5">
+              <div class="text-[13px] font-medium text-fg">建立本地索引后，可直接搜索知识点定位到具体哪一节课与时间点</div>
+              <p class="text-[12px] text-fg-muted">索引会读取各课次的 AI 总结与 AI 字幕并保存在本地，只需建立一次，后续搜索秒出结果。</p>
+              ${
+                idxState.running
+                  ? ''
+                  : `<div class="pt-0.5">
+                      <button type="button" data-build-knowledge class="ft-press inline-flex items-center gap-1.5 px-4 py-1.5 rounded-full bg-primary text-primary-fg text-[12px] font-semibold hover:opacity-90">
+                        ${icons.sparkles(13)}
+                        <span>建立全部课程索引</span>
+                      </button>
+                    </div>`
+              }
+            </div>`
+          : hits.length === 0
+            ? `<div class="rounded-xl bg-surface-low border border-hairline px-4 py-4 text-[12px] text-fg-muted">
+                在已索引的 ${stats.indexedLectures} 节课中未找到「${escapeHtml(q)}」${stats.indexedLectures < stats.totalLectures ? '，可点击右上角「更新索引」扫描其余课次。' : '。'}
+              </div>`
+            : `<div class="space-y-3">
+                ${[...grouped.values()]
+                  .map(
+                    (grp) => `
+                  <div class="space-y-2">
+                    <div class="flex items-center justify-between gap-2 px-0.5">
+                      <div class="flex items-center gap-2 min-w-0">
+                        <span class="w-2 h-2 rounded-full shrink-0" style="background: ${favAccentColor(grp.courseName)};"></span>
+                        <span class="text-[13px] font-semibold text-fg truncate">${escapeHtml(grp.courseName)}</span>
+                        ${grp.teacherName ? `<span class="text-[12px] text-fg-subtle truncate">${escapeHtml(grp.teacherName)}</span>` : ''}
+                      </div>
+                      <span class="text-[12px] text-fg-subtle tabular-nums shrink-0">${grp.items.length} 处</span>
+                    </div>
+                    <div class="space-y-1.5">
+                      ${grp.items
+                        .map(({ hit, idx }) => {
+                          const isSummary = hit.source === 'summary';
+                          return `
+                          <button type="button" data-khit-idx="${idx}" class="w-full text-left rounded-xl bg-surface-low hover:bg-surface-high border border-hairline px-3.5 py-2.5 transition-colors space-y-1">
+                            <div class="flex items-center justify-between gap-2 flex-wrap">
+                              <div class="flex items-center gap-2 min-w-0">
+                                <span class="px-2 py-0.5 rounded-md bg-secondary-container text-primary text-[11px] font-mono tabular-nums font-semibold shrink-0">${formatTime(hit.timeSec)}</span>
+                                <span class="text-[12px] font-medium text-fg truncate">${escapeHtml(hit.lectureTitle)}</span>
+                              </div>
+                              <span class="px-2 py-0.5 rounded-full text-[11px] shrink-0 ${
+                                isSummary
+                                  ? 'bg-secondary-container text-primary font-medium'
+                                  : 'bg-surface-container text-fg-muted'
+                              }">${isSummary ? 'AI 总结' : 'AI 字幕'}</span>
+                            </div>
+                            <div class="text-[12px] leading-relaxed text-fg-muted">${highlightKnowledgeText(hit.snippet, props.searchQuery)}</div>
+                          </button>`;
+                        })
+                        .join('')}
+                    </div>
+                  </div>`
+                  )
+                  .join('')}
+              </div>`
+      }
+    </section>
   `;
 }
 

@@ -17,6 +17,7 @@ import type {
   VodStream,
   WatchProgressEntry,
 } from '../types/api.ts';
+import type { CourseKnowledgeIndex } from './knowledgeSearch.ts';
 import { classifyStreamRole, formatLectureTitle, getTermLabel, hashString } from '../utils/format.ts';
 
 let cachedMediaHost = 'https://vodserver.nuaa.edu.cn';
@@ -1154,5 +1155,48 @@ export async function removeOfflineRecord(courId: string): Promise<void> {
     await fetch(`/local/offline/${encodeURIComponent(courId)}`, { method: 'DELETE' });
   } catch {
     // ignore
+  }
+}
+
+export async function loadSearchIndex(): Promise<Record<string, CourseKnowledgeIndex>> {
+  try {
+    const data = await fetchJson<{ courses?: Record<string, CourseKnowledgeIndex> }>('/local/search-index');
+    return data.courses && typeof data.courses === 'object' ? data.courses : {};
+  } catch {
+    try {
+      const saved = localStorage.getItem('feitian_search_index_v1');
+      if (saved) {
+        const parsed = JSON.parse(saved) as Record<string, CourseKnowledgeIndex>;
+        return parsed && typeof parsed === 'object' ? parsed : {};
+      }
+    } catch {
+      // ignore
+    }
+    return {};
+  }
+}
+
+export async function saveCourseSearchIndex(
+  teclId: string,
+  index: CourseKnowledgeIndex
+): Promise<boolean> {
+  if (!teclId) return false;
+  try {
+    const raw = localStorage.getItem('feitian_search_index_v1');
+    const all = raw ? (JSON.parse(raw) as Record<string, CourseKnowledgeIndex>) : {};
+    all[teclId] = index;
+    localStorage.setItem('feitian_search_index_v1', JSON.stringify(all));
+  } catch {
+    // ignore quota errors in browser preview
+  }
+  try {
+    const res = await fetch(`/local/search-index/${encodeURIComponent(teclId)}`, {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(index),
+    });
+    return res.ok;
+  } catch {
+    return false;
   }
 }
