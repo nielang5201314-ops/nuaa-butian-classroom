@@ -50,23 +50,20 @@ export function formatSpeedBytes(bytesPerSec: number): string {
 
 export function formatTotalHours(seconds: number, estimated = false): string {
   if (!Number.isFinite(seconds) || seconds <= 0) return '';
-  const prefix = estimated ? '约 ' : '';
-  if (seconds < 3600) {
-    return `${prefix}${Math.max(1, Math.round(seconds / 60))} 分钟`;
-  }
-  const hours = seconds / 3600;
-  const hStr = Math.abs(hours - Math.round(hours)) < 0.05 ? String(Math.round(hours)) : hours.toFixed(1);
-  return `${prefix}${hStr} 小时`;
+  const totalMins = Math.max(1, Math.round(seconds / 60));
+  const h = Math.floor(totalMins / 60);
+  const m = totalMins % 60;
+  const body = h > 0 ? `${h}h${String(m).padStart(2, '0')}min` : `${m}min`;
+  return `${estimated ? '约 ' : ''}${body}`;
 }
 
 export function formatCompactHours(seconds: number, estimated = false): string {
   if (!Number.isFinite(seconds) || seconds <= 0) return '';
-  if (seconds < 3600) {
-    return `${estimated ? '~' : ''}${Math.max(1, Math.round(seconds / 60))}m`;
-  }
-  const hours = seconds / 3600;
-  const hStr = Math.abs(hours - Math.round(hours)) < 0.05 ? String(Math.round(hours)) : hours.toFixed(1);
-  return `${estimated ? '~' : ''}${hStr}h`;
+  const totalMins = Math.max(1, Math.round(seconds / 60));
+  const h = Math.floor(totalMins / 60);
+  const m = totalMins % 60;
+  const body = h > 0 ? `${h}h${String(m).padStart(2, '0')}min` : `${m}min`;
+  return `${estimated ? '~' : ''}${body}`;
 }
 
 export function getTermLabel(acyeCode: string, acteTerm: number): string {

@@ -217,7 +217,9 @@ final class StorageManager: NSObject, URLSessionDownloadDelegate {
     let baseDir: URL
     let prefsURL: URL
     let notesDir: URL
-    let offlineDir: URL
+    let offlineRootDir: URL
+    let offlineDir: URL // Dedicated pure-MP4 folder: offline/videos/
+    let offlineTmpDir: URL
     let offlineIndexURL: URL
 
     private let ioLock = NSLock()
@@ -239,14 +241,39 @@ final class StorageManager: NSObject, URLSessionDownloadDelegate {
         baseDir = appSupport.appendingPathComponent("FeitianClassroom", isDirectory: true)
         prefsURL = baseDir.appendingPathComponent("prefs.json")
         notesDir = baseDir.appendingPathComponent("notes", isDirectory: true)
-        offlineDir = baseDir.appendingPathComponent("offline", isDirectory: true)
-        offlineIndexURL = offlineDir.appendingPathComponent("index.json")
+        offlineRootDir = baseDir.appendingPathComponent("offline", isDirectory: true)
+        offlineDir = offlineRootDir.appendingPathComponent("videos", isDirectory: true)
+        offlineTmpDir = offlineRootDir.appendingPathComponent("tmp", isDirectory: true)
+        offlineIndexURL = offlineRootDir.appendingPathComponent("index.json")
         super.init()
 
         let fm = FileManager.default
         try? fm.createDirectory(at: notesDir, withIntermediateDirectories: true)
+        try? fm.createDirectory(at: offlineRootDir, withIntermediateDirectories: true)
         try? fm.createDirectory(at: offlineDir, withIntermediateDirectories: true)
+        try? fm.createDirectory(at: offlineTmpDir, withIntermediateDirectories: true)
+        migrateLegacyOfflineVideos()
         loadOfflineIndex()
+    }
+
+    private func migrateLegacyOfflineVideos() {
+        let fm = FileManager.default
+        guard let items = try? fm.contentsOfDirectory(
+            at: offlineRootDir,
+            includingPropertiesForKeys: [.isRegularFileKey],
+            options: []
+        ) else {
+            return
+        }
+        for url in items {
+            let name = url.lastPathComponent
+            if name.hasPrefix(".") { continue }
+            guard url.pathExtension.lowercased() == "mp4" else { continue }
+            let dest = offlineDir.appendingPathComponent(name)
+            if !fm.fileExists(atPath: dest.path) {
+                try? fm.moveItem(at: url, to: dest)
+            }
+        }
     }
 
     static func sanitizeToken(_ raw: String) -> String {
@@ -1064,7 +1091,7 @@ final class StorageManager: NSObject, URLSessionDownloadDelegate {
             createdAt: Date().timeIntervalSince1970 * 1000
         )
 
-        let tmpBase = offlineDir.appendingPathComponent(".tmp_\(baseToken)_\(Int(Date().timeIntervalSince1970))")
+        let tmpBase = offlineTmpDir.appendingPathComponent("tmp_\(baseToken)_\(Int(Date().timeIntervalSince1970))")
         let ctx = OfflineJobContext(
             courId: courId,
             viewMode: viewMode,
@@ -1232,11 +1259,13 @@ final class StorageManager: NSObject, URLSessionDownloadDelegate {
             if let at = ctx.audioTemp { tempFiles.append(at) }
         }
         if let rec = offlineRecords.removeValue(forKey: courId) {
-            let fileURL = offlineDir.appendingPathComponent(URL(fileURLWithPath: rec.fileName).lastPathComponent)
-            try? FileManager.default.removeItem(at: fileURL)
+            let primaryName = URL(fileURLWithPath: rec.fileName).lastPathComponent
+            try? FileManager.default.removeItem(at: offlineDir.appendingPathComponent(primaryName))
+            try? FileManager.default.removeItem(at: offlineRootDir.appendingPathComponent(primaryName))
             if let sec = rec.secondaryFileName {
-                let secURL = offlineDir.appendingPathComponent(URL(fileURLWithPath: sec).lastPathComponent)
-                try? FileManager.default.removeItem(at: secURL)
+                let secName = URL(fileURLWithPath: sec).lastPathComponent
+                try? FileManager.default.removeItem(at: offlineDir.appendingPathComponent(secName))
+                try? FileManager.default.removeItem(at: offlineRootDir.appendingPathComponent(secName))
             }
             saveOfflineIndex()
         }
@@ -1250,7 +1279,11 @@ final class StorageManager: NSObject, URLSessionDownloadDelegate {
         let safe = URL(fileURLWithPath: fileName).lastPathComponent
         guard !safe.isEmpty, safe.hasSuffix(".mp4") else { return nil }
         let url = offlineDir.appendingPathComponent(safe)
-        return FileManager.default.fileExists(atPath: url.path) ? url : nil
+        if FileManager.default.fileExists(atPath: url.path) {
+            return url
+        }
+        let legacyURL = offlineRootDir.appendingPathComponent(safe)
+        return FileManager.default.fileExists(atPath: legacyURL.path) ? legacyURL : nil
     }
 
     // URLSessionDownloadDelegate

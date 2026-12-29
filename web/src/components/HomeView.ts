@@ -74,11 +74,15 @@ function computeTotalCourseDuration(courses: CourseItem[]): { totalSec: number; 
   return { totalSec, anyEstimated };
 }
 
-function renderHeaderTotalDuration(courses: CourseItem[]): string {
+function renderHeaderCourseStats(courses: CourseItem[]): string {
   const { totalSec, anyEstimated } = computeTotalCourseDuration(courses);
-  const label = formatTotalHours(totalSec, anyEstimated);
-  if (!label) return '';
-  return `<span id="homeTotalDuration" class="hidden sm:inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-[12px] bg-surface-container text-fg-muted tabular-nums whitespace-nowrap" title="当前列表全部课程总时长">${icons.clock(12)}<span>共 ${label}</span></span>`;
+  const durLabel = formatTotalHours(totalSec, anyEstimated);
+  const totalPlays = courses.reduce((sum, c) => sum + Math.max(0, c.courPlayCount || 0), 0);
+  if (!courses.length && !durLabel) return '';
+  return `<div id="homeCourseStats" class="hidden sm:inline-flex items-center gap-1.5 shrink-0">
+    ${durLabel ? `<span id="homeTotalDuration" class="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-[12px] bg-surface-container text-fg-muted tabular-nums whitespace-nowrap" title="当前列表全部课程总时长">${icons.clock(12)}<span>共 ${durLabel}</span></span>` : ''}
+    ${courses.length > 0 ? `<span id="homeTotalPlays" class="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-[12px] bg-surface-container text-fg-muted tabular-nums whitespace-nowrap" title="当前列表全部课程总观看次数">${icons.playCircle(12)}<span>总观看 ${totalPlays.toLocaleString('zh-CN')} 次</span></span>` : ''}
+  </div>`;
 }
 
 /**
@@ -115,7 +119,7 @@ export function renderHomeView(container: HTMLElement, props: HomeViewProps): vo
       <header class="h-[52px] shrink-0 px-6 flex items-center justify-between gap-4 relative z-20">
         <div class="flex items-center gap-2.5 min-w-[132px]">
           <h1 class="text-[16px] font-semibold text-fg whitespace-nowrap">${sectionTitle}</h1>
-          ${props.nav === 'courses' && props.courses.length > 0 ? renderHeaderTotalDuration(props.courses) : ''}
+          ${props.nav === 'courses' && props.courses.length > 0 ? renderHeaderCourseStats(props.courses) : ''}
           ${
             props.isDemo
               ? `<button id="homeDemoLoginBtn" type="button" class="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-[12px] font-medium bg-surface-container text-primary hover:bg-surface-high transition-colors whitespace-nowrap">
@@ -253,15 +257,14 @@ export function updateHomeMain(container: HTMLElement, props: HomeViewProps): vo
   if (!mainEl) return;
 
   if (props.nav === 'courses') {
-    const durBadge = container.querySelector<HTMLElement>('#homeTotalDuration');
-    const { totalSec, anyEstimated } = computeTotalCourseDuration(props.courses);
-    const label = formatTotalHours(totalSec, anyEstimated);
-    if (durBadge && label) {
-      const span = durBadge.querySelector('span');
-      if (span) span.textContent = `共 ${label}`;
-    } else if (!durBadge && label) {
+    const statsWrap = container.querySelector<HTMLElement>('#homeCourseStats');
+    const html = props.courses.length > 0 ? renderHeaderCourseStats(props.courses) : '';
+    if (statsWrap) {
+      if (html) statsWrap.outerHTML = html;
+      else statsWrap.remove();
+    } else if (html) {
       const titleEl = container.querySelector('header h1');
-      titleEl?.insertAdjacentHTML('afterend', renderHeaderTotalDuration(props.courses));
+      titleEl?.insertAdjacentHTML('afterend', html);
     }
   }
 
@@ -858,7 +861,7 @@ function renderCard(
 
       <div class="px-1 min-w-0 space-y-1">
         <div class="flex items-center justify-between gap-2 text-[12px] text-fg-muted tabular-nums">
-          <span class="truncate">${escapeHtml(course.teacNames || '未标注教师')}${course.clroName ? ` · ${escapeHtml(course.clroName)}` : ''}</span>
+          <span class="truncate">${escapeHtml(course.teacNames || '未标注教师')}${course.clroName ? ` · ${escapeHtml(course.clroName)}` : ''}${course.courPlayCount > 0 ? ` · ${course.courPlayCount}次观看` : ''}</span>
           <div class="flex items-center gap-1.5 shrink-0">
             <span>${cachedLabel}${pct > 0 ? `已看 ${pct}%` : `共 ${course.courTimes} 节`}</span>
             <button type="button" data-remark-btn="${escapeHtml(course.teclId)}" title="${remark ? '编辑课程备注' : '添加课程备注'}" class="p-1 rounded hover:bg-surface-high text-fg-subtle hover:text-fg transition-colors">
