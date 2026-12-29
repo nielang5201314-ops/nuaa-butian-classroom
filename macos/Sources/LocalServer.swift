@@ -296,6 +296,12 @@ final class LocalServer {
             return
         }
 
+        if path == "/local/search-index" && method == "DELETE" {
+            let ok = StorageManager.shared.clearAllSearchIndices()
+            sendJSON(fd: fd, status: ok ? 200 : 500, obj: ["ok": ok])
+            return
+        }
+
         if path.hasPrefix("/local/search-index/") && (method == "PUT" || method == "POST") {
             let teclId = String(path.dropFirst("/local/search-index/".count)).removingPercentEncoding ?? ""
             let ok = StorageManager.shared.writeSearchIndex(teclId: teclId, data: body)

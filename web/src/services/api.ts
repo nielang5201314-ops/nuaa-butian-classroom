@@ -68,6 +68,7 @@ export const DEFAULT_PREFS: AppPrefs = {
   videoFit: 'contain',
   enhanceLevel: 'off',
   audioEnhance: false,
+  onboardingCompleted: false,
   watchProgress: {},
 };
 
@@ -1198,5 +1199,19 @@ export async function saveCourseSearchIndex(
     return res.ok;
   } catch {
     return false;
+  }
+}
+
+export async function clearSearchIndex(): Promise<boolean> {
+  try {
+    localStorage.removeItem('feitian_search_index_v1');
+  } catch {
+    // ignore
+  }
+  try {
+    const res = await fetch('/local/search-index', { method: 'DELETE' });
+    return res.ok;
+  } catch {
+    return true;
   }
 }

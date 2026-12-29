@@ -470,7 +470,7 @@ export class PlayerController {
     // Update header title & highlight target lecture card instantly (ZERO white screen!)
     const titleEl = this.opts.container.querySelector<HTMLElement>('#pHeaderTitle');
     if (titleEl) {
-      titleEl.innerHTML = `${escapeHtml(this.opts.course.subjName)}<span class="text-fg-muted font-normal"> · ${escapeHtml(targetLecture.title)}</span>`;
+      titleEl.innerHTML = `<span class="text-fg font-semibold">${escapeHtml(this.opts.course.subjName)}</span><span class="text-fg-muted"> · ${escapeHtml(targetLecture.title)}</span>`;
     }
     this.opts.detail = { ...this.opts.detail, courId: targetLecture.courId, title: targetLecture.title };
     this.opts.transcript = [];
@@ -558,7 +558,7 @@ export class PlayerController {
     // Update header metadata, stream badge & bookmark state
     const titleEl = this.opts.container.querySelector<HTMLElement>('#pHeaderTitle');
     if (titleEl) {
-      titleEl.innerHTML = `${escapeHtml(payload.detail.subjName || this.opts.course.subjName)}<span class="text-fg-muted font-normal"> · ${escapeHtml(payload.detail.title)}</span>`;
+      titleEl.innerHTML = `<span class="text-fg font-semibold">${escapeHtml(payload.detail.subjName || this.opts.course.subjName)}</span><span class="text-fg-muted"> · ${escapeHtml(payload.detail.title)}</span>`;
     }
     const streamBadge = this.opts.container.querySelector<HTMLElement>('#pStreamBadge');
     if (streamBadge) streamBadge.textContent = this.streamCountLabel;
@@ -894,31 +894,34 @@ export class PlayerController {
 
     c.innerHTML = `
       <div class="w-full h-full flex flex-col bg-bg text-fg overflow-hidden">
-        <!-- Minimal Top Bar (48px, left padding for macOS traffic lights) -->
-        <header class="h-[48px] shrink-0 pl-[78px] pr-4 border-b border-hairline flex items-center justify-between gap-3 mac-drag bg-surface-low">
-          <div class="flex items-center gap-2.5 min-w-0">
-            <button id="pBackBtn" type="button" class="mac-no-drag w-8 h-8 rounded-full flex items-center justify-center text-fg-muted hover:text-fg hover:bg-surface-high transition-colors shrink-0" title="返回主页（小窗继续播放）">
-              ${icons.arrowLeft(17)}
+        <!-- Native 28px macOS Titlebar Strip (aligns traffic lights dead-center vertically) -->
+        <div class="h-[28px] shrink-0 px-[84px] flex items-center justify-center bg-surface-low mac-drag select-none">
+          <h1 id="pHeaderTitle" class="text-[12px] font-medium text-fg-muted truncate">
+            <span class="text-fg font-semibold">${escapeHtml(this.opts.detail.subjName || this.opts.course.subjName)}</span><span class="text-fg-muted"> · ${escapeHtml(this.opts.detail.title)}</span>
+          </h1>
+        </div>
+
+        <!-- Dedicated Interactive Toolbar (40px, 100% below NSTitlebarContainerView) -->
+        <header class="h-[40px] shrink-0 px-3.5 border-b border-hairline flex items-center justify-between gap-2 bg-surface-low">
+          <div class="flex items-center gap-2 min-w-0">
+            <button id="pBackBtn" type="button" class="ft-press inline-flex items-center gap-1 h-7 pl-2 pr-2.5 rounded-full text-[12px] font-medium text-fg-muted hover:text-fg hover:bg-surface-high transition-colors shrink-0" title="返回主页（小窗继续播放）">
+              ${icons.arrowLeft(14)}
+              <span>返回</span>
             </button>
-            <h1 id="pHeaderTitle" class="text-[13px] font-semibold text-fg truncate">
-              ${escapeHtml(this.opts.detail.subjName || this.opts.course.subjName)}
-              <span class="text-fg-muted font-normal"> · ${escapeHtml(this.opts.detail.title)}</span>
-            </h1>
-            <span id="pStreamBadge" class="hidden sm:inline-flex px-2 py-0.5 rounded-full text-[12px] bg-surface-container text-fg-muted shrink-0">${this.streamCountLabel}</span>
-            ${this.opts.isDemo ? `<span class="hidden sm:inline-flex px-2 py-0.5 rounded-full text-[12px] bg-secondary-container text-primary shrink-0">演示</span>` : ''}
-            <span id="pLocalOfflineBadge" class="${this.opts.offlineLocalUrl ? 'hidden sm:inline-flex' : 'hidden'} px-2 py-0.5 rounded-full text-[12px] bg-surface-high text-success shrink-0">本地离线</span>
+            <span id="pStreamBadge" class="hidden sm:inline-flex px-2 py-0.5 rounded-full text-[11px] bg-surface-container text-fg-muted shrink-0">${this.streamCountLabel}</span>
+            ${this.opts.isDemo ? `<span class="hidden sm:inline-flex px-2 py-0.5 rounded-full text-[11px] bg-secondary-container text-primary shrink-0">演示</span>` : ''}
+            <span id="pLocalOfflineBadge" class="${this.opts.offlineLocalUrl ? 'hidden sm:inline-flex' : 'hidden'} px-2 py-0.5 rounded-full text-[11px] bg-surface-high text-success shrink-0">本地离线</span>
+            <div id="pMultiStreamControls" class="flex items-center gap-1.5 ${isMultiStream ? '' : 'hidden'}"></div>
           </div>
 
-          <div class="mac-no-drag flex items-center gap-1.5 shrink-0">
-            <div id="pMultiStreamControls" class="flex items-center gap-1.5 ${isMultiStream ? '' : 'hidden'}"></div>
-
+          <div class="flex items-center gap-1.5 shrink-0">
             <!-- Frame Tools Group: Screenshot + Free Zoom -->
             <div class="inline-flex items-center rounded-full p-0.5 bg-surface-container">
-              <button id="pCaptureBtn" type="button" class="${this.toolbarPillClass(false)}" title="截取当前画面保存为带图笔记">
+              <button id="pCaptureBtn" type="button" class="${this.toolbarPillClass(false)}" title="截取当前画面保存为带图笔记 (S)">
                 ${icons.camera(13)}
-                <span>截 PPT</span>
+                <span>截图</span>
               </button>
-              <button id="pCropBtn" type="button" class="${this.toolbarPillClass(false)}" title="框选任意区域放大（也可双指捏合缩放）">
+              <button id="pCropBtn" type="button" class="${this.toolbarPillClass(false)}" title="框选任意区域放大 (Z) · 按 Esc 还原">
                 ${icons.crop(13)}
                 <span id="pCropBtnLabel">自由缩放</span>
               </button>
@@ -990,35 +993,70 @@ export class PlayerController {
                   <span>互换左右</span>
                 </button>
 
-                <!-- Bilibili-style Animated Buffering Bumper -->
-                <div id="pStageLoading" class="${this.opts.isDemo ? 'hidden' : ''} pointer-events-none absolute inset-0 z-15 flex flex-col items-center justify-center gap-3.5 transition-opacity duration-200" style="background: #0A0C14;">
-                  <div class="ft-bili-float flex items-center justify-center">
-                    <svg width="88" height="72" viewBox="0 0 88 72" fill="none" xmlns="http://www.w3.org/2000/svg" aria-hidden="true">
+                <!-- Modern Layered Cinema Buffering Bumper -->
+                <div id="pStageLoading" class="${this.opts.isDemo ? 'hidden' : ''} pointer-events-none absolute inset-0 z-15 flex flex-col items-center justify-center gap-4 transition-opacity duration-200" style="background: radial-gradient(circle at 50% 44%, #1A1F38 0%, #0C0E18 52%, #07080F 100%);">
+                  <div class="ft-bili-float relative flex items-center justify-center">
+                    <div class="absolute inset-0 -m-6 rounded-full blur-2xl opacity-45" style="background: radial-gradient(circle, rgba(129,140,248,0.45) 0%, rgba(232,121,249,0.22) 45%, rgba(56,189,248,0) 75%);"></div>
+                    <svg class="relative" width="108" height="86" viewBox="0 0 108 86" fill="none" xmlns="http://www.w3.org/2000/svg" aria-hidden="true">
                       <defs>
-                        <linearGradient id="btBumperGem" x1="28" y1="22" x2="60" y2="54" gradientUnits="userSpaceOnUse">
+                        <linearGradient id="btScreenBg" x1="16" y1="22" x2="92" y2="72" gradientUnits="userSpaceOnUse">
+                          <stop offset="0%" stop-color="#1E2440"/>
+                          <stop offset="55%" stop-color="#13172B"/>
+                          <stop offset="100%" stop-color="#0E1120"/>
+                        </linearGradient>
+                        <linearGradient id="btFrameRim" x1="14" y1="20" x2="94" y2="74" gradientUnits="userSpaceOnUse">
+                          <stop offset="0%" stop-color="#E2E8FF" stop-opacity="0.72"/>
+                          <stop offset="48%" stop-color="#9BA8E8" stop-opacity="0.34"/>
+                          <stop offset="100%" stop-color="#FFFFFF" stop-opacity="0.16"/>
+                        </linearGradient>
+                        <linearGradient id="btBumperGem" x1="38" y1="30" x2="70" y2="62" gradientUnits="userSpaceOnUse">
                           <stop offset="0%" stop-color="#38BDF8"/>
-                          <stop offset="30%" stop-color="#818CF8"/>
-                          <stop offset="56%" stop-color="#E879F9"/>
-                          <stop offset="82%" stop-color="#FBBF24"/>
+                          <stop offset="32%" stop-color="#818CF8"/>
+                          <stop offset="60%" stop-color="#E879F9"/>
+                          <stop offset="85%" stop-color="#FBBF24"/>
                           <stop offset="100%" stop-color="#34D399"/>
                         </linearGradient>
+                        <linearGradient id="btGlassSheen" x1="20" y1="22" x2="64" y2="62" gradientUnits="userSpaceOnUse">
+                          <stop offset="0%" stop-color="#FFFFFF" stop-opacity="0.32"/>
+                          <stop offset="100%" stop-color="#FFFFFF" stop-opacity="0"/>
+                        </linearGradient>
+                        <clipPath id="btScreenClip">
+                          <rect x="20" y="26" width="68" height="44" rx="11"/>
+                        </clipPath>
                       </defs>
-                      <!-- Cute mini TV antennae -->
-                      <path d="M29 10 L40 20 M59 10 L48 20" stroke="#E5E7F5" stroke-width="3.4" stroke-linecap="round"/>
-                      <!-- Mini TV rounded shell -->
-                      <rect x="14" y="20" width="60" height="40" rx="12" fill="#171A26" stroke="#E5E7F5" stroke-width="3.4"/>
-                      <!-- Pulsing Gemini 7-color 4-point sparkle inside screen -->
-                      <g class="ft-bili-star">
-                        <path d="M44 26 C44 35 49 40 58 40 C49 40 44 45 44 54 C44 45 39 40 30 40 C39 40 44 35 44 26 Z" fill="url(#btBumperGem)"/>
-                        <circle cx="44" cy="40" r="3" fill="#FFFFFF" fill-opacity="0.88"/>
+                      <!-- Slim tapered antennae with glowing tips -->
+                      <path d="M36 9 L47 21 M72 9 L61 21" stroke="url(#btFrameRim)" stroke-width="2.4" stroke-linecap="round"/>
+                      <circle cx="36" cy="9" r="2.6" fill="#38BDF8" fill-opacity="0.9"/>
+                      <circle cx="72" cy="9" r="2.6" fill="#E879F9" fill-opacity="0.9"/>
+                      <!-- Subtle floating shadow & outer sleek bezel -->
+                      <ellipse cx="54" cy="79" rx="30" ry="3.5" fill="#000000" fill-opacity="0.45"/>
+                      <rect x="14" y="20" width="80" height="56" rx="16" fill="#171B2E" stroke="url(#btFrameRim)" stroke-width="1.6"/>
+                      <!-- Deep starry glass screen -->
+                      <rect x="20" y="26" width="68" height="44" rx="11" fill="url(#btScreenBg)" stroke="#FFFFFF" stroke-opacity="0.08" stroke-width="1"/>
+                      <g clip-path="url(#btScreenClip)">
+                        <!-- Diagonal glass sheen -->
+                        <path class="ft-bumper-sheen" d="M12 58 L54 16 L70 16 L24 68 Z" fill="url(#btGlassSheen)"/>
+                        <!-- Subtle ambient dust stars -->
+                        <circle cx="32" cy="36" r="1.2" fill="#E0E7FF" fill-opacity="0.55"/>
+                        <circle cx="76" cy="35" r="1" fill="#BAE6FD" fill-opacity="0.5"/>
+                        <circle cx="74" cy="60" r="1.3" fill="#FDE68A" fill-opacity="0.45"/>
+                        <!-- Soft halo under center star -->
+                        <circle cx="54" cy="48" r="14" fill="url(#btBumperGem)" fill-opacity="0.22"/>
+                        <!-- Orbiting tiny companion sparkle -->
+                        <g class="ft-bumper-orbit">
+                          <circle cx="71" cy="46" r="2" fill="#E0E7FF" fill-opacity="0.9"/>
+                        </g>
+                        <!-- Main Gemini 7-color 4-point sparkle -->
+                        <g class="ft-bili-star">
+                          <path d="M54 33 C54 42.5 59.5 48 69 48 C59.5 48 54 53.5 54 63 C54 53.5 48.5 48 39 48 C48.5 48 54 42.5 54 33 Z" fill="url(#btBumperGem)"/>
+                          <circle cx="54" cy="48" r="2.6" fill="#FFFFFF" fill-opacity="0.92"/>
+                        </g>
                       </g>
                     </svg>
                   </div>
-                  <div class="text-[14px] font-medium tracking-wide text-white/90">漏掉的课，补天帮你补回来</div>
-                  <div class="flex items-center gap-1.5" aria-hidden="true">
-                    <span class="ft-bili-dot w-1.5 h-1.5 rounded-full bg-[#38BDF8]" style="animation-delay: 0ms;"></span>
-                    <span class="ft-bili-dot w-1.5 h-1.5 rounded-full bg-[#C084FC]" style="animation-delay: 140ms;"></span>
-                    <span class="ft-bili-dot w-1.5 h-1.5 rounded-full bg-[#FBBF24]" style="animation-delay: 280ms;"></span>
+                  <div class="text-[13px] font-medium tracking-wider text-white/85">漏掉的课，补天帮你补回来</div>
+                  <div class="w-32 h-[3px] rounded-full bg-white/10 overflow-hidden" aria-hidden="true">
+                    <div class="ft-bumper-bar h-full w-12 rounded-full" style="background: linear-gradient(90deg, #38BDF8 0%, #818CF8 50%, #E879F9 100%);"></div>
                   </div>
                 </div>
 
@@ -2276,7 +2314,7 @@ export class PlayerController {
           sortedNotes.length === 0
             ? `<div class="py-12 text-center text-[12px] text-fg-muted space-y-1">
                 <div>还没有笔记</div>
-                <div class="text-fg-subtle">点击「截 PPT」保存带图笔记</div>
+                <div class="text-fg-subtle">点击顶部「截图」或按 S 保存带图笔记</div>
               </div>`
             : sortedNotes
                 .map(
@@ -3168,6 +3206,16 @@ export class PlayerController {
     } else if (e.key === ']') {
       this.setSpeed(nextSpeedStep(this.speed, 1));
       this.opts.onToast(`倍速 ${formatSpeed(this.speed)}`);
+    } else if (e.key.toLowerCase() === 's') {
+      e.preventDefault();
+      void this.capturePptScreenshot();
+    } else if (e.key.toLowerCase() === 'z') {
+      e.preventDefault();
+      if (this.zoom > 1.01 || this.cropMode !== 'off') {
+        this.resetZoomAndCrop();
+      } else {
+        this.startInteractiveCrop();
+      }
     } else if (e.key.toLowerCase() === 'f') {
       this.opts.onToggleFullscreen();
     }
@@ -3311,7 +3359,7 @@ export class PlayerController {
     }
     if (cropBtn) {
       cropBtn.className = this.toolbarPillClass(isActive);
-      cropBtn.title = isActive ? '点击或按 Esc 还原画面' : '框选任意区域放大（也可双指捏合缩放）';
+      cropBtn.title = isActive ? '点击或按 Z / Esc 还原画面' : '框选任意区域放大 (Z) · 按 Esc 还原';
       cropBtn.style.background = '';
     }
   }

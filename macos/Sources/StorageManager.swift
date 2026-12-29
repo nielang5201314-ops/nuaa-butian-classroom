@@ -365,6 +365,24 @@ final class StorageManager: NSObject, URLSessionDownloadDelegate {
         try FileManager.default.createDirectory(at: searchIndexDir, withIntermediateDirectories: true)
     }
 
+    func clearAllSearchIndices() -> Bool {
+        ioLock.lock()
+        defer { ioLock.unlock() }
+        let fm = FileManager.default
+        guard let files = try? fm.contentsOfDirectory(at: searchIndexDir, includingPropertiesForKeys: nil) else {
+            return true
+        }
+        var ok = true
+        for file in files where file.pathExtension.lowercased() == "json" {
+            do {
+                try fm.removeItem(at: file)
+            } catch {
+                ok = false
+            }
+        }
+        return ok
+    }
+
     // MARK: - Notes
     private func notesFile(for courId: String) -> URL {
         return notesDir.appendingPathComponent("\(Self.sanitizeToken(courId)).json")

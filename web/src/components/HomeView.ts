@@ -1143,7 +1143,7 @@ function renderNotesSection(props: HomeViewProps): string {
           ${icons.fileText(22)}
         </div>
         <div class="text-[14px] font-medium text-fg">${q ? `未找到包含「${escapeHtml(q)}」的笔记` : '还没有保存任何课堂笔记'}</div>
-        <p class="text-[12px] text-fg-muted">在播放页点击「截 PPT」或在右侧记一条笔记，这里会自动汇总全部课程的笔记方便复习整理。</p>
+        <p class="text-[12px] text-fg-muted">在播放页点击「截图」或在右侧记一条笔记，这里会自动汇总全部课程的笔记方便复习整理。</p>
       </div>
     `;
   }

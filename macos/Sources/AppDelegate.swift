@@ -169,6 +169,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKScriptMessageHandler
         let appMenu = NSMenu()
         appMenu.addItem(withTitle: "关于补天云课堂", action: #selector(NSApplication.orderFrontStandardAboutPanel(_:)), keyEquivalent: "")
         appMenu.addItem(.separator())
+        appMenu.addItem(withTitle: "设置...", action: #selector(menuOpenSettings), keyEquivalent: ",")
+        appMenu.addItem(.separator())
         appMenu.addItem(withTitle: "登录统一身份认证...", action: #selector(menuOpenLogin), keyEquivalent: "l")
         appMenu.addItem(.separator())
         appMenu.addItem(withTitle: "隐藏补天云课堂", action: #selector(NSApplication.hide(_:)), keyEquivalent: "h")
@@ -214,6 +216,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKScriptMessageHandler
         NSApp.windowsMenu = winMenu
     }
 
+    @objc private func menuOpenSettings() {
+        webView.evaluateJavaScript("window.__feitianNativeEvent && window.__feitianNativeEvent({type:'openSettings'});", completionHandler: nil)
+    }
     @objc private func menuOpenLogin() { openLoginWindow() }
     @objc private func menuReload() {
         webView.evaluateJavaScript("window.__feitianNativeEvent && window.__feitianNativeEvent({type:'reload'});", completionHandler: nil)

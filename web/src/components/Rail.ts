@@ -10,6 +10,7 @@ export interface RailProps {
   activeDownloads?: number;
   onSelectNav: (nav: NavSection) => void;
   onSetTheme: (mode: ThemeMode) => void;
+  onOpenSettings: () => void;
   onOpenAccount: () => void;
 }
 
@@ -65,6 +66,20 @@ export function renderRail(container: HTMLElement, props: RailProps): void {
       <!-- Bottom Pinned Controls -->
       <div class="flex flex-col items-center gap-2 w-full px-1.5">
         <button
+          id="railSettingsBtn"
+          type="button"
+          title="设置 (⌘,)"
+          class="ft-press w-full py-1.5 rounded-xl flex flex-col items-center gap-1 transition-colors ${
+            props.activeNav === 'settings'
+              ? 'bg-secondary-container text-primary'
+              : 'text-fg-muted hover:text-fg hover:bg-surface-high'
+          }"
+        >
+          ${icons.settings(17)}
+          <span class="text-[11px] leading-none">设置</span>
+        </button>
+
+        <button
           id="railDarkLightBtn"
           type="button"
           title="${isDark ? '当前为暗夜模式，点击切换浅色' : '当前为浅色模式，点击切换暗夜'}"
@@ -93,6 +108,7 @@ export function renderRail(container: HTMLElement, props: RailProps): void {
   container.querySelectorAll<HTMLButtonElement>('[data-nav]').forEach((btn) => {
     btn.addEventListener('click', () => props.onSelectNav(btn.dataset.nav as NavSection));
   });
+  container.querySelector('#railSettingsBtn')?.addEventListener('click', props.onOpenSettings);
   container.querySelector('#railDarkLightBtn')?.addEventListener('click', () => {
     props.onSetTheme(isDark ? 'light' : 'dark');
   });

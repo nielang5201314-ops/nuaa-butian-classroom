@@ -1,7 +1,7 @@
 export type ThemeMode = 'system' | 'dark' | 'light';
 export type ResolvedTheme = 'dark' | 'light';
 
-export type NavSection = 'courses' | 'history' | 'favorites' | 'notes' | 'offline';
+export type NavSection = 'courses' | 'history' | 'favorites' | 'notes' | 'offline' | 'settings';
 export type PlayerLayoutMode = 'pip' | 'split' | 'single';
 export type VideoFitMode = 'contain' | 'cover' | 'fill';
 export type EnhanceLevel = 'off' | 'text' | 'strong';
@@ -195,5 +195,6 @@ export interface AppPrefs {
   videoFit: VideoFitMode;
   enhanceLevel: EnhanceLevel;
   audioEnhance: boolean;
+  onboardingCompleted?: boolean;
   watchProgress: Record<string, WatchProgressEntry>; // keyed by courId
 }

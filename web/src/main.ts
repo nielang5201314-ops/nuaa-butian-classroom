@@ -14,6 +14,7 @@ import type {
 } from './types/api.ts';
 import {
   AuthRequiredError,
+  clearSearchIndex,
   clearSessionCache,
   createNote,
   DEFAULT_PREFS,
@@ -51,6 +52,7 @@ import {
 } from './services/api.ts';
 import { formatTranscriptAsSrt, formatTranscriptForCopy, safeFilename } from './utils/format.ts';
 import {
+  computeIndexStats,
   upsertLectureInIndex,
   type CourseKnowledgeIndex,
   type KnowledgeIndexingState,
@@ -75,6 +77,8 @@ import { postNative, themeController, themeModeLabel } from './services/theme.ts
 import { renderLoginGate } from './components/LoginGate.ts';
 import { renderRail } from './components/Rail.ts';
 import { renderHomeView, updateHomeMain } from './components/HomeView.ts';
+import { renderSettingsView, type SettingsViewProps } from './components/SettingsView.ts';
+import { openOnboardingModal } from './components/OnboardingModal.ts';
 import { PlayerController } from './components/PlayerView.ts';
 
 type Screen = 'loading' | 'login' | 'home' | 'player';
@@ -100,6 +104,7 @@ class FeitianApp {
   private knowledgeIndex: Record<string, CourseKnowledgeIndex> = {};
   private indexingState: KnowledgeIndexingState = { running: false, done: 0, total: 0 };
   private indexSeq = 0;
+  private onboardingShownThisSession = false;
   private homeLoading = false;
   private player: PlayerController | null = null;
   private activeCourId = '';
@@ -154,8 +159,17 @@ class FeitianApp {
         this.setTheme(ev.payload as AppPrefs['theme']);
       } else if (ev.type === 'reload') {
         void this.bootstrapSession();
+      } else if (ev.type === 'openSettings') {
+        this.openSettingsView();
       }
     };
+
+    window.addEventListener('keydown', (e) => {
+      if ((e.metaKey || e.ctrlKey) && e.key === ',') {
+        e.preventDefault();
+        this.openSettingsView();
+      }
+    });
 
     // URL query shortcut (?demo=1 for fast visual testing)
     const params = new URLSearchParams(window.location.search);
@@ -288,6 +302,7 @@ class FeitianApp {
         await this.loadCoursesForTerm(this.selectedTermId);
       }
       this.startOfflinePolling();
+      this.maybeShowFirstRunOnboarding();
     } catch (err) {
       if (err instanceof AuthRequiredError) {
         this.screen = 'login';
@@ -414,6 +429,7 @@ class FeitianApp {
               this.render();
             },
             onSetTheme: (mode) => this.setTheme(mode),
+            onOpenSettings: () => this.openSettingsView(),
             onOpenAccount: () => {
               if (this.isDemo) postNative({ type: 'openLogin' });
               else this.showAccountDialog();
@@ -1651,9 +1667,14 @@ class FeitianApp {
     const seq = ++this.indexSeq;
     const isSingleCourse = targetCourses.length === 1;
     const notifyHome = () => {
-      if (this.screen === 'home' && this.nav === 'courses') {
+      if (this.screen === 'home') {
         const homeSlot = this.homeLayer.querySelector<HTMLElement>('#homeSlot');
-        if (homeSlot) this.refreshHomeMainOnly(homeSlot);
+        if (!homeSlot) return;
+        if (this.nav === 'courses') {
+          this.refreshHomeMainOnly(homeSlot);
+        } else if (this.nav === 'settings') {
+          renderSettingsView(homeSlot, this.buildSettingsProps());
+        }
       }
     };
 
@@ -1805,6 +1826,7 @@ class FeitianApp {
           this.render();
         },
         onSetTheme: (mode) => this.setTheme(mode),
+        onOpenSettings: () => this.openSettingsView(),
         onOpenAccount: () => {
           if (this.isDemo) {
             postNative({ type: 'openLogin' });
@@ -1814,8 +1836,121 @@ class FeitianApp {
         },
       });
 
-      renderHomeView(homeSlot, this.buildHomeProps());
+      if (this.nav === 'settings') {
+        renderSettingsView(homeSlot, this.buildSettingsProps());
+      } else {
+        renderHomeView(homeSlot, this.buildHomeProps());
+      }
     }
+  }
+
+  private openSettingsView(): void {
+    if (this.screen === 'loading' || this.screen === 'login') return;
+    if (this.screen === 'player') {
+      this.screen = 'home';
+      this.nav = 'settings';
+      this.render();
+      this.showMiniPlayer();
+      return;
+    }
+    this.nav = 'settings';
+    this.searchQuery = '';
+    this.render();
+  }
+
+  private maybeShowFirstRunOnboarding(): void {
+    if (this.isDemo || this.prefs.onboardingCompleted || this.onboardingShownThisSession) return;
+    this.onboardingShownThisSession = true;
+    window.setTimeout(() => {
+      if (this.screen !== 'home' || this.prefs.onboardingCompleted) return;
+      this.openOnboarding();
+    }, 320);
+  }
+
+  private openOnboarding(): void {
+    const stats = computeIndexStats(this.courses, this.knowledgeIndex);
+    openOnboardingModal({
+      indexedLectures: stats.indexedLectures,
+      totalLectures: stats.totalLectures,
+      indexingRunning: this.indexingState.running,
+      isDemo: this.isDemo,
+      onStartIndexing: () => {
+        void this.buildKnowledgeIndexForCourses(this.courses);
+      },
+      onComplete: () => {
+        if (!this.prefs.onboardingCompleted) {
+          this.prefs.onboardingCompleted = true;
+          void savePrefs(this.prefs);
+        }
+      },
+    });
+  }
+
+  private buildSettingsProps(): SettingsViewProps {
+    const doneOffline = this.offlineRecords.filter((r) => r.status === 'done');
+    const offlineBytes = doneOffline.reduce((acc, r) => acc + (r.totalBytes || r.receivedBytes || 0), 0);
+    return {
+      prefs: this.prefs,
+      resolvedTheme: themeController.getResolved(),
+      user: this.user,
+      isDemo: this.isDemo,
+      indexStats: computeIndexStats(this.courses, this.knowledgeIndex),
+      indexingState: this.indexingState,
+      offlineCount: doneOffline.length,
+      offlineBytes,
+      notesCount: this.allNotes.length,
+      onSetTheme: (mode) => {
+        this.setTheme(mode);
+        if (this.screen === 'home' && this.nav === 'settings') {
+          const homeSlot = this.homeLayer.querySelector<HTMLElement>('#homeSlot');
+          if (homeSlot) renderSettingsView(homeSlot, this.buildSettingsProps());
+        }
+      },
+      onUpdatePrefs: (patch) => {
+        this.prefs = { ...this.prefs, ...patch };
+        void savePrefs(this.prefs);
+        if (this.screen === 'home' && this.nav === 'settings') {
+          const homeSlot = this.homeLayer.querySelector<HTMLElement>('#homeSlot');
+          if (homeSlot) renderSettingsView(homeSlot, this.buildSettingsProps());
+        }
+        this.toast('设置已保存');
+      },
+      onBuildAllKnowledgeIndex: () => {
+        void this.buildKnowledgeIndexForCourses(this.courses);
+      },
+      onClearKnowledgeIndex: () => {
+        void clearSearchIndex().then((ok) => {
+          if (ok) {
+            this.knowledgeIndex = {};
+            this.toast('已清空本地知识点索引');
+            const homeSlot = this.homeLayer.querySelector<HTMLElement>('#homeSlot');
+            if (homeSlot && this.nav === 'settings') {
+              renderSettingsView(homeSlot, this.buildSettingsProps());
+            }
+          } else {
+            this.toast('清空索引失败，请重试', 'error');
+          }
+        });
+      },
+      onOpenOfflineFolder: () => {
+        void openOfflineFolder().then((ok) => {
+          if (!ok) this.toast('无法打开缓存文件夹', 'warn');
+        });
+      },
+      onNavigateOffline: () => {
+        this.nav = 'offline';
+        this.searchQuery = '';
+        this.render();
+      },
+      onOpenOnboarding: () => this.openOnboarding(),
+      onRelogin: () => postNative({ type: 'openLogin' }),
+      onLogout: () => {
+        postNative({ type: 'logout' });
+        this.user = null;
+        this.screen = 'login';
+        this.render();
+      },
+    };
   }
 
   private showAccountDialog(): void {

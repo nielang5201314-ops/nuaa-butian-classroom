@@ -1,0 +1,347 @@
+import type {
+  AppPrefs,
+  EnhanceLevel,
+  PlayerLayoutMode,
+  ResolvedTheme,
+  ThemeMode,
+  UserInfo,
+  VideoFitMode,
+} from '../types/api.ts';
+import type { IndexStats, KnowledgeIndexingState } from '../services/knowledgeSearch.ts';
+import { escapeHtml, formatBytes } from '../utils/format.ts';
+import { icons } from './icons.ts';
+
+export interface SettingsViewProps {
+  prefs: AppPrefs;
+  resolvedTheme: ResolvedTheme;
+  user: UserInfo | null;
+  isDemo: boolean;
+  indexStats: IndexStats;
+  indexingState: KnowledgeIndexingState;
+  offlineCount: number;
+  offlineBytes: number;
+  notesCount: number;
+  onSetTheme: (mode: ThemeMode) => void;
+  onUpdatePrefs: (patch: Partial<AppPrefs>) => void;
+  onBuildAllKnowledgeIndex: () => void;
+  onClearKnowledgeIndex: () => void;
+  onOpenOfflineFolder: () => void;
+  onNavigateOffline: () => void;
+  onOpenOnboarding: () => void;
+  onRelogin: () => void;
+  onLogout: () => void;
+}
+
+const SPEED_OPTIONS = [0.75, 1.0, 1.25, 1.5, 1.75, 2.0];
+
+function pillBtn(active: boolean, dataAttr: string, label: string): string {
+  return `<button type="button" ${dataAttr} class="ft-press px-3 py-1.5 rounded-full text-[12px] font-medium transition-colors whitespace-nowrap ${
+    active
+      ? 'bg-secondary-container text-primary shadow-sm'
+      : 'bg-surface-low text-fg-muted hover:text-fg hover:bg-surface-high border border-hairline'
+  }">${escapeHtml(label)}</button>`;
+}
+
+function toggleRow(id: string, title: string, desc: string, checked: boolean): string {
+  return `
+    <div class="flex items-center justify-between gap-4 py-2.5">
+      <div class="min-w-0">
+        <div class="text-[13px] font-medium text-fg">${escapeHtml(title)}</div>
+        <div class="text-[12px] text-fg-muted">${escapeHtml(desc)}</div>
+      </div>
+      <button
+        id="${id}"
+        type="button"
+        role="switch"
+        aria-checked="${checked}"
+        class="relative w-10 h-6 rounded-full transition-colors shrink-0 ${checked ? 'bg-primary' : 'bg-surface-highest'}"
+      >
+        <span class="absolute top-0.5 left-0.5 w-5 h-5 rounded-full bg-white shadow transition-transform ${
+          checked ? 'translate-x-4' : 'translate-x-0'
+        }"></span>
+      </button>
+    </div>
+  `;
+}
+
+export function renderSettingsView(container: HTMLElement, props: SettingsViewProps): void {
+  const { prefs, indexStats, indexingState } = props;
+  const pct =
+    indexingState.running && indexingState.total > 0
+      ? Math.min(100, Math.round((indexingState.done / indexingState.total) * 100))
+      : 0;
+  const shortcuts: Array<[string, string]> = [
+    ['Space', '播放 / 暂停'],
+    ['← / →', '快退 / 快进 5 秒'],
+    ['[ / ]', '降低 / 提高倍速'],
+    ['S', '截图保存为带图笔记'],
+    ['Z', '自由缩放 / 还原画面'],
+    ['Esc', '退出缩放或关闭弹窗'],
+    ['Tab', '多机位主副屏互换'],
+    ['F', '切换全屏模式'],
+    ['⌘,', '打开设置'],
+  ];
+
+  container.innerHTML = `
+    <div class="flex-1 min-w-0 h-full flex flex-col bg-bg overflow-hidden">
+      <div class="h-[26px] shrink-0 mac-drag"></div>
+
+      <header class="h-[52px] shrink-0 px-6 flex items-center justify-between gap-4">
+        <div class="flex items-center gap-2.5">
+          <h1 class="text-[16px] font-semibold text-fg">设置</h1>
+          <span class="px-2 py-0.5 rounded-full text-[11px] bg-surface-container text-fg-subtle">补天云课堂 v2.18</span>
+        </div>
+      </header>
+
+      <main class="flex-1 min-h-0 overflow-y-auto ft-scroll px-6 pb-10 pt-1">
+        <div class="max-w-[780px] mx-auto space-y-4">
+          <!-- 1. 外观与主题 -->
+          <section class="rounded-2xl bg-surface-container border border-hairline p-5 space-y-3.5">
+            <div class="flex items-center gap-2 text-[14px] font-semibold text-fg">
+              ${props.resolvedTheme === 'dark' ? icons.moon(16) : icons.sun(16)}
+              <span>外观与主题</span>
+            </div>
+            <div class="flex flex-wrap items-center justify-between gap-3">
+              <div>
+                <div class="text-[13px] font-medium text-fg">界面配色模式</div>
+                <div class="text-[12px] text-fg-muted">支持跟随 macOS 系统外观自动切换</div>
+              </div>
+              <div class="inline-flex items-center gap-1 p-1 rounded-full bg-surface-low border border-hairline">
+                ${(
+                  [
+                    ['system', '跟随系统'],
+                    ['light', '极简浅色'],
+                    ['dark', '深邃暗夜'],
+                  ] as Array<[ThemeMode, string]>
+                )
+                  .map(([m, label]) =>
+                    `<button type="button" data-set-theme="${m}" class="ft-press px-3 py-1 rounded-full text-[12px] font-medium transition-colors whitespace-nowrap ${
+                      prefs.theme === m ? 'bg-secondary-container text-primary shadow-sm' : 'text-fg-muted hover:text-fg'
+                    }">${label}</button>`
+                  )
+                  .join('')}
+              </div>
+            </div>
+          </section>
+
+          <!-- 2. 默认播放偏好 -->
+          <section class="rounded-2xl bg-surface-container border border-hairline p-5 space-y-4">
+            <div class="flex items-center gap-2 text-[14px] font-semibold text-fg">
+              ${icons.playCircle(16)}
+              <span>默认播放偏好</span>
+            </div>
+
+            <div class="space-y-3">
+              <div class="flex flex-wrap items-center justify-between gap-3">
+                <span class="text-[13px] text-fg">默认倍速</span>
+                <div class="flex flex-wrap items-center gap-1.5">
+                  ${SPEED_OPTIONS.map((s) =>
+                    pillBtn(Math.abs(prefs.defaultSpeed - s) < 0.01, `data-set-speed="${s}"`, `${s.toFixed(s % 1 === 0 ? 1 : s === 1.5 ? 1 : 2)}x`)
+                  ).join('')}
+                </div>
+              </div>
+
+              <div class="flex flex-wrap items-center justify-between gap-3">
+                <span class="text-[13px] text-fg">默认画面布局</span>
+                <div class="flex items-center gap-1.5">
+                  ${(
+                    [
+                      ['pip', '画中画'],
+                      ['split', '分屏'],
+                      ['single', '单屏'],
+                    ] as Array<[PlayerLayoutMode, string]>
+                  )
+                    .map(([m, lbl]) => pillBtn(prefs.layoutMode === m, `data-set-layout="${m}"`, lbl))
+                    .join('')}
+                </div>
+              </div>
+
+              <div class="flex flex-wrap items-center justify-between gap-3">
+                <span class="text-[13px] text-fg">默认画面比例</span>
+                <div class="flex items-center gap-1.5">
+                  ${(
+                    [
+                      ['contain', '适应'],
+                      ['cover', '去黑边'],
+                      ['fill', '拉伸'],
+                    ] as Array<[VideoFitMode, string]>
+                  )
+                    .map(([m, lbl]) => pillBtn(prefs.videoFit === m, `data-set-fit="${m}"`, lbl))
+                    .join('')}
+                </div>
+              </div>
+
+              <div class="flex flex-wrap items-center justify-between gap-3">
+                <span class="text-[13px] text-fg">默认画面超分</span>
+                <div class="flex items-center gap-1.5">
+                  ${(
+                    [
+                      ['off', '关闭'],
+                      ['text', '清晰超分'],
+                      ['strong', '板书增强'],
+                    ] as Array<[EnhanceLevel, string]>
+                  )
+                    .map(([lv, lbl]) => pillBtn(prefs.enhanceLevel === lv, `data-set-enhance="${lv}"`, lbl))
+                    .join('')}
+                </div>
+              </div>
+            </div>
+
+            <div class="border-t border-hairline pt-2 divide-y divide-black/5 dark:divide-white/5">
+              ${toggleRow('setToggleSub', '默认开启 AI 字幕', '打开课程回放时自动在画面下方显示同步字幕', prefs.subtitleEnabled)}
+              ${toggleRow('setToggleAudioEnh', '默认开启人声增强', '柔和提升老师讲课人声，减少刺耳背景底噪', prefs.audioEnhance)}
+              ${toggleRow('setToggleSidebar', '默认展开右侧学习面板', '进入播放页时自动展开课次目录、字幕与笔记栏', prefs.sidebarOpen)}
+            </div>
+          </section>
+
+          <!-- 3. 知识点搜索索引 -->
+          <section class="rounded-2xl bg-surface-container border border-hairline p-5 space-y-3.5">
+            <div class="flex items-center justify-between gap-3 flex-wrap">
+              <div class="flex items-center gap-2 text-[14px] font-semibold text-fg">
+                ${icons.sparkles(16)}
+                <span>知识点搜索索引</span>
+              </div>
+              <span class="px-2.5 py-0.5 rounded-full text-[12px] bg-surface-high text-fg-muted tabular-nums">
+                已索引 ${indexStats.indexedLectures} / ${indexStats.totalLectures} 节 · ${indexStats.indexedCourses} / ${indexStats.totalCourses} 门课
+              </span>
+            </div>
+            <p class="text-[12px] text-fg-muted leading-relaxed">
+              索引仅保存在本机，用于首页和播放页快速检索知识点所在的课次与时间点。平时播放课程时也会自动增量收录。
+            </p>
+            ${
+              indexingState.running
+                ? `<div class="space-y-2">
+                    <div class="flex items-center justify-between text-[12px] text-primary tabular-nums">
+                      <span>正在索引 ${indexingState.done} / ${indexingState.total}${indexingState.currentCourseName ? ` · ${escapeHtml(indexingState.currentCourseName)}` : ''}</span>
+                      <span>${pct}%</span>
+                    </div>
+                    <div class="h-[4px] rounded-full overflow-hidden bg-surface-highest"><div class="h-full bg-primary transition-all duration-200" style="width:${pct}%;"></div></div>
+                  </div>`
+                : ''
+            }
+            <div class="flex flex-wrap items-center gap-2.5">
+              <button id="setBuildIdxBtn" type="button" ${indexingState.running ? 'disabled' : ''} class="ft-press inline-flex items-center gap-1.5 px-4 py-1.5 rounded-full bg-primary text-primary-fg text-[12px] font-semibold hover:opacity-90 disabled:opacity-45 disabled:cursor-not-allowed">
+                ${icons.refresh(13)}
+                <span>${indexStats.indexedLectures > 0 ? '更新全部课程索引' : '建立全部课程索引'}</span>
+              </button>
+              <button id="setClearIdxBtn" type="button" ${indexingState.running || indexStats.indexedLectures === 0 ? 'disabled' : ''} class="ft-press inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-full bg-surface-low border border-hairline text-danger text-[12px] font-medium hover:bg-surface-high disabled:opacity-40 disabled:cursor-not-allowed">
+                ${icons.trash(13)}
+                <span>清空本地索引</span>
+              </button>
+            </div>
+          </section>
+
+          <!-- 4. 本地存储与离线缓存 -->
+          <section class="rounded-2xl bg-surface-container border border-hairline p-5 space-y-3.5">
+            <div class="flex items-center gap-2 text-[14px] font-semibold text-fg">
+              ${icons.folder(16)}
+              <span>本地存储与离线缓存</span>
+            </div>
+            <div class="grid grid-cols-1 sm:grid-cols-3 gap-2.5 text-[12px]">
+              <div class="rounded-xl bg-surface-low border border-hairline px-3.5 py-2.5">
+                <div class="text-fg-subtle">已缓存课次</div>
+                <div class="text-[16px] font-semibold text-fg tabular-nums mt-0.5">${props.offlineCount} 节</div>
+              </div>
+              <div class="rounded-xl bg-surface-low border border-hairline px-3.5 py-2.5">
+                <div class="text-fg-subtle">缓存占用空间</div>
+                <div class="text-[16px] font-semibold text-fg tabular-nums mt-0.5">${formatBytes(props.offlineBytes)}</div>
+              </div>
+              <div class="rounded-xl bg-surface-low border border-hairline px-3.5 py-2.5">
+                <div class="text-fg-subtle">本地课堂笔记</div>
+                <div class="text-[16px] font-semibold text-fg tabular-nums mt-0.5">${props.notesCount} 条</div>
+              </div>
+            </div>
+            <div class="flex flex-wrap items-center gap-2.5">
+              <button id="setOpenFolderBtn" type="button" class="ft-press inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-full bg-surface-low border border-hairline text-fg text-[12px] font-medium hover:bg-surface-high">
+                ${icons.folder(13)}
+                <span>打开缓存文件夹</span>
+              </button>
+              <button id="setGoOfflineBtn" type="button" class="ft-press inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-full bg-surface-low border border-hairline text-fg-muted hover:text-fg text-[12px] font-medium hover:bg-surface-high">
+                ${icons.download(13)}
+                <span>前往离线缓存</span>
+              </button>
+            </div>
+          </section>
+
+          <!-- 5. 快捷键一览 -->
+          <section class="rounded-2xl bg-surface-container border border-hairline p-5 space-y-3.5">
+            <div class="flex items-center gap-2 text-[14px] font-semibold text-fg">
+              ${icons.keyboard(16)}
+              <span>快捷键一览</span>
+            </div>
+            <div class="grid grid-cols-1 sm:grid-cols-2 gap-x-8 gap-y-2 text-[12px]">
+              ${shortcuts
+                .map(
+                  ([key, desc]) => `
+                <div class="flex items-center justify-between gap-2 py-1 border-b border-black/5 dark:border-white/5">
+                  <span class="text-fg-muted">${escapeHtml(desc)}</span>
+                  <kbd class="px-2 py-0.5 rounded-md bg-surface-low border border-hairline text-fg font-mono text-[11px] font-medium whitespace-nowrap">${escapeHtml(key)}</kbd>
+                </div>`
+                )
+                .join('')}
+            </div>
+          </section>
+
+          <!-- 6. 关于与账号 -->
+          <section class="rounded-2xl bg-surface-container border border-hairline p-5 space-y-3.5">
+            <div class="flex flex-wrap items-center justify-between gap-3">
+              <div>
+                <div class="text-[14px] font-semibold text-fg">补天云课堂 · v2.18</div>
+                <div class="text-[12px] text-fg-muted mt-0.5">
+                  ${
+                    props.isDemo
+                      ? '当前处于演示模式，登录学校统一身份认证后可同步真实课程'
+                      : `${escapeHtml(props.user?.userName ?? '同学')} · ${escapeHtml(props.user?.orgaName ?? '南京航空航天大学')}`
+                  }
+                </div>
+              </div>
+              <div class="flex flex-wrap items-center gap-2">
+                <button id="setOnboardingBtn" type="button" class="ft-press px-3.5 py-1.5 rounded-full bg-surface-low border border-hairline text-fg text-[12px] font-medium hover:bg-surface-high">重新查看新手引导</button>
+                <button id="setReloginBtn" type="button" class="ft-press px-3.5 py-1.5 rounded-full bg-surface-low border border-hairline text-primary text-[12px] font-medium hover:bg-surface-high">${props.isDemo ? '登录账号' : '重新登录'}</button>
+                ${
+                  props.isDemo
+                    ? ''
+                    : `<button id="setLogoutBtn" type="button" class="ft-press px-3.5 py-1.5 rounded-full bg-surface-low border border-hairline text-danger text-[12px] font-medium hover:bg-surface-high">退出登录</button>`
+                }
+              </div>
+            </div>
+          </section>
+        </div>
+      </main>
+    </div>
+  `;
+
+  container.querySelectorAll<HTMLButtonElement>('[data-set-theme]').forEach((btn) => {
+    btn.addEventListener('click', () => props.onSetTheme(btn.dataset.setTheme as ThemeMode));
+  });
+  container.querySelectorAll<HTMLButtonElement>('[data-set-speed]').forEach((btn) => {
+    btn.addEventListener('click', () => props.onUpdatePrefs({ defaultSpeed: Number(btn.dataset.setSpeed) }));
+  });
+  container.querySelectorAll<HTMLButtonElement>('[data-set-layout]').forEach((btn) => {
+    btn.addEventListener('click', () => props.onUpdatePrefs({ layoutMode: btn.dataset.setLayout as PlayerLayoutMode }));
+  });
+  container.querySelectorAll<HTMLButtonElement>('[data-set-fit]').forEach((btn) => {
+    btn.addEventListener('click', () => props.onUpdatePrefs({ videoFit: btn.dataset.setFit as VideoFitMode }));
+  });
+  container.querySelectorAll<HTMLButtonElement>('[data-set-enhance]').forEach((btn) => {
+    btn.addEventListener('click', () => props.onUpdatePrefs({ enhanceLevel: btn.dataset.setEnhance as EnhanceLevel }));
+  });
+
+  container.querySelector('#setToggleSub')?.addEventListener('click', () => {
+    props.onUpdatePrefs({ subtitleEnabled: !prefs.subtitleEnabled });
+  });
+  container.querySelector('#setToggleAudioEnh')?.addEventListener('click', () => {
+    props.onUpdatePrefs({ audioEnhance: !prefs.audioEnhance });
+  });
+  container.querySelector('#setToggleSidebar')?.addEventListener('click', () => {
+    props.onUpdatePrefs({ sidebarOpen: !prefs.sidebarOpen });
+  });
+
+  container.querySelector('#setBuildIdxBtn')?.addEventListener('click', props.onBuildAllKnowledgeIndex);
+  container.querySelector('#setClearIdxBtn')?.addEventListener('click', props.onClearKnowledgeIndex);
+  container.querySelector('#setOpenFolderBtn')?.addEventListener('click', props.onOpenOfflineFolder);
+  container.querySelector('#setGoOfflineBtn')?.addEventListener('click', props.onNavigateOffline);
+  container.querySelector('#setOnboardingBtn')?.addEventListener('click', props.onOpenOnboarding);
+  container.querySelector('#setReloginBtn')?.addEventListener('click', props.onRelogin);
+  container.querySelector('#setLogoutBtn')?.addEventListener('click', props.onLogout);
+}
