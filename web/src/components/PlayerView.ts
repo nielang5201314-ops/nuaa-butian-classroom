@@ -7,7 +7,6 @@ import type {
   LectureItem,
   LectureNote,
   OfflineQuality,
-  OfflineRecord,
   OfflineViewMode,
   PlayerLayoutMode,
   PlayerSideTab,
@@ -78,7 +77,6 @@ export interface PlayerControllerOptions {
   progressMap: Record<string, WatchProgressEntry>;
   offlineLocalUrl?: string;
   offlineSecondaryUrl?: string;
-  offlineRecord?: OfflineRecord;
   cachedCourIds?: Set<string>;
   onBack: () => void;
   onSwitchLecture: (lecture: LectureItem) => void;
@@ -105,7 +103,6 @@ export interface PlayerControllerOptions {
   onExportPdf: (filename: string, notes: LectureNote[]) => Promise<void>;
   onExportSubtitles: (filename: string, content: string) => Promise<void>;
   onDownloadPdf: (file: CoursewareFile) => Promise<void>;
-  onOfflineDownload: (opts: { viewMode: OfflineViewMode; quality: OfflineQuality }) => Promise<void>;
   onBatchOfflineDownload: (lectures: LectureItem[], opts: { viewMode: OfflineViewMode; quality: OfflineQuality }) => Promise<void>;
   onBatchExportSubtitles: (lectures: LectureItem[], format: 'srt' | 'txt-time' | 'txt') => Promise<void>;
   onToast: (message: string, tone?: 'ok' | 'warn' | 'error') => void;
@@ -323,23 +320,6 @@ export class PlayerController {
     this.cachedCourIds = new Set(ids);
     if (this.sideTab === 'lectures' && !this.lectureBatchMode) {
       this.renderSidePanelContent();
-    }
-  }
-
-  public updateOfflineStatus(rec: OfflineRecord | undefined): void {
-    this.opts.offlineRecord = rec;
-    const btn = this.opts.container.querySelector<HTMLButtonElement>('#pOfflineBtn');
-    if (!btn) return;
-    if (this.opts.offlineLocalUrl || rec?.status === 'done') {
-      btn.innerHTML = `${icons.check(15)}<span>已离线缓存</span>`;
-      btn.className = this.actionPillClass(true);
-    } else if (rec?.status === 'downloading') {
-      const pct = Math.round((rec.progress || 0) * 100);
-      btn.innerHTML = `${icons.download(15)}<span class="tabular-nums">${escapeHtml(rec.stage || '缓存中')} ${pct}%</span>`;
-      btn.className = this.actionPillClass(true);
-    } else {
-      btn.innerHTML = `${icons.download(15)}<span>离线缓存</span>`;
-      btn.className = this.actionPillClass(false);
     }
   }
 
@@ -792,10 +772,6 @@ export class PlayerController {
                   ${icons.fileText(15)}
                   <span>课件</span>
                 </button>
-                <button id="pOfflineBtn" type="button" class="${this.actionPillClass()}">
-                  ${icons.download(15)}
-                  <span>离线缓存</span>
-                </button>
                 <button id="pFavBtn" type="button" class="${this.actionPillClass(this.opts.isLectureBookmarked)}">
                   ${icons.star(15, this.opts.isLectureBookmarked)}
                   <span>${this.opts.isLectureBookmarked ? '已收藏' : '收藏本节'}</span>
@@ -851,7 +827,6 @@ export class PlayerController {
     this.renderSidePanelContent();
     this.updateTimeDisplay();
     this.applyVideoFitAndEnhance();
-    this.updateOfflineStatus(this.opts.offlineRecord);
     this.bindEvents();
     this.bindPipDrag();
     this.bindSplitDrag();
@@ -1574,7 +1549,7 @@ export class PlayerController {
                   lectures.length > 0
                     ? `<button id="pLecBatchToggleBtn" type="button" class="ft-press inline-flex items-center gap-1 px-2.5 py-1 rounded-full text-[12px] font-medium bg-surface-container text-primary hover:bg-surface-high">
                         ${icons.download(12)}
-                        <span>批量下载</span>
+                        <span>下载</span>
                       </button>`
                     : ''
                 }`
@@ -2514,14 +2489,6 @@ export class PlayerController {
 
     c.querySelector('#pCoursewareBtn')?.addEventListener('click', () => this.showCoursewareModal());
 
-    c.querySelector('#pOfflineBtn')?.addEventListener('click', () => {
-      if (this.opts.offlineLocalUrl) {
-        this.opts.onToast('当前已在播放本地离线视频');
-        return;
-      }
-      this.openOfflineModal();
-    });
-
     // Right sidebar tabs
     c.querySelectorAll<HTMLButtonElement>('[data-side]').forEach((btn) => {
       btn.addEventListener('click', () => {
@@ -2909,99 +2876,6 @@ export class PlayerController {
     });
   }
 
-  private openOfflineModal(): void {
-    const isSingleStream = this.opts.detail.streams.length <= 1;
-    const hasPpt = this.opts.detail.streams.some((s) => s.role === 'ppt');
-    const hasTeacher = this.opts.detail.streams.some((s) => s.role === 'teacher');
-    let selectedView: OfflineViewMode = hasPpt ? 'ppt' : 'teacher';
-    let selectedQuality: OfflineQuality = 'original';
-
-    const renderViewBtn = (mode: OfflineViewMode, title: string, desc: string, disabled = false) => `
-      <button type="button" data-off-view="${mode}" ${disabled ? 'disabled' : ''} class="w-full text-left p-3 rounded-xl border transition-colors ${
-        disabled
-          ? 'opacity-40 cursor-not-allowed border-hairline bg-surface-high'
-          : selectedView === mode
-            ? 'border-primary bg-secondary-container'
-            : 'border-hairline bg-surface-high hover:border-outline-variant'
-      }">
-        <div class="text-[13px] font-medium text-fg">${title}</div>
-        <div class="text-[12px] text-fg-muted mt-0.5">${desc}</div>
-      </button>
-    `;
-
-    const renderQualBtn = (q: OfflineQuality, title: string, desc: string) => `
-      <button type="button" data-off-qual="${q}" class="p-2.5 rounded-xl border text-left transition-colors ${
-        selectedQuality === q
-          ? 'border-primary bg-secondary-container'
-          : 'border-hairline bg-surface-high hover:border-outline-variant'
-      }">
-        <div class="text-[13px] font-medium text-fg">${title}</div>
-        <div class="text-[12px] text-fg-muted mt-0.5">${desc}</div>
-      </button>
-    `;
-
-    const draw = () => {
-      this.openModal(
-        '离线缓存设置',
-        `<div class="space-y-4">
-          ${
-            !isSingleStream
-              ? `<div class="space-y-2">
-                  <div class="text-[12px] font-medium text-fg-muted">选择要缓存的画面</div>
-                  <div class="space-y-2">
-                    ${renderViewBtn('ppt', '仅 PPT（推荐 · 自动合成老师人声）', '只存清晰的 PPT 画面并保留完整讲课声音，最省硬盘空间', !hasPpt)}
-                    ${renderViewBtn('teacher', '仅教师 / 黑板', '适合以板书推演为主的数学/物理课', !hasTeacher)}
-                    ${renderViewBtn('dual', '双屏（PPT + 教师/黑板）', '同时保存两路视频，占用空间约翻倍', !(hasPpt && hasTeacher))}
-                  </div>
-                </div>`
-              : ''
-          }
-
-          <div class="space-y-2">
-            <div class="text-[12px] font-medium text-fg-muted">选择清晰度</div>
-            <div class="grid grid-cols-2 gap-2">
-              ${renderQualBtn('original', '原画（推荐）', '无损直存，下载最快，画质不降低')}
-              ${renderQualBtn('720p', '720P 均衡', '高效压缩，每节课约 300–450 MB')}
-              ${renderQualBtn('540p', '540P 省空间', '体积更小，每节课约 200–280 MB')}
-              ${renderQualBtn('480p', '480P 极小', '极端省空间，每节课约 150–200 MB')}
-            </div>
-          </div>
-
-          <div class="pt-2 flex items-center justify-end gap-2">
-            <button id="offCancelBtn" type="button" class="px-4 py-2 rounded-full text-[12px] font-medium text-fg-muted hover:bg-surface-high">取消</button>
-            <button id="offStartBtn" type="button" class="px-5 py-2 rounded-full bg-primary text-primary-fg text-[12px] font-semibold hover:opacity-90">开始缓存</button>
-          </div>
-        </div>`,
-        'offline'
-      );
-
-      const body = this.opts.container.querySelector('#pModalBody');
-      body?.querySelectorAll<HTMLButtonElement>('[data-off-view]').forEach((b) => {
-        b.addEventListener('click', () => {
-          selectedView = b.dataset.offView as OfflineViewMode;
-          draw();
-        });
-      });
-      body?.querySelectorAll<HTMLButtonElement>('[data-off-qual]').forEach((b) => {
-        b.addEventListener('click', () => {
-          selectedQuality = b.dataset.offQual as OfflineQuality;
-          draw();
-        });
-      });
-      body?.querySelector('#offCancelBtn')?.addEventListener('click', () => {
-        this.openModalKind = null;
-        this.opts.container.querySelector('#pModal')?.classList.add('hidden');
-      });
-      body?.querySelector('#offStartBtn')?.addEventListener('click', () => {
-        this.openModalKind = null;
-        this.opts.container.querySelector('#pModal')?.classList.add('hidden');
-        void this.opts.onOfflineDownload({ viewMode: selectedView, quality: selectedQuality });
-      });
-    };
-
-    draw();
-  }
-
   private openBatchOfflineModal(lectures: LectureItem[]): void {
     let selectedView: OfflineViewMode = 'ppt';
     let selectedQuality: OfflineQuality = 'original';
@@ -3031,7 +2905,7 @@ export class PlayerController {
 
     const draw = () => {
       this.openModal(
-        `批量离线缓存（已选 ${lectures.length} 节）`,
+        `离线缓存（已选 ${lectures.length} 节）`,
         `<div class="space-y-4">
           ${
             alreadyCachedCount > 0
@@ -3114,7 +2988,7 @@ export class PlayerController {
 
     const draw = () => {
       this.openModal(
-        `批量导出字幕（已选 ${lectures.length} 节）`,
+        `导出字幕（已选 ${lectures.length} 节）`,
         `<div class="space-y-4">
           <div class="text-[12px] text-fg-muted">将统一保存到一个新建文件夹中${noAiCount > 0 ? `（其中 ${noAiCount} 节未标注 AI 字幕，无字幕将自动跳过）` : ''}。</div>
           <div class="space-y-2">

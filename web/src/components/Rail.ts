@@ -17,9 +17,9 @@ export function renderRail(container: HTMLElement, props: RailProps): void {
   const navItems: Array<{ id: NavSection; label: string; icon: string }> = [
     { id: 'courses', label: '我的课程', icon: icons.grid(20) },
     { id: 'history', label: '观看历史', icon: icons.clock(20) },
-    { id: 'favorites', label: '收藏', icon: icons.star(20, props.activeNav === 'favorites') },
-    { id: 'notes', label: '笔记', icon: icons.fileText(20) },
-    { id: 'offline', label: '离线', icon: icons.download(20) },
+    { id: 'favorites', label: '我的收藏', icon: icons.star(20, props.activeNav === 'favorites') },
+    { id: 'notes', label: '我的笔记', icon: icons.fileText(20) },
+    { id: 'offline', label: '离线缓存', icon: icons.download(20) },
   ];
 
   const isDark = props.resolvedTheme === 'dark';

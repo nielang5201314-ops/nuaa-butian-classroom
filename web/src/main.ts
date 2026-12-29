@@ -367,9 +367,8 @@ class FeitianApp {
       if (!hadActive && this.nav !== 'offline') return;
       const next = await getOfflineRecords();
       this.offlineRecords = next;
-      // Update active player pill live
+      // Update cached badges live in lecture list
       if (this.player && this.activeCourId) {
-        this.player.updateOfflineStatus(next.find((r) => r.courId === this.activeCourId));
         this.player.updateCachedCourIds(new Set(next.filter((r) => r.status === 'done').map((r) => r.courId)));
       }
       // Update ONLY offline view or rail badge — NEVER destroy active search input!
@@ -685,7 +684,6 @@ class FeitianApp {
         this.prefs.favoriteLectures.some((f) => f.courId === this.activeCourId),
         this.prefs.favoriteLectures.find((f) => f.courId === this.activeCourId)?.remark || ''
       );
-      this.player.updateOfflineStatus(this.offlineRecords.find((r) => r.courId === this.activeCourId));
       return;
     }
 
@@ -863,7 +861,6 @@ class FeitianApp {
       progressMap: this.prefs.watchProgress,
       offlineLocalUrl,
       offlineSecondaryUrl,
-      offlineRecord: this.offlineRecords.find((r) => r.courId === detail.courId),
       cachedCourIds: new Set(this.offlineRecords.filter((r) => r.status === 'done').map((r) => r.courId)),
       onBack: () => {
         // Keep playback running inside Bilibili-style floating mini-player on Home!
@@ -994,52 +991,6 @@ class FeitianApp {
         const ok = await downloadPdfFile(file.url, file.name);
         this.toast(ok ? '课件已保存' : '课件下载失败或已取消', ok ? 'ok' : 'warn');
       },
-      onOfflineDownload: async ({ viewMode, quality }) => {
-        if (this.isDemo) {
-          this.toast(`演示模式：已模拟创建「${viewMode === 'ppt' ? '仅 PPT' : viewMode === 'teacher' ? '仅教师/黑板' : '双屏'} · ${quality.toUpperCase()}」缓存任务`);
-          return;
-        }
-        const pptStream = detail.streams.find((s) => s.role === 'ppt');
-        const teacherStream = detail.streams.find((s) => s.role === 'teacher');
-        const primaryUrl =
-          viewMode === 'teacher'
-            ? (teacherStream?.rawUrl || pptStream?.rawUrl || '')
-            : (pptStream?.rawUrl || teacherStream?.rawUrl || detail.streams[0]?.rawUrl || '');
-        const secondaryUrl = viewMode === 'dual' ? teacherStream?.rawUrl : undefined;
-        const teacherAudioUrl = viewMode === 'ppt' ? teacherStream?.rawUrl : undefined;
-
-        if (!primaryUrl) {
-          this.toast('未找到可缓存的视频地址', 'warn');
-          return;
-        }
-        const rec = await startOfflineDownload({
-          courId: detail.courId,
-          teclId: course.teclId,
-          courseName: detail.subjName || course.subjName,
-          lectureTitle: detail.title,
-          teacherName: detail.teacherName || course.teacNames,
-          primaryUrl,
-          secondaryUrl,
-          teacherAudioUrl,
-          viewMode,
-          quality,
-        });
-        if (rec) {
-          this.offlineRecords = [rec, ...this.offlineRecords.filter((r) => r.courId !== rec.courId)];
-          this.player?.updateOfflineStatus(rec);
-          this.toast('已加入离线缓存队列，正在后台下载', 'ok', {
-            label: '查看离线进度 →',
-            onClick: () => {
-              this.nav = 'offline';
-              this.screen = 'home';
-              this.render();
-              this.showMiniPlayer();
-            },
-          });
-        } else {
-          this.toast('启动离线下载失败', 'error');
-        }
-      },
       onBatchOfflineDownload: async (lectures, { viewMode, quality }) => {
         if (this.isDemo) {
           this.toast(`演示模式：已模拟将 ${lectures.length} 节课加入下载队列`);
@@ -1105,9 +1056,6 @@ class FeitianApp {
 
         this.toast(`正在加入 ${pending.length} 节下载队列...`, 'ok');
         await Promise.all(Array.from({ length: Math.min(concurrency, pending.length) }, () => worker()));
-        if (this.player && this.activeCourId) {
-          this.player.updateOfflineStatus(this.offlineRecords.find((r) => r.courId === this.activeCourId));
-        }
         const skipped = lectures.length - pending.length;
         const msg =
           queued > 0
