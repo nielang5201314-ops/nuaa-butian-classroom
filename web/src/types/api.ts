@@ -3,6 +3,8 @@ export type ResolvedTheme = 'dark' | 'light';
 
 export type NavSection = 'courses' | 'history' | 'favorites' | 'offline';
 export type PlayerLayoutMode = 'pip' | 'split' | 'single';
+export type VideoFitMode = 'contain' | 'cover' | 'fill';
+export type EnhanceLevel = 'off' | 'text' | 'strong';
 export type StreamRole = 'ppt' | 'teacher' | 'room';
 export type PlayerSideTab = 'lectures' | 'transcript' | 'notes';
 export type OfflineViewMode = 'ppt' | 'teacher' | 'dual';
@@ -162,5 +164,7 @@ export interface AppPrefs {
   subtitleEnabled: boolean;
   sidebarOpen: boolean;
   layoutMode: PlayerLayoutMode;
+  videoFit: VideoFitMode;
+  enhanceLevel: EnhanceLevel;
   watchProgress: Record<string, WatchProgressEntry>; // keyed by courId
 }

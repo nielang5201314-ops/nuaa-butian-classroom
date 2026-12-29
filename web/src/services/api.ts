@@ -61,8 +61,32 @@ export const DEFAULT_PREFS: AppPrefs = {
   subtitleEnabled: true,
   sidebarOpen: true,
   layoutMode: 'pip',
+  videoFit: 'contain',
+  enhanceLevel: 'off',
   watchProgress: {},
 };
+
+// Lightweight 10-minute in-memory API cache for instant lecture switching
+const sessionCache = new Map<string, { expires: number; value: unknown }>();
+const CACHE_TTL_MS = 10 * 60 * 1000;
+
+export function clearSessionCache(): void {
+  sessionCache.clear();
+}
+
+function getCached<T>(key: string): T | undefined {
+  const entry = sessionCache.get(key);
+  if (!entry) return undefined;
+  if (Date.now() > entry.expires) {
+    sessionCache.delete(key);
+    return undefined;
+  }
+  return entry.value as T;
+}
+
+function setCached(key: string, value: unknown): void {
+  sessionCache.set(key, { expires: Date.now() + CACHE_TTL_MS, value });
+}
 
 function unwrapPayload<T>(raw: unknown): T | null {
   if (raw == null || typeof raw !== 'object') return raw as T;
@@ -246,6 +270,10 @@ export async function getLastPlayCourId(teclId: string): Promise<string | null> 
 }
 
 export async function getLectures(teclId: string): Promise<LectureItem[]> {
+  const cacheKey = `lectures:${teclId}`;
+  const cached = getCached<LectureItem[]>(cacheKey);
+  if (cached) return cached;
+
   const params = new URLSearchParams({
     'page.pageIndex': '1',
     'page.pageSize': '1000',
@@ -258,7 +286,7 @@ export async function getLectures(teclId: string): Promise<LectureItem[]> {
   const page = unwrapPayload<{ records?: Array<Record<string, unknown>> }>(raw);
   const records = Array.isArray(page?.records) ? page.records : [];
 
-  return records.map((r, idx) => {
+  const result = records.map((r, idx) => {
     const begin = String(r.courBeginTime ?? '');
     const end = String(r.courEndTime ?? '');
     let durationSec = 0;
@@ -290,9 +318,15 @@ export async function getLectures(teclId: string): Promise<LectureItem[]> {
       hasPpt: Number(r.coursePptSliceStatus ?? 0) > 0,
     };
   });
+  setCached(cacheKey, result);
+  return result;
 }
 
 export async function getVodDetail(courId: string, fallbackTeacher = ''): Promise<VodDetail> {
+  const cacheKey = `vod:${courId}`;
+  const cached = getCached<VodDetail>(cacheKey);
+  if (cached) return cached;
+
   const raw = await fetchJson<unknown>(`/api/v1/course_vod_urls_new?courseId=${encodeURIComponent(courId)}`);
   const d = unwrapPayload<Record<string, unknown>>(raw);
   if (!d) throw new Error('未获取到视频流信息');
@@ -335,7 +369,7 @@ export async function getVodDetail(courId: string, fallbackTeacher = ''): Promis
   const beginTime = String(d.courBeginTime ?? '');
   const clroName = String(d.classRoomName ?? '');
   const letiNumber = Number(d.letiNumber ?? 0);
-  return {
+  const result: VodDetail = {
     courId: String(d.id ?? courId),
     subjName,
     title: formatLectureTitle(
@@ -354,16 +388,21 @@ export async function getVodDetail(courId: string, fallbackTeacher = ''): Promis
     hasAiTranscript: Boolean(d.coureseTransferFlag ?? d.courTransferFlag),
     streams,
   };
+  setCached(cacheKey, result);
+  return result;
 }
 
 export async function getTranscript(courId: string): Promise<TranscriptLine[]> {
+  const cacheKey = `tr:${courId}`;
+  const cached = getCached<TranscriptLine[]>(cacheKey);
+  if (cached) return cached;
   try {
     const raw = await fetchJson<unknown>(
       `/api/v1/course/ai/translate/${encodeURIComponent(courId)}?useOriginal=true`
     );
     const d = unwrapPayload<{ afterAssemblyList?: Array<Record<string, unknown>> }>(raw);
     const list = Array.isArray(d?.afterAssemblyList) ? d.afterAssemblyList : [];
-    return list
+    const result = list
       .map((item) => {
         const bgMs = Number(item.bg ?? 0);
         const edMs = Number(item.ed ?? bgMs + 3000);
@@ -371,12 +410,17 @@ export async function getTranscript(courId: string): Promise<TranscriptLine[]> {
         return { bgMs, edMs, timeSec: bgMs / 1000, text };
       })
       .filter((line) => line.text.length > 0);
+    setCached(cacheKey, result);
+    return result;
   } catch {
     return [];
   }
 }
 
 export async function getHeatmap(courId: string): Promise<HeatmapPoint[]> {
+  const cacheKey = `hm:${courId}`;
+  const cached = getCached<HeatmapPoint[]>(cacheKey);
+  if (cached) return cached;
   try {
     const raw = await fetchJson<unknown>('/api/v1/data/getHeatmap', {
       method: 'POST',
@@ -385,7 +429,7 @@ export async function getHeatmap(courId: string): Promise<HeatmapPoint[]> {
     const list = unwrapPayload<Array<Record<string, unknown>>>(raw);
     if (!Array.isArray(list) || list.length === 0) return [];
     const maxCount = Math.max(1, ...list.map((p) => Number(p.count ?? 0)));
-    return list.map((p) => {
+    const result = list.map((p) => {
       const count = Number(p.count ?? 0);
       return {
         timeSec: Number(p.time ?? 0),
@@ -393,21 +437,26 @@ export async function getHeatmap(courId: string): Promise<HeatmapPoint[]> {
         norm: Math.min(1, count / maxCount),
       };
     });
+    setCached(cacheKey, result);
+    return result;
   } catch {
     return [];
   }
 }
 
 export async function getAiSummary(courId: string): Promise<SummarySection[]> {
+  const cacheKey = `sum:${courId}`;
+  const cached = getCached<SummarySection[]>(cacheKey);
+  if (cached) return cached;
   try {
     const raw = await fetchJson<unknown>(`/api/v1/course/ai/textSummary/${encodeURIComponent(courId)}`);
     const d = unwrapPayload<unknown>(raw);
     if (!d) return [];
+    let result: SummarySection[] = [];
     if (typeof d === 'string' && d.trim()) {
-      return [{ title: 'AI 课程总结', content: d.trim() }];
-    }
-    if (Array.isArray(d)) {
-      return d
+      result = [{ title: 'AI 课程总结', content: d.trim() }];
+    } else if (Array.isArray(d)) {
+      result = d
         .map((item) => {
           const obj = item as Record<string, unknown>;
           return {
@@ -417,13 +466,15 @@ export async function getAiSummary(courId: string): Promise<SummarySection[]> {
           };
         })
         .filter((s) => s.content.trim().length > 0);
+    } else {
+      const obj = d as Record<string, unknown>;
+      const summaryText = String(obj.summary ?? obj.textSummary ?? obj.content ?? '');
+      if (summaryText.trim()) {
+        result = [{ title: 'AI 课程总结', content: summaryText.trim() }];
+      }
     }
-    const obj = d as Record<string, unknown>;
-    const summaryText = String(obj.summary ?? obj.textSummary ?? obj.content ?? '');
-    if (summaryText.trim()) {
-      return [{ title: 'AI 课程总结', content: summaryText.trim() }];
-    }
-    return [];
+    setCached(cacheKey, result);
+    return result;
   } catch {
     return [];
   }

@@ -1,4 +1,5 @@
 import type { ResolvedTheme } from '../types/api.ts';
+import { escapeHtml } from '../utils/format.ts';
 
 interface Palette {
   bg1: string;
@@ -7,102 +8,163 @@ interface Palette {
   strokeSoft: string;
   node: string;
   glow: string;
+  title: string;
+  sub: string;
 }
 
 const DARK_PALETTES: Palette[] = [
-  { bg1: '#1d2747', bg2: '#14192a', stroke: '#9db1f0', strokeSoft: 'rgba(157,177,240,0.3)', node: '#dde5ff', glow: 'rgba(130,154,230,0.16)' },
-  { bg1: '#14333d', bg2: '#101f26', stroke: '#7ec4cf', strokeSoft: 'rgba(126,196,207,0.28)', node: '#d7f3f7', glow: 'rgba(94,185,201,0.14)' },
-  { bg1: '#2a1f42', bg2: '#171326', stroke: '#c6a8e8', strokeSoft: 'rgba(198,168,232,0.28)', node: '#f1e7fd', glow: 'rgba(176,140,224,0.14)' },
-  { bg1: '#142f26', bg2: '#101d19', stroke: '#86c8ad', strokeSoft: 'rgba(134,200,173,0.28)', node: '#dcf5ea', glow: 'rgba(104,188,155,0.14)' },
-  { bg1: '#31261b', bg2: '#1c1611', stroke: '#d2b48c', strokeSoft: 'rgba(210,180,140,0.26)', node: '#f3e5d0', glow: 'rgba(210,170,120,0.12)' },
-  { bg1: '#1c2438', bg2: '#121622', stroke: '#9eb6db', strokeSoft: 'rgba(158,182,219,0.28)', node: '#e0ebfb', glow: 'rgba(130,165,220,0.14)' },
+  { bg1: '#1a2238', bg2: '#121521', stroke: '#8ea4e8', strokeSoft: 'rgba(142,164,232,0.22)', node: '#c9d5fa', glow: 'rgba(130,154,230,0.12)', title: '#eef1fb', sub: '#9aa4c4' },
+  { bg1: '#132a32', bg2: '#0f1a20', stroke: '#72b8c4', strokeSoft: 'rgba(114,184,196,0.22)', node: '#c8ecf2', glow: 'rgba(94,185,201,0.12)', title: '#eaf6f8', sub: '#8fb4bc' },
+  { bg1: '#241b36', bg2: '#151220', stroke: '#b89ce0', strokeSoft: 'rgba(184,156,224,0.22)', node: '#e4d8f8', glow: 'rgba(176,140,224,0.11)', title: '#f2ecf9', sub: '#ab9cc0' },
+  { bg1: '#142922', bg2: '#0f1a16', stroke: '#78be9e', strokeSoft: 'rgba(120,190,158,0.22)', node: '#cdeee0', glow: 'rgba(104,188,155,0.11)', title: '#eaf5f0', sub: '#8fb3a2' },
+  { bg1: '#2b2219', bg2: '#181410', stroke: '#c7a67d', strokeSoft: 'rgba(199,166,125,0.22)', node: '#ecd8be', glow: 'rgba(210,170,120,0.10)', title: '#f5efe7', sub: '#b4a18a' },
+  { bg1: '#1b2230', bg2: '#12151e', stroke: '#92aad0', strokeSoft: 'rgba(146,170,208,0.22)', node: '#d2dff5', glow: 'rgba(130,165,220,0.11)', title: '#edf1f8', sub: '#97a4bc' },
 ];
 
 const LIGHT_PALETTES: Palette[] = [
-  { bg1: '#e6ecfa', bg2: '#d9e2f6', stroke: '#4d5d8e', strokeSoft: 'rgba(77,93,142,0.32)', node: '#313f6e', glow: 'rgba(81,93,140,0.10)' },
-  { bg1: '#deeff0', bg2: '#d2e8ea', stroke: '#3f7680', strokeSoft: 'rgba(63,118,128,0.30)', node: '#25525a', glow: 'rgba(63,118,128,0.09)' },
-  { bg1: '#ece6f5', bg2: '#e2daf0', stroke: '#6c568c', strokeSoft: 'rgba(108,86,140,0.30)', node: '#493664', glow: 'rgba(108,86,140,0.09)' },
-  { bg1: '#deeee6', bg2: '#d2e6dc', stroke: '#3c715e', strokeSoft: 'rgba(60,113,94,0.30)', node: '#234c3d', glow: 'rgba(60,113,94,0.09)' },
-  { bg1: '#f0e7dc', bg2: '#e6dbce', stroke: '#826a52', strokeSoft: 'rgba(130,106,82,0.30)', node: '#574432', glow: 'rgba(130,106,82,0.09)' },
-  { bg1: '#e4eaf3', bg2: '#d7dfec', stroke: '#4c5f7d', strokeSoft: 'rgba(76,95,125,0.32)', node: '#2d3b52', glow: 'rgba(76,95,125,0.09)' },
+  { bg1: '#edf1fb', bg2: '#e1e8f7', stroke: '#4d5d8e', strokeSoft: 'rgba(77,93,142,0.18)', node: '#3a4978', glow: 'rgba(81,93,140,0.08)', title: '#1e253b', sub: '#5a6484' },
+  { bg1: '#e6f3f4', bg2: '#d8eaec', stroke: '#3a727c', strokeSoft: 'rgba(58,114,124,0.18)', node: '#2a5a63', glow: 'rgba(63,118,128,0.08)', title: '#182f34', sub: '#4d6f76' },
+  { bg1: '#f1ecf8', bg2: '#e7e0f2', stroke: '#6c568c', strokeSoft: 'rgba(108,86,140,0.18)', node: '#503d6e', glow: 'rgba(108,86,140,0.08)', title: '#281f38', sub: '#695c80' },
+  { bg1: '#e7f2ec', bg2: '#daeae2', stroke: '#3b705c', strokeSoft: 'rgba(59,112,92,0.18)', node: '#295444', glow: 'rgba(60,113,94,0.08)', title: '#192d25', sub: '#4f6d61' },
+  { bg1: '#f4eee6', bg2: '#ebe2d7', stroke: '#826a52', strokeSoft: 'rgba(130,106,82,0.18)', node: '#5f4b37', glow: 'rgba(130,106,82,0.08)', title: '#30261d', sub: '#71604e' },
+  { bg1: '#eaeff6', bg2: '#dee5f0', stroke: '#4c5f7d', strokeSoft: 'rgba(76,95,125,0.18)', node: '#364660', glow: 'rgba(76,95,125,0.08)', title: '#1f2836', sub: '#58677f' },
 ];
 
+function wrapCoverTitle(title: string, maxPerLine = 9): string[] {
+  const clean = (title || '').trim();
+  if (!clean) return ['课程回放'];
+  if (clean.length <= maxPerLine) return [clean];
+  // Split nicely around half
+  if (clean.length <= maxPerLine * 2) {
+    const mid = Math.ceil(clean.length / 2);
+    // Avoid splitting right before closing bracket/number awkwardly
+    return [clean.slice(0, mid), clean.slice(mid)];
+  }
+  return [clean.slice(0, maxPerLine), `${clean.slice(maxPerLine, maxPerLine * 2 - 1)}…`];
+}
+
 /**
- * Generates deterministic, minimal academic geometric SVG covers inspired by UI 2.0.
- * Zero duplicated course title text inside covers!
+ * Generates refined, theme-linked editorial academic covers WITH crisp course typography.
+ * Dynamically adapts colors for Dark & Light modes — replacing the website's harsh purple planet covers.
  */
-export function renderCourseCover(seed: number, theme: ResolvedTheme): string {
+export function renderCourseCover(
+  seed: number,
+  theme: ResolvedTheme,
+  title = '',
+  subtitle = '',
+  compact = false
+): string {
   const variant = Math.abs(seed) % 6;
   const p = (theme === 'dark' ? DARK_PALETTES : LIGHT_PALETTES)[variant];
-  const gid = `ftg_${variant}_${theme}_${Math.abs(seed) % 97}`;
+  const gid = `ftg_${variant}_${theme}_${Math.abs(seed) % 97}_${compact ? 's' : 'l'}`;
 
+  // Place subtle vector motif toward the right side so typography on the left breathes cleanly
   let art = '';
   switch (variant) {
     case 0: // Neural graph
       art = `
-        <circle cx="290" cy="100" r="88" fill="${p.glow}"/>
-        <g stroke="${p.strokeSoft}" stroke-width="1.4">
-          <line x1="72" y1="62" x2="178" y2="42"/><line x1="72" y1="62" x2="178" y2="112"/><line x1="72" y1="62" x2="178" y2="182"/>
-          <line x1="72" y1="162" x2="178" y2="42"/><line x1="72" y1="162" x2="178" y2="112"/><line x1="72" y1="162" x2="178" y2="182"/>
-          <line x1="178" y1="42" x2="296" y2="86"/><line x1="178" y1="112" x2="296" y2="86"/><line x1="178" y1="112" x2="296" y2="148"/>
-          <line x1="178" y1="182" x2="296" y2="148"/>
-        </g>
-        <g fill="${p.node}">
-          <circle cx="72" cy="62" r="5.5"/><circle cx="72" cy="162" r="5.5"/>
-          <circle cx="178" cy="42" r="5.5"/><circle cx="178" cy="112" r="6"/><circle cx="178" cy="182" r="5.5"/>
-          <circle cx="296" cy="86" r="7"/><circle cx="296" cy="148" r="6" opacity="0.72"/>
+        <g transform="translate(150, 0)" opacity="0.88">
+          <circle cx="155" cy="95" r="78" fill="${p.glow}"/>
+          <g stroke="${p.strokeSoft}" stroke-width="1.3">
+            <line x1="65" y1="62" x2="145" y2="42"/><line x1="65" y1="62" x2="145" y2="112"/><line x1="65" y1="62" x2="145" y2="180"/>
+            <line x1="65" y1="158" x2="145" y2="42"/><line x1="65" y1="158" x2="145" y2="112"/><line x1="65" y1="158" x2="145" y2="180"/>
+            <line x1="145" y1="42" x2="225" y2="86"/><line x1="145" y1="112" x2="225" y2="86"/><line x1="145" y1="112" x2="225" y2="148"/>
+          </g>
+          <g fill="${p.node}">
+            <circle cx="65" cy="62" r="4"/><circle cx="65" cy="158" r="4"/>
+            <circle cx="145" cy="42" r="4"/><circle cx="145" cy="112" r="4.8"/><circle cx="145" cy="180" r="4"/>
+            <circle cx="225" cy="86" r="5.5"/><circle cx="225" cy="148" r="4.5" opacity="0.65"/>
+          </g>
         </g>
       `;
       break;
     case 1: // Airfoil streamlines
       art = `
-        <g fill="none" stroke="${p.strokeSoft}" stroke-width="1.6">
-          <path d="M18 58 C 110 56, 155 44, 210 46 C 265 48, 315 56, 382 54"/>
-          <path d="M18 86 C 110 86, 150 66, 204 68 C 260 70, 310 86, 382 86"/>
-          <path d="M18 142 C 110 142, 150 156, 204 154 C 260 152, 310 140, 382 140"/>
-          <path d="M18 170 C 110 168, 155 178, 210 176 C 265 174, 315 166, 382 168"/>
+        <g transform="translate(90, 6)" opacity="0.85">
+          <g fill="none" stroke="${p.strokeSoft}" stroke-width="1.4">
+            <path d="M20 56 C 110 54, 155 42, 210 44 C 265 46, 290 54, 330 52"/>
+            <path d="M20 84 C 110 84, 150 64, 204 66 C 260 68, 290 84, 330 84"/>
+            <path d="M20 140 C 110 140, 150 154, 204 152 C 260 150, 290 138, 330 138"/>
+            <path d="M20 168 C 110 166, 155 176, 210 174 C 265 172, 290 164, 330 166"/>
+          </g>
+          <path d="M134 112 C 162 94, 212 94, 270 112 C 212 124, 162 124, 134 112 Z" fill="${p.glow}" stroke="${p.stroke}" stroke-width="1.6"/>
         </g>
-        <path d="M126 114 C 156 96, 212 96, 276 114 C 212 126, 156 126, 126 114 Z" fill="${p.glow}" stroke="${p.stroke}" stroke-width="2"/>
       `;
       break;
     case 2: // Control step response curve
       art = `
-        <line x1="48" y1="176" x2="352" y2="176" stroke="${p.strokeSoft}" stroke-width="1.2"/>
-        <line x1="48" y1="88" x2="352" y2="88" stroke="${p.strokeSoft}" stroke-width="1.2" stroke-dasharray="5 5"/>
-        <path d="M52 174 C 78 172, 86 38, 134 38 C 166 38, 178 106, 212 104 C 238 102, 248 88, 344 88" fill="none" stroke="${p.stroke}" stroke-width="2.4" stroke-linecap="round"/>
-        <circle cx="134" cy="38" r="5" fill="${p.node}"/>
-        <circle cx="212" cy="104" r="4" fill="${p.node}" opacity="0.72"/>
+        <g transform="translate(110, 8)" opacity="0.85">
+          <line x1="30" y1="168" x2="290" y2="168" stroke="${p.strokeSoft}" stroke-width="1.1"/>
+          <line x1="30" y1="88" x2="290" y2="88" stroke="${p.strokeSoft}" stroke-width="1.1" stroke-dasharray="4 4"/>
+          <path d="M36 166 C 62 164, 70 42, 114 42 C 142 42, 154 104, 184 102 C 208 100, 218 88, 286 88" fill="none" stroke="${p.stroke}" stroke-width="2" stroke-linecap="round"/>
+          <circle cx="114" cy="42" r="4.2" fill="${p.node}"/>
+          <circle cx="184" cy="102" r="3.4" fill="${p.node}" opacity="0.72"/>
+        </g>
       `;
       break;
     case 3: // 3D polyhedron mesh
       art = `
-        <polygon points="110,164 166,58 296,76 312,152 214,186" fill="${p.glow}" stroke="${p.strokeSoft}" stroke-width="1.6"/>
-        <line x1="166" y1="58" x2="218" y2="122" stroke="${p.stroke}" stroke-width="1.6"/>
-        <line x1="218" y1="122" x2="312" y2="152" stroke="${p.stroke}" stroke-width="1.6"/>
-        <line x1="218" y1="122" x2="110" y2="164" stroke="${p.strokeSoft}" stroke-width="1.4"/>
-        <line x1="218" y1="122" x2="214" y2="186" stroke="${p.strokeSoft}" stroke-width="1.4"/>
-        <circle cx="166" cy="58" r="4.5" fill="${p.node}"/>
-        <circle cx="218" cy="122" r="5" fill="${p.node}"/>
-        <circle cx="312" cy="152" r="3.8" fill="${p.node}" opacity="0.7"/>
+        <g transform="translate(145, 0)" opacity="0.85">
+          <polygon points="65,156 112,56 226,72 240,146 154,178" fill="${p.glow}" stroke="${p.strokeSoft}" stroke-width="1.4"/>
+          <line x1="112" y1="56" x2="158" y2="118" stroke="${p.stroke}" stroke-width="1.4"/>
+          <line x1="158" y1="118" x2="240" y2="146" stroke="${p.stroke}" stroke-width="1.4"/>
+          <line x1="158" y1="118" x2="65" y2="156" stroke="${p.strokeSoft}" stroke-width="1.2"/>
+          <circle cx="112" cy="56" r="3.8" fill="${p.node}"/>
+          <circle cx="158" cy="118" r="4.2" fill="${p.node}"/>
+        </g>
       `;
       break;
     case 4: // Processor / architecture grid
       art = `
-        <g stroke="${p.strokeSoft}" stroke-width="1.8">
-          <line x1="92" y1="84" x2="144" y2="84"/><line x1="92" y1="112" x2="144" y2="112"/><line x1="92" y1="140" x2="144" y2="140"/>
-          <line x1="256" y1="84" x2="308" y2="84"/><line x1="256" y1="112" x2="308" y2="112"/><line x1="256" y1="140" x2="308" y2="140"/>
+        <g transform="translate(160, 0)" opacity="0.82">
+          <g stroke="${p.strokeSoft}" stroke-width="1.6">
+            <line x1="56" y1="84" x2="104" y2="84"/><line x1="56" y1="112" x2="104" y2="112"/><line x1="56" y1="140" x2="104" y2="140"/>
+            <line x1="202" y1="84" x2="250" y2="84"/><line x1="202" y1="112" x2="250" y2="112"/><line x1="202" y1="140" x2="250" y2="140"/>
+          </g>
+          <rect x="104" y="66" width="98" height="92" rx="14" fill="${p.glow}" stroke="${p.stroke}" stroke-width="1.6"/>
+          <rect x="128" y="88" width="50" height="48" rx="8" fill="${p.strokeSoft}"/>
         </g>
-        <rect x="144" y="64" width="112" height="96" rx="14" fill="${p.glow}" stroke="${p.stroke}" stroke-width="2"/>
-        <rect x="172" y="88" width="56" height="48" rx="8" fill="${p.strokeSoft}"/>
       `;
       break;
     default: // Dual harmonic sine waves
       art = `
-        <line x1="40" y1="112" x2="360" y2="112" stroke="${p.strokeSoft}" stroke-width="1"/>
-        <path d="M40 112 C 74 44, 108 44, 142 112 C 176 180, 210 180, 244 112 C 278 44, 312 44, 346 112" fill="none" stroke="${p.stroke}" stroke-width="2.4" stroke-linecap="round"/>
-        <path d="M40 112 C 74 146, 108 146, 142 112 C 176 78, 210 78, 244 112 C 278 146, 312 146, 346 112" fill="none" stroke="${p.strokeSoft}" stroke-width="1.8" stroke-linecap="round"/>
+        <g transform="translate(80, 0)" opacity="0.82">
+          <line x1="30" y1="116" x2="320" y2="116" stroke="${p.strokeSoft}" stroke-width="1"/>
+          <path d="M30 116 C 64 48, 98 48, 132 116 C 166 184, 200 184, 234 116 C 268 48, 302 48, 336 116" fill="none" stroke="${p.stroke}" stroke-width="2" stroke-linecap="round"/>
+          <path d="M30 116 C 64 148, 98 148, 132 116 C 166 84, 200 84, 234 116 C 268 148, 302 148, 336 116" fill="none" stroke="${p.strokeSoft}" stroke-width="1.5" stroke-linecap="round"/>
+        </g>
       `;
       break;
+  }
+
+  let textLayer = '';
+  if (title && !compact) {
+    const lines = wrapCoverTitle(title, 9);
+    const fontSize = lines.length > 1 ? 26 : 30;
+    const baseY = lines.length > 1 ? 94 : 108;
+    textLayer = `
+      <rect x="0" y="0" width="400" height="225" fill="url(#${gid}_fade)"/>
+      <g font-family="-apple-system, BlinkMacSystemFont, 'SF Pro Display', 'PingFang SC', 'Hiragino Sans GB', sans-serif">
+        <line x1="28" y1="${baseY - 38}" x2="54" y2="${baseY - 38}" stroke="${p.stroke}" stroke-width="2.6" stroke-linecap="round"/>
+        ${lines
+          .map(
+            (ln, i) =>
+              `<text x="28" y="${baseY + i * (fontSize + 10)}" font-size="${fontSize}" font-weight="600" fill="${p.title}" letter-spacing="-0.4">${escapeHtml(ln)}</text>`
+          )
+          .join('')}
+        ${
+          subtitle
+            ? `<text x="28" y="${baseY + lines.length * (fontSize + 10) + 4}" font-size="14" font-weight="500" fill="${p.sub}">${escapeHtml(subtitle)}</text>`
+            : ''
+        }
+      </g>
+    `;
+  } else if (title && compact) {
+    const shortTitle = title.length > 7 ? `${title.slice(0, 6)}…` : title;
+    textLayer = `
+      <rect x="0" y="0" width="400" height="225" fill="url(#${gid}_fade)"/>
+      <text x="28" y="124" font-size="34" font-weight="600" fill="${p.title}" font-family="-apple-system, BlinkMacSystemFont, 'PingFang SC', sans-serif">${escapeHtml(shortTitle)}</text>
+    `;
   }
 
   return `<svg viewBox="0 0 400 225" class="w-full h-full block" preserveAspectRatio="xMidYMid slice" aria-hidden="true">
@@ -111,9 +173,15 @@ export function renderCourseCover(seed: number, theme: ResolvedTheme): string {
         <stop offset="0%" stop-color="${p.bg1}"/>
         <stop offset="100%" stop-color="${p.bg2}"/>
       </linearGradient>
+      <linearGradient id="${gid}_fade" x1="0" y1="0" x2="1" y2="0">
+        <stop offset="0%" stop-color="${p.bg1}" stop-opacity="0.72"/>
+        <stop offset="56%" stop-color="${p.bg1}" stop-opacity="0.34"/>
+        <stop offset="100%" stop-color="${p.bg2}" stop-opacity="0"/>
+      </linearGradient>
     </defs>
     <rect width="400" height="225" fill="url(#${gid})"/>
     ${art}
+    ${textLayer}
   </svg>`;
 }
 

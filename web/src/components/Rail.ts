@@ -7,6 +7,7 @@ export interface RailProps {
   themeMode: ThemeMode;
   user: UserInfo | null;
   isDemo: boolean;
+  activeDownloads?: number;
   onSelectNav: (nav: NavSection) => void;
   onCycleTheme: () => void;
   onOpenAccount: () => void;
@@ -46,13 +47,18 @@ export function renderRail(container: HTMLElement, props: RailProps): void {
                 <button
                   type="button"
                   data-nav="${item.id}"
-                  class="w-full py-2.5 rounded-xl flex flex-col items-center justify-center gap-1 transition-colors ${
+                  class="relative w-full py-2.5 rounded-xl flex flex-col items-center justify-center gap-1 transition-colors ${
                     active
                       ? 'bg-secondary-container text-primary'
                       : 'text-fg-muted hover:text-fg hover:bg-surface-high'
                   }"
                 >
                   ${item.icon}
+                  ${
+                    item.id === 'offline' && (props.activeDownloads ?? 0) > 0
+                      ? `<span class="absolute top-1.5 right-2.5 min-w-[16px] h-4 px-1 rounded-full bg-primary text-primary-fg text-[11px] font-semibold flex items-center justify-center tabular-nums">${props.activeDownloads}</span>`
+                      : ''
+                  }
                   <span class="text-[12px] leading-none font-medium">${item.label}</span>
                 </button>
               `;

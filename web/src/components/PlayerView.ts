@@ -2,10 +2,12 @@ import Hls from 'hls.js';
 import type {
   CourseItem,
   CoursewareFile,
+  EnhanceLevel,
   HeatmapPoint,
   LectureItem,
   LectureNote,
   OfflineQuality,
+  OfflineRecord,
   OfflineViewMode,
   PlayerLayoutMode,
   PlayerSideTab,
@@ -13,6 +15,7 @@ import type {
   StreamRole,
   SummarySection,
   TranscriptLine,
+  VideoFitMode,
   VodDetail,
   WatchProgressEntry,
 } from '../types/api.ts';
@@ -33,6 +36,7 @@ import {
   countTranscriptMatches,
   filterTranscript,
   findActiveTranscriptIndex,
+  getSubtitleChunkForTime,
   nextSpeedStep,
   shouldResyncSlave,
 } from '../utils/sync.ts';
@@ -53,17 +57,22 @@ export interface PlayerControllerOptions {
   isDemo: boolean;
   resolvedTheme: ResolvedTheme;
   initialLayout: PlayerLayoutMode;
+  initialVideoFit: VideoFitMode;
+  initialEnhanceLevel: EnhanceLevel;
   initialSpeed: number;
   initialSubtitles: boolean;
   initialSidebarOpen: boolean;
   progressMap: Record<string, WatchProgressEntry>;
   offlineLocalUrl?: string;
   offlineSecondaryUrl?: string;
+  offlineRecord?: OfflineRecord;
   onBack: () => void;
   onSwitchLecture: (lecture: LectureItem) => void;
   onToggleFavorite: () => void;
   onSaveProgress: (entry: WatchProgressEntry) => void;
   onLayoutChange: (mode: PlayerLayoutMode) => void;
+  onVideoFitChange: (fit: VideoFitMode) => void;
+  onEnhanceChange: (level: EnhanceLevel) => void;
   onSpeedChange: (speed: number) => void;
   onSubtitleToggle: (enabled: boolean) => void;
   onSidebarToggle: (open: boolean) => void;
@@ -79,6 +88,8 @@ export interface PlayerControllerOptions {
 export class PlayerController {
   private opts: PlayerControllerOptions;
   private layout: PlayerLayoutMode;
+  private videoFit: VideoFitMode;
+  private enhanceLevel: EnhanceLevel;
   private primaryRole: StreamRole = 'ppt';
   private secondaryRole: StreamRole = 'teacher';
   private singleRole: StreamRole = 'ppt';
@@ -103,6 +114,8 @@ export class PlayerController {
   private docClickHandler: () => void;
   private notes: LectureNote[];
   private lastActiveTranscriptIdx = -1;
+  private wasPlayingBeforePause = false;
+  private isTrComposing = false;
 
   // Persistent media elements (never recreated on layout switch!)
   private videoPpt: HTMLVideoElement | null = null;
@@ -112,6 +125,8 @@ export class PlayerController {
   constructor(opts: PlayerControllerOptions) {
     this.opts = opts;
     this.layout = opts.initialLayout;
+    this.videoFit = opts.initialVideoFit || 'contain';
+    this.enhanceLevel = opts.initialEnhanceLevel || 'off';
     this.speed = opts.initialSpeed || 1.5;
     this.subtitlesOn = opts.initialSubtitles;
     this.sidebarOpen = opts.initialSidebarOpen;
@@ -143,6 +158,8 @@ export class PlayerController {
     this.docClickHandler = () => {
       this.opts.container.querySelector('#pSpeedMenu')?.classList.add('hidden');
       this.opts.container.querySelector('#pAudioMenu')?.classList.add('hidden');
+      this.opts.container.querySelector('#pFitMenu')?.classList.add('hidden');
+      this.opts.container.querySelector('#pEnhanceMenu')?.classList.add('hidden');
     };
 
     this.mount();
@@ -160,6 +177,42 @@ export class PlayerController {
     this.notes = [...notes];
     this.renderSidePanelContent();
     this.renderTimelineMarkers();
+  }
+
+  public pauseForBackground(): void {
+    this.wasPlayingBeforePause = this.playing;
+    if (this.playing) {
+      this.togglePlay();
+    }
+    this.saveProgressNow();
+    window.removeEventListener('keydown', this.keyHandler);
+    document.removeEventListener('click', this.docClickHandler);
+  }
+
+  public resumeFromBackground(): void {
+    window.addEventListener('keydown', this.keyHandler);
+    document.addEventListener('click', this.docClickHandler);
+    this.updateTimeDisplay();
+    if (this.wasPlayingBeforePause && !this.playing) {
+      this.togglePlay();
+    }
+  }
+
+  public updateOfflineStatus(rec: OfflineRecord | undefined): void {
+    this.opts.offlineRecord = rec;
+    const btn = this.opts.container.querySelector<HTMLButtonElement>('#pOfflineBtn');
+    if (!btn) return;
+    if (this.opts.offlineLocalUrl || rec?.status === 'done') {
+      btn.innerHTML = `${icons.check(15)}<span>已离线缓存</span>`;
+      btn.className = this.actionPillClass(true);
+    } else if (rec?.status === 'downloading') {
+      const pct = Math.round((rec.progress || 0) * 100);
+      btn.innerHTML = `${icons.download(15)}<span class="tabular-nums">${escapeHtml(rec.stage || '缓存中')} ${pct}%</span>`;
+      btn.className = this.actionPillClass(true);
+    } else {
+      btn.innerHTML = `${icons.download(15)}<span>离线缓存</span>`;
+      btn.className = this.actionPillClass(false);
+    }
   }
 
   public updateFavorite(isFav: boolean): void {
@@ -211,6 +264,18 @@ export class PlayerController {
     const hasRoom = this.opts.detail.streams.some((s) => s.role === 'room') || this.opts.isDemo;
 
     c.innerHTML = `
+      <!-- Hidden SVG GPU Sharpening Filters (real-time clarity boost for PPT text & blackboard) -->
+      <svg width="0" height="0" class="absolute pointer-events-none" aria-hidden="true">
+        <defs>
+          <filter id="ft-sharp-text">
+            <feConvolveMatrix order="3" preserveAlpha="true" kernelMatrix="0 -0.35 0 -0.35 2.4 -0.35 0 -0.35 0"/>
+          </filter>
+          <filter id="ft-sharp-strong">
+            <feConvolveMatrix order="3" preserveAlpha="true" kernelMatrix="0 -0.65 0 -0.65 3.6 -0.65 0 -0.65 0"/>
+          </filter>
+        </defs>
+      </svg>
+
       <div class="w-full h-full flex flex-col bg-bg text-fg overflow-hidden">
         <!-- Minimal Top Bar (48px, left padding for macOS traffic lights) -->
         <header class="h-[48px] shrink-0 pl-[78px] pr-4 border-b border-hairline flex items-center justify-between gap-3 mac-drag bg-surface-low">
@@ -335,6 +400,59 @@ export class PlayerController {
                   </div>
 
                   <div class="flex items-center gap-1.5">
+                    <!-- Fit / Remove Black Bars Popover -->
+                    <div class="relative">
+                      <button id="pFitBtn" type="button" class="px-2 py-1 rounded-md text-[12px] text-fg-muted hover:text-fg hover:bg-surface-high transition-colors whitespace-nowrap" title="画面比例（去除上下黑边）">
+                        <span id="pFitLabel">${this.videoFit === 'cover' ? '去黑边' : this.videoFit === 'fill' ? '拉伸' : '适应'}</span>
+                      </button>
+                      <div id="pFitMenu" class="hidden absolute bottom-9 right-0 w-36 rounded-xl bg-surface-high border border-hairline shadow-xl p-1.5 z-40 space-y-0.5">
+                        ${(
+                          [
+                            ['contain', '适应（完整画面）'],
+                            ['cover', '去黑边（裁剪）'],
+                            ['fill', '拉伸铺满'],
+                          ] as Array<[VideoFitMode, string]>
+                        )
+                          .map(
+                            ([m, lbl]) => `
+                          <button type="button" data-fit="${m}" class="w-full px-2.5 py-1.5 rounded-lg text-left text-[12px] flex items-center justify-between hover:bg-surface-highest transition-colors ${
+                            this.videoFit === m ? 'text-primary font-medium' : 'text-fg-muted'
+                          }"><span>${lbl}</span>${this.videoFit === m ? icons.check(13) : ''}</button>`
+                          )
+                          .join('')}
+                      </div>
+                    </div>
+
+                    <!-- Real-Time GPU Sharpening / Super-Res Popover -->
+                    <div class="relative">
+                      <button id="pEnhanceBtn" type="button" class="px-2 py-1 rounded-md text-[12px] transition-colors whitespace-nowrap ${
+                        this.enhanceLevel === 'off'
+                          ? 'text-fg-muted hover:text-fg hover:bg-surface-high'
+                          : 'bg-secondary-container text-primary font-medium'
+                      }" title="实时锐化增强（在线已为学校最高原画流）">
+                        <span id="pEnhanceLabel">${this.enhanceLevel === 'text' ? '超清·文字' : this.enhanceLevel === 'strong' ? '超清·板书' : '超清'}</span>
+                      </button>
+                      <div id="pEnhanceMenu" class="hidden absolute bottom-9 right-0 w-[216px] rounded-xl bg-surface-high border border-hairline shadow-xl p-1.5 z-40 space-y-0.5">
+                        <div class="px-2 pt-1 pb-1 text-[12px] text-fg-subtle leading-snug">
+                          视频已是学校最高原画流，开启后用显卡实时锐化文字与公式
+                        </div>
+                        ${(
+                          [
+                            ['off', '关闭（原画）'],
+                            ['text', '文字锐化（推荐 PPT）'],
+                            ['strong', '板书增强（清晰粉笔字）'],
+                          ] as Array<[EnhanceLevel, string]>
+                        )
+                          .map(
+                            ([lv, lbl]) => `
+                          <button type="button" data-enhance="${lv}" class="w-full px-2.5 py-1.5 rounded-lg text-left text-[12px] flex items-center justify-between hover:bg-surface-highest transition-colors ${
+                            this.enhanceLevel === lv ? 'text-primary font-medium' : 'text-fg-muted'
+                          }"><span>${lbl}</span>${this.enhanceLevel === lv ? icons.check(13) : ''}</button>`
+                          )
+                          .join('')}
+                      </div>
+                    </div>
+
                     <!-- Speed Dropdown -->
                     <div class="relative">
                       <button id="pSpeedBtn" type="button" class="px-2.5 py-1 rounded-md text-[12px] font-mono font-medium tabular-nums text-fg hover:bg-surface-high transition-colors" title="倍速 ([ / ])">
@@ -472,6 +590,8 @@ export class PlayerController {
     this.syncSideTabs();
     this.renderSidePanelContent();
     this.updateTimeDisplay();
+    this.applyVideoFitAndEnhance();
+    this.updateOfflineStatus(this.opts.offlineRecord);
     this.bindEvents();
     this.bindPipDrag();
     this.bindSplitDrag();
@@ -479,10 +599,71 @@ export class PlayerController {
     window.addEventListener('keydown', this.keyHandler);
     document.addEventListener('click', this.docClickHandler);
 
+    // Autoplay immediately upon entering a course
+    if (!this.opts.isDemo) {
+      this.startAutoplay();
+    } else {
+      this.togglePlay();
+    }
+
     // Periodic progress saver every 8s
     this.progressSaveTimer = window.setInterval(() => {
       if (this.playing) this.saveProgressNow();
     }, 8000);
+  }
+
+  private startAutoplay(): void {
+    this.playing = true;
+    this.updatePlayIcon();
+    const videos = this.getAllVideos();
+    let startedAny = false;
+    for (const v of videos) {
+      v.playbackRate = this.speed;
+      v.play()
+        .then(() => {
+          if (!this.destroyed) {
+            this.playing = true;
+            this.updatePlayIcon();
+          }
+        })
+        .catch(() => {
+          if (!startedAny && !this.destroyed) {
+            // Wait for canplay retry once
+            v.addEventListener(
+              'canplay',
+              () => {
+                if (!this.destroyed && this.playing) {
+                  v.play().catch(() => { /* ignore */ });
+                }
+              },
+              { once: true }
+            );
+          }
+        });
+      startedAny = true;
+    }
+  }
+
+  private applyVideoFitAndEnhance(): void {
+    const fitClass =
+      this.videoFit === 'cover'
+        ? 'object-cover'
+        : this.videoFit === 'fill'
+          ? 'object-fill'
+          : 'object-contain';
+
+    const filterCss =
+      this.enhanceLevel === 'text'
+        ? 'url(#ft-sharp-text) contrast(1.05)'
+        : this.enhanceLevel === 'strong'
+          ? 'url(#ft-sharp-strong) contrast(1.10)'
+          : '';
+
+    for (const v of this.getAllVideos()) {
+      v.classList.remove('object-contain', 'object-cover', 'object-fill');
+      v.classList.add(fitClass);
+      v.style.filter = filterCss;
+    }
   }
 
   private roleLabel(role: StreamRole): string {
@@ -530,6 +711,18 @@ export class PlayerController {
         this.playing = false;
         this.updatePlayIcon();
         this.saveProgressNow(true);
+      });
+      v.addEventListener('playing', () => {
+        if (!this.destroyed && !this.playing) {
+          this.playing = true;
+          this.updatePlayIcon();
+        }
+      });
+      v.addEventListener('pause', () => {
+        if (!this.destroyed && this.playing) {
+          this.playing = false;
+          this.updatePlayIcon();
+        }
       });
     }
 
@@ -841,14 +1034,14 @@ export class PlayerController {
     if (thumb) thumb.style.left = `${pct}%`;
     if (timeText) timeText.textContent = `${formatTime(this.currentTime)} / ${formatTime(this.duration)}`;
 
-    // Sync subtitle overlay + active transcript card
+    // Sync concise sentence-level subtitle overlay + active transcript card
     const activeIdx = findActiveTranscriptIndex(this.opts.transcript, this.currentTime);
     const subOverlay = this.opts.container.querySelector('#pSubOverlay');
     const subText = this.opts.container.querySelector('#pSubText');
     if (subOverlay && subText) {
       if (this.subtitlesOn && activeIdx >= 0 && this.opts.transcript[activeIdx]) {
         subOverlay.classList.remove('hidden');
-        subText.textContent = this.opts.transcript[activeIdx].text;
+        subText.textContent = getSubtitleChunkForTime(this.opts.transcript[activeIdx], this.currentTime, 24);
       } else {
         subOverlay.classList.add('hidden');
       }
@@ -936,12 +1129,6 @@ export class PlayerController {
     }
 
     if (this.sideTab === 'transcript') {
-      const filtered = filterTranscript(this.opts.transcript, this.transcriptQuery);
-      const matchCount = countTranscriptMatches(this.opts.transcript, this.transcriptQuery);
-      const activeIdx = findActiveTranscriptIndex(this.opts.transcript, this.currentTime);
-      const activeLine = this.opts.transcript[activeIdx];
-      const q = this.transcriptQuery.trim();
-
       body.innerHTML = `
         <div class="shrink-0 px-3 pb-2 space-y-2">
           <div class="relative flex items-center">
@@ -953,7 +1140,7 @@ export class PlayerController {
               placeholder="搜索 AI 字幕关键词..."
               class="w-full h-9 pl-9 pr-14 rounded-full bg-surface-container text-[12px] text-fg placeholder:text-fg-subtle outline-none focus:bg-surface-high transition-colors"
             />
-            ${q ? `<span class="absolute right-3 text-[12px] text-fg-subtle tabular-nums">${matchCount} 处</span>` : ''}
+            <span id="pTrMatchCount" class="absolute right-3 text-[12px] text-fg-subtle tabular-nums"></span>
           </div>
           ${
             this.opts.transcript.length > 0
@@ -972,34 +1159,7 @@ export class PlayerController {
               : ''
           }
         </div>
-        <div id="pTrList" class="flex-1 overflow-y-auto ft-scroll px-3 pb-3 space-y-1">
-          ${
-            this.opts.transcript.length === 0
-              ? `<div class="py-12 text-center text-[12px] text-fg-muted">本节课暂无 AI 语音字幕</div>`
-              : filtered.length === 0
-                ? `<div class="py-12 text-center text-[12px] text-fg-muted">未找到包含「${escapeHtml(q)}」的片段</div>`
-                : filtered
-                    .map((line) => {
-                      const isNow = activeLine && Math.abs(line.timeSec - activeLine.timeSec) < 0.1;
-                      const safeText = escapeHtml(line.text);
-                      const highlighted = q
-                        ? safeText.replace(new RegExp(escapeRegex(escapeHtml(q)), 'gi'), (m) => `<mark class="ft-mark">${m}</mark>`)
-                        : safeText;
-                      return `
-                        <button type="button" data-tr-time="${line.timeSec}" class="w-full text-left p-3 rounded-xl transition-colors ${
-                          isNow ? 'bg-surface-high' : 'hover:bg-surface-container'
-                        }">
-                          <div class="flex items-center justify-between text-[12px] mb-1">
-                            <span class="font-mono tabular-nums text-fg-subtle">${formatTime(line.timeSec)}</span>
-                            <span data-now-badge class="text-primary font-medium ${isNow ? '' : 'hidden'}">正在播放</span>
-                          </div>
-                          <p class="text-[13px] leading-relaxed text-fg">${highlighted}</p>
-                        </button>
-                      `;
-                    })
-                    .join('')
-          }
-        </div>
+        <div id="pTrList" class="flex-1 overflow-y-auto ft-scroll px-3 pb-3 space-y-1"></div>
         <!-- ChatGPT-style bottom quick note composer -->
         <div class="shrink-0 p-3 pt-2 border-t border-hairline">
           <div class="flex items-center gap-2 rounded-2xl bg-surface-container px-3 py-1.5">
@@ -1011,19 +1171,20 @@ export class PlayerController {
         </div>
       `;
 
+      // IME-safe Chinese search: keep <input> alive and ONLY update #pTrList + #pTrMatchCount!
       const trSearch = body.querySelector<HTMLInputElement>('#pTrSearch');
-      trSearch?.addEventListener('input', (e) => {
-        const val = (e.target as HTMLInputElement).value;
-        const pos = trSearch.selectionStart ?? val.length;
-        this.transcriptQuery = val;
-        this.renderSidePanelContent();
-        const nextInput = this.opts.container.querySelector<HTMLInputElement>('#pTrSearch');
-        nextInput?.focus();
-        nextInput?.setSelectionRange(pos, pos);
+      trSearch?.addEventListener('compositionstart', () => {
+        this.isTrComposing = true;
       });
-
-      body.querySelectorAll<HTMLButtonElement>('[data-tr-time]').forEach((btn) => {
-        btn.addEventListener('click', () => this.seekTo(Number(btn.dataset.trTime)));
+      trSearch?.addEventListener('compositionend', () => {
+        this.isTrComposing = false;
+        this.transcriptQuery = trSearch.value;
+        this.renderTranscriptListOnly();
+      });
+      trSearch?.addEventListener('input', () => {
+        if (this.isTrComposing) return;
+        this.transcriptQuery = trSearch.value;
+        this.renderTranscriptListOnly();
       });
 
       const copyAll = (withTime: boolean) => {
@@ -1042,6 +1203,7 @@ export class PlayerController {
       body.querySelector('#pCopySubPlainBtn')?.addEventListener('click', () => copyAll(false));
       body.querySelector('#pCopySubTimeBtn')?.addEventListener('click', () => copyAll(true));
 
+      this.renderTranscriptListOnly();
       this.bindQuickNoteComposer(body);
       return;
     }
@@ -1124,6 +1286,55 @@ export class PlayerController {
     });
 
     this.bindQuickNoteComposer(body);
+  }
+
+  private renderTranscriptListOnly(): void {
+    const listEl = this.opts.container.querySelector<HTMLElement>('#pTrList');
+    const countEl = this.opts.container.querySelector<HTMLElement>('#pTrMatchCount');
+    if (!listEl) return;
+
+    const q = this.transcriptQuery.trim();
+    const filtered = filterTranscript(this.opts.transcript, this.transcriptQuery);
+    const matchCount = countTranscriptMatches(this.opts.transcript, this.transcriptQuery);
+    const activeIdx = findActiveTranscriptIndex(this.opts.transcript, this.currentTime);
+    const activeLine = this.opts.transcript[activeIdx];
+
+    if (countEl) {
+      countEl.textContent = q ? `${matchCount} 处` : '';
+    }
+
+    listEl.innerHTML =
+      this.opts.transcript.length === 0
+        ? `<div class="py-12 text-center text-[12px] text-fg-muted">本节课暂无 AI 语音字幕</div>`
+        : filtered.length === 0
+          ? `<div class="py-12 text-center text-[12px] text-fg-muted">未找到包含「${escapeHtml(q)}」的片段</div>`
+          : filtered
+              .map((line) => {
+                const isNow = activeLine && Math.abs(line.timeSec - activeLine.timeSec) < 0.1;
+                const safeText = escapeHtml(line.text);
+                const highlighted = q
+                  ? safeText.replace(
+                      new RegExp(escapeRegex(escapeHtml(q)), 'gi'),
+                      (m) => `<mark class="ft-mark">${m}</mark>`
+                    )
+                  : safeText;
+                return `
+                  <button type="button" data-tr-time="${line.timeSec}" class="w-full text-left p-3 rounded-xl transition-colors ${
+                    isNow ? 'bg-surface-high' : 'hover:bg-surface-container'
+                  }">
+                    <div class="flex items-center justify-between text-[12px] mb-1">
+                      <span class="font-mono tabular-nums text-fg-subtle">${formatTime(line.timeSec)}</span>
+                      <span data-now-badge class="text-primary font-medium ${isNow ? '' : 'hidden'}">正在播放</span>
+                    </div>
+                    <p class="text-[13px] leading-relaxed text-fg">${highlighted}</p>
+                  </button>
+                `;
+              })
+              .join('');
+
+    listEl.querySelectorAll<HTMLButtonElement>('[data-tr-time]').forEach((btn) => {
+      btn.addEventListener('click', () => this.seekTo(Number(btn.dataset.trTime)));
+    });
   }
 
   private bindQuickNoteComposer(body: HTMLElement): void {
@@ -1293,6 +1504,75 @@ export class PlayerController {
       tl.addEventListener('mouseleave', () => tip?.classList.add('hidden'));
       tl.addEventListener('click', (e) => this.seekTo(ratioFromEvent(e) * this.duration));
     }
+
+    // Fit / Black-bar Removal Popover
+    const fitBtn = c.querySelector('#pFitBtn');
+    const fitMenu = c.querySelector('#pFitMenu');
+    fitBtn?.addEventListener('click', (e) => {
+      e.stopPropagation();
+      fitMenu?.classList.toggle('hidden');
+      c.querySelector('#pEnhanceMenu')?.classList.add('hidden');
+      c.querySelector('#pSpeedMenu')?.classList.add('hidden');
+      c.querySelector('#pAudioMenu')?.classList.add('hidden');
+    });
+    c.querySelectorAll<HTMLButtonElement>('[data-fit]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const fit = btn.dataset.fit as VideoFitMode;
+        this.videoFit = fit;
+        this.applyVideoFitAndEnhance();
+        const lbl = c.querySelector('#pFitLabel');
+        if (lbl) lbl.textContent = fit === 'cover' ? '去黑边' : fit === 'fill' ? '拉伸' : '适应';
+        c.querySelectorAll<HTMLButtonElement>('[data-fit]').forEach((b) => {
+          const active = b.dataset.fit === fit;
+          b.className = `w-full px-2.5 py-1.5 rounded-lg text-left text-[12px] flex items-center justify-between hover:bg-surface-highest transition-colors ${
+            active ? 'text-primary font-medium' : 'text-fg-muted'
+          }`;
+          const span = b.querySelector('span')?.outerHTML || '';
+          b.innerHTML = `${span}${active ? icons.check(13) : ''}`;
+        });
+        fitMenu?.classList.add('hidden');
+        this.opts.onVideoFitChange(fit);
+        this.opts.onToast(fit === 'cover' ? '已开启去黑边裁剪' : fit === 'fill' ? '已拉伸铺满画面' : '已恢复完整适应画面');
+      });
+    });
+
+    // GPU Sharpening / Super-Resolution Popover
+    const enhBtn = c.querySelector<HTMLButtonElement>('#pEnhanceBtn');
+    const enhMenu = c.querySelector('#pEnhanceMenu');
+    enhBtn?.addEventListener('click', (e) => {
+      e.stopPropagation();
+      enhMenu?.classList.toggle('hidden');
+      c.querySelector('#pFitMenu')?.classList.add('hidden');
+      c.querySelector('#pSpeedMenu')?.classList.add('hidden');
+      c.querySelector('#pAudioMenu')?.classList.add('hidden');
+    });
+    c.querySelectorAll<HTMLButtonElement>('[data-enhance]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const lv = btn.dataset.enhance as EnhanceLevel;
+        this.enhanceLevel = lv;
+        this.applyVideoFitAndEnhance();
+        const lbl = c.querySelector('#pEnhanceLabel');
+        if (lbl) lbl.textContent = lv === 'text' ? '超清·文字' : lv === 'strong' ? '超清·板书' : '超清';
+        if (enhBtn) {
+          enhBtn.className = `px-2 py-1 rounded-md text-[12px] transition-colors whitespace-nowrap ${
+            lv === 'off'
+              ? 'text-fg-muted hover:text-fg hover:bg-surface-high'
+              : 'bg-secondary-container text-primary font-medium'
+          }`;
+        }
+        c.querySelectorAll<HTMLButtonElement>('[data-enhance]').forEach((b) => {
+          const active = b.dataset.enhance === lv;
+          b.className = `w-full px-2.5 py-1.5 rounded-lg text-left text-[12px] flex items-center justify-between hover:bg-surface-highest transition-colors ${
+            active ? 'text-primary font-medium' : 'text-fg-muted'
+          }`;
+          const span = b.querySelector('span')?.outerHTML || '';
+          b.innerHTML = `${span}${active ? icons.check(13) : ''}`;
+        });
+        enhMenu?.classList.add('hidden');
+        this.opts.onEnhanceChange(lv);
+        this.opts.onToast(lv === 'text' ? '已开启文字锐化（PPT 更清晰）' : lv === 'strong' ? '已开启板书增强' : '已关闭实时锐化');
+      });
+    });
 
     // Audio Source Popover
     const audioMenuBtn = c.querySelector('#pAudioMenuBtn');

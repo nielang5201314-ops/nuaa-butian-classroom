@@ -13,6 +13,7 @@ import {
   countTranscriptMatches,
   filterTranscript,
   findActiveTranscriptIndex,
+  getSubtitleChunkForTime,
   nextSpeedStep,
   resolveTheme,
   shouldResyncSlave,
@@ -107,5 +108,21 @@ describe('sync & theme helpers', () => {
     expect(nextSpeedStep(1.5, -1)).toBe(1.25);
     expect(nextSpeedStep(3, 1)).toBe(3);
     expect(nextSpeedStep(0.5, -1)).toBe(0.5);
+  });
+
+  it('splits long ASR paragraphs into short readable subtitle chunks', () => {
+    const longLine: TranscriptLine = {
+      bgMs: 0,
+      edMs: 20000,
+      timeSec: 0,
+      text: '今天有的人吐槽，咱们今天接着介绍神经算子，昨天讲了时间算子，它的构造依据一篇经典文章。',
+    };
+    const startChunk = getSubtitleChunkForTime(longLine, 1, 20);
+    const endChunk = getSubtitleChunkForTime(longLine, 19, 20);
+    expect(startChunk.length).toBeLessThanOrEqual(24);
+    expect(endChunk.length).toBeLessThanOrEqual(24);
+    expect(startChunk).not.toBe(endChunk);
+    expect(startChunk).toContain('吐槽');
+    expect(endChunk).toContain('文章');
   });
 });

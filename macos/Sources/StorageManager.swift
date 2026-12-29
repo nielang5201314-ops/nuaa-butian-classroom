@@ -162,6 +162,26 @@ private final class OfflineJobContext {
 
     var totalReceived: Int64 { primaryBytes + secondaryBytes + audioBytes }
     var totalExpected: Int64 { primaryTotal + secondaryTotal + audioTotal }
+    var streamCount: Double {
+        var c = 0.0
+        if needPrimary { c += 1.0 }
+        if needSecondary { c += 1.0 }
+        if needAudio { c += 1.0 }
+        return max(1.0, c)
+    }
+    var averageDownloadRatio: Double {
+        var sum = 0.0
+        if needPrimary {
+            sum += primaryDone ? 1.0 : (primaryTotal > 0 ? min(1.0, Double(primaryBytes) / Double(primaryTotal)) : 0.0)
+        }
+        if needSecondary {
+            sum += secondaryDone ? 1.0 : (secondaryTotal > 0 ? min(1.0, Double(secondaryBytes) / Double(secondaryTotal)) : 0.0)
+        }
+        if needAudio {
+            sum += audioDone ? 1.0 : (audioTotal > 0 ? min(1.0, Double(audioBytes) / Double(audioTotal)) : 0.0)
+        }
+        return min(1.0, max(0.0, sum / streamCount))
+    }
     var allDownloadsFinished: Bool {
         (!needPrimary || primaryDone) && (!needSecondary || secondaryDone) && (!needAudio || audioDone)
     }
@@ -589,8 +609,10 @@ final class StorageManager: NSObject, URLSessionDownloadDelegate {
             rec.receivedBytes = ctx.totalReceived
             rec.totalBytes = ctx.totalExpected
             rec.stage = "下载中"
-            let rawProg = ctx.totalExpected > 0 ? Double(ctx.totalReceived) / Double(ctx.totalExpected) : 0
-            rec.progress = ctx.quality == "original" ? rawProg * 0.92 : rawProg * 0.65
+            let rawProg = ctx.averageDownloadRatio
+            let scaled = ctx.quality == "original" ? rawProg * 0.92 : rawProg * 0.65
+            // Monotonic progress guard: NEVER allow progress percentage to jump backwards!
+            rec.progress = max(rec.progress, min(0.99, scaled))
             offlineRecords[job.courId] = rec
         }
         ioLock.unlock()
@@ -664,7 +686,7 @@ final class StorageManager: NSObject, URLSessionDownloadDelegate {
         ioLock.lock()
         if var rec = offlineRecords[courId] {
             rec.stage = stage
-            rec.progress = max(0, min(0.99, progress))
+            rec.progress = max(rec.progress, min(0.99, progress))
             offlineRecords[courId] = rec
         }
         ioLock.unlock()

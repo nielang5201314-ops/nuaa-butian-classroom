@@ -11,6 +11,7 @@ import type {
 } from './types/api.ts';
 import {
   AuthRequiredError,
+  clearSessionCache,
   createNote,
   DEFAULT_PREFS,
   deleteNote,
@@ -51,7 +52,7 @@ import {
 import { postNative, themeController, themeModeLabel } from './services/theme.ts';
 import { renderLoginGate } from './components/LoginGate.ts';
 import { renderRail } from './components/Rail.ts';
-import { renderHomeView } from './components/HomeView.ts';
+import { renderHomeView, updateHomeMain } from './components/HomeView.ts';
 import { PlayerController } from './components/PlayerView.ts';
 
 type Screen = 'loading' | 'login' | 'home' | 'player';
@@ -71,20 +72,34 @@ class FeitianApp {
   private searchQuery = '';
   private homeLoading = false;
   private player: PlayerController | null = null;
+  private activeCourId = '';
+  private homeLayer: HTMLElement;
+  private playerLayer: HTMLElement;
   private toastEl: HTMLElement | null = null;
   private toastTimer: number | null = null;
+  private toastActionCb: (() => void) | null = null;
   private offlinePollTimer: number | null = null;
   private keepAliveTimer: number | null = null;
 
   constructor(root: HTMLElement) {
     this.root = root;
+    this.root.className = 'relative w-full h-full overflow-hidden bg-bg';
+
+    this.homeLayer = document.createElement('div');
+    this.homeLayer.className = 'w-full h-full';
+    this.playerLayer = document.createElement('div');
+    this.playerLayer.className = 'w-full h-full hidden';
+    this.root.appendChild(this.homeLayer);
+    this.root.appendChild(this.playerLayer);
+
     this.setupToast();
 
     // Sync theme changes across UI & active player
     themeController.onChange((_mode, resolved) => {
       if (this.player) {
         this.player.updateTheme(resolved);
-      } else {
+      }
+      if (this.screen === 'home' || this.screen === 'login' || this.screen === 'loading') {
         this.render();
       }
     });
@@ -115,31 +130,56 @@ class FeitianApp {
 
   private setupToast(): void {
     const el = document.createElement('div');
-    el.className = 'pointer-events-none fixed bottom-6 left-1/2 -translate-x-1/2 z-[100] opacity-0 transition-opacity duration-200';
-    el.innerHTML = `<div class="px-4 py-2 rounded-full text-[12px] font-medium shadow-xl border border-hairline bg-surface-high text-fg flex items-center gap-2">
-      <span id="ftToastDot" class="w-2 h-2 rounded-full bg-primary"></span>
-      <span id="ftToastText"></span>
+    el.className =
+      'pointer-events-none fixed top-14 left-1/2 -translate-x-1/2 z-[100] opacity-0 -translate-y-2 transition-all duration-200';
+    el.innerHTML = `<div class="pointer-events-auto px-5 py-2.5 rounded-2xl text-[13px] font-medium shadow-2xl border border-hairline bg-surface-high text-fg flex items-center gap-3 backdrop-blur-md">
+      <span id="ftToastDot" class="w-2.5 h-2.5 rounded-full bg-primary shrink-0"></span>
+      <span id="ftToastText" class="whitespace-nowrap"></span>
+      <button id="ftToastAction" type="button" class="hidden px-2.5 py-0.5 rounded-full text-[12px] font-semibold bg-secondary-container text-primary hover:opacity-90 whitespace-nowrap"></button>
     </div>`;
+    el.querySelector('#ftToastAction')?.addEventListener('click', () => {
+      const fn = this.toastActionCb;
+      this.toastActionCb = null;
+      this.hideToast();
+      fn?.();
+    });
     document.body.appendChild(el);
     this.toastEl = el;
   }
 
-  private toast(msg: string, tone: 'ok' | 'warn' | 'error' = 'ok'): void {
+  private hideToast(): void {
+    this.toastEl?.classList.remove('opacity-100', 'translate-y-0');
+    this.toastEl?.classList.add('opacity-0', '-translate-y-2');
+  }
+
+  private toast(
+    msg: string,
+    tone: 'ok' | 'warn' | 'error' = 'ok',
+    action?: { label: string; onClick: () => void }
+  ): void {
     if (!this.toastEl) return;
     const dot = this.toastEl.querySelector<HTMLElement>('#ftToastDot');
     const txt = this.toastEl.querySelector<HTMLElement>('#ftToastText');
+    const actBtn = this.toastEl.querySelector<HTMLButtonElement>('#ftToastAction');
     if (dot) {
       dot.style.background =
         tone === 'error' ? 'var(--danger)' : tone === 'warn' ? 'var(--warning)' : 'var(--success)';
     }
     if (txt) txt.textContent = msg;
-    this.toastEl.classList.remove('opacity-0');
-    this.toastEl.classList.add('opacity-100');
+    if (actBtn) {
+      if (action) {
+        this.toastActionCb = action.onClick;
+        actBtn.textContent = action.label;
+        actBtn.classList.remove('hidden');
+      } else {
+        this.toastActionCb = null;
+        actBtn.classList.add('hidden');
+      }
+    }
+    this.toastEl.classList.remove('opacity-0', '-translate-y-2');
+    this.toastEl.classList.add('opacity-100', 'translate-y-0');
     if (this.toastTimer !== null) window.clearTimeout(this.toastTimer);
-    this.toastTimer = window.setTimeout(() => {
-      this.toastEl?.classList.remove('opacity-100');
-      this.toastEl?.classList.add('opacity-0');
-    }, 2400);
+    this.toastTimer = window.setTimeout(() => this.hideToast(), action ? 4200 : 3000);
   }
 
   private async initWithDemo(openPlayer: boolean, themeOverride: AppPrefs['theme'] | null): Promise<void> {
@@ -152,6 +192,7 @@ class FeitianApp {
   }
 
   private async bootstrapSession(): Promise<void> {
+    clearSessionCache();
     this.destroyPlayer();
     this.prefs = await loadPrefs();
     themeController.setMode(this.prefs.theme, true);
@@ -228,14 +269,18 @@ class FeitianApp {
     if (this.offlinePollTimer !== null) window.clearInterval(this.offlinePollTimer);
     this.offlinePollTimer = window.setInterval(async () => {
       if (this.isDemo) return;
-      const prevDownloading = this.offlineRecords.some((r) => r.status === 'downloading');
-      if (!prevDownloading && this.nav !== 'offline') return;
+      const hadActive = this.offlineRecords.some((r) => r.status === 'downloading');
+      if (!hadActive && this.nav !== 'offline') return;
       const next = await getOfflineRecords();
       this.offlineRecords = next;
-      if (this.screen === 'home' && this.nav === 'offline') {
+      // Update active player pill live
+      if (this.player && this.activeCourId) {
+        this.player.updateOfflineStatus(next.find((r) => r.courId === this.activeCourId));
+      }
+      if (this.screen === 'home' && (this.nav === 'offline' || hadActive)) {
         this.render();
       }
-    }, 2000);
+    }, 1200);
   }
 
   private setTheme(mode: AppPrefs['theme']): void {
@@ -297,6 +342,10 @@ class FeitianApp {
       this.player.destroy();
       this.player = null;
     }
+    this.activeCourId = '';
+    this.playerLayer.innerHTML = '';
+    this.playerLayer.classList.add('hidden');
+    this.homeLayer.classList.remove('hidden');
   }
 
   private getMergedHistory(): WatchProgressEntry[] {
@@ -334,9 +383,29 @@ class FeitianApp {
     offlineLocalUrl?: string,
     offlineSecondaryUrl?: string
   ): Promise<void> {
+    // 0ms Instant Resume when re-entering the EXACT same video!
+    const targetCandidate = preferredCourId || course.lastCourId || course.latestCourId;
+    if (
+      this.player &&
+      this.activeCourId &&
+      targetCandidate &&
+      this.activeCourId === targetCandidate &&
+      !offlineLocalUrl
+    ) {
+      this.screen = 'player';
+      this.homeLayer.classList.add('hidden');
+      this.playerLayer.classList.remove('hidden');
+      this.player.updateFavorite(this.prefs.favorites.includes(course.teclId));
+      this.player.updateOfflineStatus(this.offlineRecords.find((r) => r.courId === this.activeCourId));
+      this.player.resumeFromBackground();
+      return;
+    }
+
     this.destroyPlayer();
     this.screen = 'player';
-    this.root.innerHTML = `<div class="h-full w-full flex flex-col items-center justify-center bg-bg text-fg-muted text-[13px] gap-3">
+    this.homeLayer.classList.add('hidden');
+    this.playerLayer.classList.remove('hidden');
+    this.playerLayer.innerHTML = `<div class="h-full w-full flex flex-col items-center justify-center bg-bg text-fg-muted text-[13px] gap-3">
       <div class="w-6 h-6 rounded-full border-2 border-primary border-t-transparent animate-spin"></div>
       <span>正在加载《${course.subjName}》...</span>
     </div>`;
@@ -358,10 +427,13 @@ class FeitianApp {
       if (!targetCourId) {
         this.toast('该课程暂时没有回放录像', 'warn');
         this.screen = 'home';
+        this.playerLayer.classList.add('hidden');
+        this.homeLayer.classList.remove('hidden');
         this.render();
         return;
       }
 
+      // Check again after resolving lastCourId in case it matches the cached player
       const [detail, transcript, heatmap, notes, summary, courseware] = await Promise.all([
         getVodDetail(targetCourId, course.teacNames),
         getTranscript(targetCourId),
@@ -377,6 +449,8 @@ class FeitianApp {
         void sendKeepAlive(targetCourId);
       }, 60_000);
     } catch (err) {
+      this.playerLayer.classList.add('hidden');
+      this.homeLayer.classList.remove('hidden');
       if (err instanceof AuthRequiredError) {
         this.screen = 'login';
         this.render();
@@ -401,8 +475,9 @@ class FeitianApp {
     offlineLocalUrl?: string,
     offlineSecondaryUrl?: string
   ): void {
+    this.activeCourId = detail.courId;
     this.player = new PlayerController({
-      container: this.root,
+      container: this.playerLayer,
       course,
       lectures,
       detail,
@@ -415,15 +490,21 @@ class FeitianApp {
       isDemo: this.isDemo,
       resolvedTheme: themeController.getResolved(),
       initialLayout: this.prefs.layoutMode,
+      initialVideoFit: this.prefs.videoFit,
+      initialEnhanceLevel: this.prefs.enhanceLevel,
       initialSpeed: this.prefs.defaultSpeed,
       initialSubtitles: this.prefs.subtitleEnabled,
       initialSidebarOpen: this.prefs.sidebarOpen,
       progressMap: this.prefs.watchProgress,
       offlineLocalUrl,
       offlineSecondaryUrl,
+      offlineRecord: this.offlineRecords.find((r) => r.courId === detail.courId),
       onBack: () => {
-        this.destroyPlayer();
+        // Keep PlayerController alive for 0ms instant re-entry!
+        this.player?.pauseForBackground();
         this.screen = 'home';
+        this.playerLayer.classList.add('hidden');
+        this.homeLayer.classList.remove('hidden');
         this.render();
       },
       onSwitchLecture: (lec) => {
@@ -435,6 +516,14 @@ class FeitianApp {
       onSaveProgress: (entry) => this.saveProgress(entry),
       onLayoutChange: (mode) => {
         this.prefs.layoutMode = mode;
+        void savePrefs(this.prefs);
+      },
+      onVideoFitChange: (fit) => {
+        this.prefs.videoFit = fit;
+        void savePrefs(this.prefs);
+      },
+      onEnhanceChange: (level) => {
+        this.prefs.enhanceLevel = level;
         void savePrefs(this.prefs);
       },
       onSpeedChange: (speed) => {
@@ -499,7 +588,18 @@ class FeitianApp {
         });
         if (rec) {
           this.offlineRecords = [rec, ...this.offlineRecords.filter((r) => r.courId !== rec.courId)];
-          this.toast('已加入「离线」缓存队列');
+          this.player?.updateOfflineStatus(rec);
+          this.toast('已加入离线缓存队列，正在后台下载', 'ok', {
+            label: '查看离线进度 →',
+            onClick: () => {
+              this.player?.pauseForBackground();
+              this.nav = 'offline';
+              this.screen = 'home';
+              this.playerLayer.classList.add('hidden');
+              this.homeLayer.classList.remove('hidden');
+              this.render();
+            },
+          });
         } else {
           this.toast('启动离线下载失败', 'error');
         }
@@ -510,8 +610,11 @@ class FeitianApp {
   }
 
   private render(): void {
+    this.homeLayer.classList.remove('hidden');
+    this.playerLayer.classList.add('hidden');
+
     if (this.screen === 'loading') {
-      this.root.innerHTML = `<div class="h-full w-full flex flex-col items-center justify-center bg-bg text-fg-muted text-[13px] gap-3">
+      this.homeLayer.innerHTML = `<div class="h-full w-full flex flex-col items-center justify-center bg-bg text-fg-muted text-[13px] gap-3">
         <div class="w-6 h-6 rounded-full border-2 border-primary border-t-transparent animate-spin"></div>
         <span>正在连接飞天云课堂...</span>
       </div>`;
@@ -519,7 +622,7 @@ class FeitianApp {
     }
 
     if (this.screen === 'login') {
-      renderLoginGate(this.root, themeController.getMode(), {
+      renderLoginGate(this.homeLayer, themeController.getMode(), {
         onOpenLogin: () => postNative({ type: 'openLogin' }),
         onEnterDemo: () => this.enterDemoMode(false),
         onCycleTheme: () => this.cycleTheme(),
@@ -528,24 +631,21 @@ class FeitianApp {
     }
 
     if (this.screen === 'home') {
-      const focusedSearch = (document.activeElement as HTMLElement)?.id === 'homeSearchInput';
-      const selPos = focusedSearch
-        ? (document.activeElement as HTMLInputElement).selectionStart ?? this.searchQuery.length
-        : 0;
-
-      this.root.innerHTML = `<div class="h-full w-full flex bg-bg overflow-hidden">
+      this.homeLayer.innerHTML = `<div class="h-full w-full flex bg-bg overflow-hidden">
         <div id="railSlot" class="h-full shrink-0"></div>
         <div id="homeSlot" class="flex-1 min-w-0 h-full overflow-hidden"></div>
       </div>`;
 
-      const railSlot = this.root.querySelector<HTMLElement>('#railSlot')!;
-      const homeSlot = this.root.querySelector<HTMLElement>('#homeSlot')!;
+      const railSlot = this.homeLayer.querySelector<HTMLElement>('#railSlot')!;
+      const homeSlot = this.homeLayer.querySelector<HTMLElement>('#homeSlot')!;
+      const activeDownloads = this.offlineRecords.filter((r) => r.status === 'downloading').length;
 
       renderRail(railSlot, {
         activeNav: this.nav,
         themeMode: themeController.getMode(),
         user: this.user,
         isDemo: this.isDemo,
+        activeDownloads,
         onSelectNav: (nav) => {
           this.nav = nav;
           this.searchQuery = '';
@@ -561,7 +661,7 @@ class FeitianApp {
         },
       });
 
-      renderHomeView(homeSlot, {
+      const homeProps = {
         nav: this.nav,
         terms: this.terms,
         selectedTermId: this.selectedTermId,
@@ -573,17 +673,17 @@ class FeitianApp {
         resolvedTheme: themeController.getResolved(),
         isDemo: this.isDemo,
         loading: this.homeLoading,
-        onSelectTerm: (termId) => {
+        onSelectTerm: (termId: string) => {
           this.selectedTermId = termId;
           void this.loadCoursesForTerm(termId);
         },
-        onSearchChange: (q) => {
+        onSearchChange: (q: string) => {
+          // IME-safe: do NOT re-render the whole header/input; HomeView updates only #homeMain!
           this.searchQuery = q;
-          this.render();
         },
-        onToggleFavorite: (teclId) => void this.toggleFavorite(teclId),
-        onOpenCourse: (course, courId) => void this.openCourse(course, courId),
-        onOpenHistoryEntry: (entry) => {
+        onToggleFavorite: (teclId: string) => void this.toggleFavorite(teclId),
+        onOpenCourse: (course: CourseItem, courId?: string) => void this.openCourse(course, courId),
+        onOpenHistoryEntry: (entry: WatchProgressEntry) => {
           const matchedCourse: CourseItem =
             this.courses.find((c) => c.teclId === entry.teclId) ?? {
               teclId: entry.teclId,
@@ -606,14 +706,14 @@ class FeitianApp {
             };
           void this.openCourse(matchedCourse, entry.courId);
         },
-        onDeleteHistoryEntry: (courId) => {
+        onDeleteHistoryEntry: (courId: string) => {
           delete this.prefs.watchProgress[courId];
           this.serverHistory = this.serverHistory.filter((h) => h.courId !== courId);
           void savePrefs(this.prefs);
-          this.render();
+          updateHomeMain(homeSlot, { ...homeProps, history: this.getMergedHistory() });
           this.toast('已移除此条观看记录');
         },
-        onOpenOffline: (rec) => {
+        onOpenOffline: (rec: OfflineRecord) => {
           const matchedCourse: CourseItem =
             this.courses.find((c) => c.teclId === rec.teclId) ?? {
               teclId: rec.teclId,
@@ -636,7 +736,7 @@ class FeitianApp {
             };
           void this.openCourse(matchedCourse, rec.courId, rec.localUrl, rec.secondaryLocalUrl);
         },
-        onDeleteOffline: (courId) => {
+        onDeleteOffline: (courId: string) => {
           void removeOfflineRecord(courId).then(() => {
             this.offlineRecords = this.offlineRecords.filter((r) => r.courId !== courId);
             this.render();
@@ -644,13 +744,9 @@ class FeitianApp {
           });
         },
         onOpenLogin: () => postNative({ type: 'openLogin' }),
-      });
+      };
 
-      if (focusedSearch) {
-        const nextInput = this.root.querySelector<HTMLInputElement>('#homeSearchInput');
-        nextInput?.focus();
-        nextInput?.setSelectionRange(selPos, selPos);
-      }
+      renderHomeView(homeSlot, homeProps);
     }
   }
 

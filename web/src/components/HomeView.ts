@@ -33,38 +33,11 @@ export interface HomeViewProps {
   onOpenLogin: () => void;
 }
 
+/**
+ * Renders the HomeView shell once (keeping <input id="homeSearchInput"> alive
+ * so Chinese IME composition is NEVER interrupted!) and populates `#homeMain`.
+ */
 export function renderHomeView(container: HTMLElement, props: HomeViewProps): void {
-  const offlineDoneSet = new Set(
-    props.offlineRecords.filter((r) => r.status === 'done').map((r) => r.teclId)
-  );
-
-  const q = props.searchQuery.trim().toLowerCase();
-  let filtered = [...props.courses];
-
-  if (props.nav === 'favorites') {
-    filtered = filtered.filter((c) => props.favorites.has(c.teclId));
-  }
-
-  if (q) {
-    filtered = filtered.filter(
-      (c) =>
-        c.subjName.toLowerCase().includes(q) ||
-        c.teacNames.toLowerCase().includes(q) ||
-        c.clroName.toLowerCase().includes(q)
-    );
-  }
-
-  // Pin favorites to top
-  filtered.sort((a, b) => Number(props.favorites.has(b.teclId)) - Number(props.favorites.has(a.teclId)));
-
-  // Pick resume banner course (only inside 我的课程)
-  const latestHistory = props.history[0] ?? null;
-  const resumeCourse =
-    (latestHistory && props.courses.find((c) => c.teclId === latestHistory.teclId)) ??
-    [...props.courses].find((c) => c.lastProgressSec > 0) ??
-    props.courses[0] ??
-    null;
-
   const sectionTitle =
     props.nav === 'courses'
       ? '我的课程'
@@ -79,7 +52,7 @@ export function renderHomeView(container: HTMLElement, props: HomeViewProps): vo
 
   container.innerHTML = `
     <div class="flex-1 min-w-0 h-full flex flex-col bg-bg overflow-hidden">
-      <!-- Clean Top Bar (Zero redundant filter chips!) -->
+      <!-- Clean Top Bar (input stays mounted during search typing for smooth Chinese IME!) -->
       <header class="h-[60px] shrink-0 px-6 flex items-center justify-between gap-4 mac-drag">
         <div class="flex items-center gap-2.5 min-w-[140px]">
           <h1 class="text-[15px] font-semibold text-fg whitespace-nowrap">${sectionTitle}</h1>
@@ -128,20 +101,85 @@ export function renderHomeView(container: HTMLElement, props: HomeViewProps): vo
         }
       </header>
 
-      <!-- Scrollable Main Content -->
-      <main class="flex-1 min-h-0 overflow-y-auto ft-scroll px-6 pb-6 space-y-5">
-        ${
-          props.nav === 'offline'
-            ? renderOfflineSection(props.offlineRecords)
-            : props.nav === 'history'
-              ? renderHistorySection(props.history, props.courses, props.searchQuery, props.resolvedTheme)
-              : `
+      <!-- Scrollable Main Content (updated independently without touching search input!) -->
+      <main id="homeMain" class="flex-1 min-h-0 overflow-y-auto ft-scroll px-6 pb-6 space-y-5"></main>
+    </div>
+  `;
+
+  // Wire persistent header events
+  const searchInput = container.querySelector<HTMLInputElement>('#homeSearchInput');
+  let isComposing = false;
+  if (searchInput) {
+    searchInput.addEventListener('compositionstart', () => {
+      isComposing = true;
+    });
+    searchInput.addEventListener('compositionend', () => {
+      isComposing = false;
+      props.onSearchChange(searchInput.value);
+      updateHomeMain(container, { ...props, searchQuery: searchInput.value });
+    });
+    searchInput.addEventListener('input', () => {
+      if (isComposing) return;
+      props.onSearchChange(searchInput.value);
+      updateHomeMain(container, { ...props, searchQuery: searchInput.value });
+    });
+  }
+
+  container.querySelector<HTMLSelectElement>('#homeTermSelect')?.addEventListener('change', (e) => {
+    props.onSelectTerm((e.target as HTMLSelectElement).value);
+  });
+
+  container.querySelector('#homeDemoLoginBtn')?.addEventListener('click', props.onOpenLogin);
+
+  updateHomeMain(container, props);
+}
+
+export function updateHomeMain(container: HTMLElement, props: HomeViewProps): void {
+  const mainEl = container.querySelector<HTMLElement>('#homeMain');
+  if (!mainEl) return;
+
+  const offlineDoneSet = new Set(
+    props.offlineRecords.filter((r) => r.status === 'done').map((r) => r.teclId)
+  );
+
+  const q = props.searchQuery.trim().toLowerCase();
+  let filtered = [...props.courses];
+
+  if (props.nav === 'favorites') {
+    filtered = filtered.filter((c) => props.favorites.has(c.teclId));
+  }
+
+  if (q) {
+    filtered = filtered.filter(
+      (c) =>
+        c.subjName.toLowerCase().includes(q) ||
+        c.teacNames.toLowerCase().includes(q) ||
+        c.clroName.toLowerCase().includes(q)
+    );
+  }
+
+  // Pin favorites to top
+  filtered.sort((a, b) => Number(props.favorites.has(b.teclId)) - Number(props.favorites.has(a.teclId)));
+
+  // Pick resume banner course (only inside 我的课程)
+  const latestHistory = props.history[0] ?? null;
+  const resumeCourse =
+    (latestHistory && props.courses.find((c) => c.teclId === latestHistory.teclId)) ??
+    [...props.courses].find((c) => c.lastProgressSec > 0) ??
+    props.courses[0] ??
+    null;
+
+  mainEl.innerHTML =
+    props.nav === 'offline'
+      ? renderOfflineSection(props.offlineRecords)
+      : props.nav === 'history'
+        ? renderHistorySection(props.history, props.courses, props.searchQuery, props.resolvedTheme)
+        : `
           ${
             resumeCourse && props.nav === 'courses' && !q
               ? renderResumeBanner(resumeCourse, latestHistory, props.resolvedTheme)
               : ''
           }
-
           ${
             props.loading
               ? renderSkeletonGrid()
@@ -170,25 +208,9 @@ export function renderHomeView(container: HTMLElement, props: HomeViewProps): vo
                   </section>
                 `
           }
-        `
-        }
-      </main>
-    </div>
-  `;
+        `;
 
-  // Wire events
-  const searchInput = container.querySelector<HTMLInputElement>('#homeSearchInput');
-  searchInput?.addEventListener('input', (e) => {
-    props.onSearchChange((e.target as HTMLInputElement).value);
-  });
-
-  container.querySelector<HTMLSelectElement>('#homeTermSelect')?.addEventListener('change', (e) => {
-    props.onSelectTerm((e.target as HTMLSelectElement).value);
-  });
-
-  container.querySelector('#homeDemoLoginBtn')?.addEventListener('click', props.onOpenLogin);
-
-  container.querySelector('#resumePlayBtn')?.addEventListener('click', () => {
+  mainEl.querySelector('#resumePlayBtn')?.addEventListener('click', () => {
     if (latestHistory && resumeCourse && latestHistory.teclId === resumeCourse.teclId) {
       props.onOpenCourse(resumeCourse, latestHistory.courId);
     } else if (resumeCourse) {
@@ -196,7 +218,7 @@ export function renderHomeView(container: HTMLElement, props: HomeViewProps): vo
     }
   });
 
-  container.querySelectorAll<HTMLElement>('[data-course-id]').forEach((card) => {
+  mainEl.querySelectorAll<HTMLElement>('[data-course-id]').forEach((card) => {
     card.addEventListener('click', (e) => {
       if ((e.target as HTMLElement).closest('[data-fav-btn]')) return;
       const found = props.courses.find((c) => c.teclId === card.dataset.courseId);
@@ -204,58 +226,39 @@ export function renderHomeView(container: HTMLElement, props: HomeViewProps): vo
     });
   });
 
-  container.querySelectorAll<HTMLButtonElement>('[data-fav-btn]').forEach((btn) => {
+  mainEl.querySelectorAll<HTMLButtonElement>('[data-fav-btn]').forEach((btn) => {
     btn.addEventListener('click', (e) => {
       e.stopPropagation();
       props.onToggleFavorite(btn.dataset.favBtn || '');
     });
   });
 
-  container.querySelectorAll<HTMLButtonElement>('[data-history-play]').forEach((btn) => {
+  mainEl.querySelectorAll<HTMLButtonElement>('[data-history-play]').forEach((btn) => {
     btn.addEventListener('click', () => {
       const entry = props.history.find((h) => h.courId === btn.dataset.historyPlay);
       if (entry) props.onOpenHistoryEntry(entry);
     });
   });
 
-  container.querySelectorAll<HTMLButtonElement>('[data-history-del]').forEach((btn) => {
+  mainEl.querySelectorAll<HTMLButtonElement>('[data-history-del]').forEach((btn) => {
     btn.addEventListener('click', (e) => {
       e.stopPropagation();
       props.onDeleteHistoryEntry(btn.dataset.historyDel || '');
     });
   });
 
-  container.querySelectorAll<HTMLButtonElement>('[data-offline-play]').forEach((btn) => {
+  mainEl.querySelectorAll<HTMLButtonElement>('[data-offline-play]').forEach((btn) => {
     btn.addEventListener('click', () => {
       const rec = props.offlineRecords.find((r) => r.courId === btn.dataset.offlinePlay);
       if (rec) props.onOpenOffline(rec);
     });
   });
 
-  container.querySelectorAll<HTMLButtonElement>('[data-offline-del]').forEach((btn) => {
+  mainEl.querySelectorAll<HTMLButtonElement>('[data-offline-del]').forEach((btn) => {
     btn.addEventListener('click', () => {
       props.onDeleteOffline(btn.dataset.offlineDel || '');
     });
   });
-}
-
-function renderCoverMedia(course: CourseItem, theme: ResolvedTheme): string {
-  const fallbackSvg = renderCourseCover(course.coverSeed, theme);
-  if (!course.coverUrl) {
-    return fallbackSvg;
-  }
-  return `
-    <div class="relative w-full h-full">
-      ${fallbackSvg}
-      <img
-        src="${escapeHtml(course.coverUrl)}"
-        alt="${escapeHtml(course.subjName)}"
-        loading="lazy"
-        onerror="this.style.display='none'"
-        class="absolute inset-0 w-full h-full object-cover"
-      />
-    </div>
-  `;
 }
 
 function renderResumeBanner(
@@ -274,7 +277,7 @@ function renderResumeBanner(
     <section class="rounded-2xl bg-surface-container px-4 py-3.5 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
       <div class="flex items-center gap-4 min-w-0">
         <div class="w-[152px] aspect-video rounded-xl overflow-hidden shrink-0 relative bg-surface-high">
-          ${renderCoverMedia(course, theme)}
+          ${renderCourseCover(course.coverSeed, theme, course.subjName, '', true)}
           <div class="absolute bottom-0 left-0 right-0 h-[3px]" style="background: rgba(255,255,255,0.22);">
             <div class="h-full bg-primary" style="width:${pct}%;"></div>
           </div>
@@ -314,13 +317,13 @@ function renderCard(
   return `
     <article
       data-course-id="${escapeHtml(course.teclId)}"
-      class="ft-course-card cursor-pointer group flex flex-col gap-2.5 min-w-0"
+      class="ft-course-card cursor-pointer group flex flex-col gap-2 min-w-0"
     >
-      <div class="relative w-full aspect-video rounded-2xl overflow-hidden bg-surface-container">
-        ${renderCoverMedia(course, theme)}
+      <div class="relative w-full aspect-video rounded-2xl overflow-hidden bg-surface-container border border-hairline">
+        ${renderCourseCover(course.coverSeed, theme, course.subjName, course.teacNames)}
 
-        <div class="ft-card-play-badge absolute inset-0 flex items-center justify-center pointer-events-none" style="background: rgba(13,14,18,0.22);">
-          <div class="w-11 h-11 rounded-full bg-white/90 text-[#181920] flex items-center justify-center shadow-lg">
+        <div class="ft-card-play-badge absolute inset-0 flex items-center justify-center pointer-events-none" style="background: rgba(13,14,18,0.18);">
+          <div class="w-11 h-11 rounded-full bg-white/92 text-[#181920] flex items-center justify-center shadow-lg">
             ${icons.play(18)}
           </div>
         </div>
@@ -330,33 +333,30 @@ function renderCard(
           data-fav-btn="${escapeHtml(course.teclId)}"
           title="${isFav ? '取消收藏' : '收藏课程'}"
           class="absolute top-2.5 right-2.5 w-8 h-8 rounded-full flex items-center justify-center backdrop-blur-md transition-colors ${
-            isFav ? 'text-star' : 'text-white/80 hover:text-white'
+            isFav ? 'text-star' : theme === 'dark' ? 'text-white/80 hover:text-white' : 'text-[#252836]/70 hover:text-[#252836]'
           }"
-          style="background: rgba(13, 14, 18, 0.42);"
+          style="background: ${theme === 'dark' ? 'rgba(13, 14, 18, 0.42)' : 'rgba(255, 255, 255, 0.65)'};"
         >
           ${icons.star(16, isFav)}
         </button>
 
         <div
-          class="absolute bottom-2.5 right-2.5 px-2 py-0.5 rounded-md text-[12px] font-medium text-white tabular-nums backdrop-blur-sm"
-          style="background: rgba(13, 14, 18, 0.62);"
+          class="absolute bottom-2.5 right-2.5 px-2 py-0.5 rounded-md text-[12px] font-medium tabular-nums backdrop-blur-sm ${
+            theme === 'dark' ? 'text-white' : 'text-[#252836]'
+          }"
+          style="background: ${theme === 'dark' ? 'rgba(13, 14, 18, 0.58)' : 'rgba(255, 255, 255, 0.72)'};"
         >
           ${course.watchedLectures}/${course.courTimes} 节
         </div>
 
-        <div class="absolute bottom-0 left-0 right-0 h-[3px]" style="background: rgba(255,255,255,0.18);">
+        <div class="absolute bottom-0 left-0 right-0 h-[3px]" style="background: ${theme === 'dark' ? 'rgba(255,255,255,0.16)' : 'rgba(37,40,54,0.12)'};">
           <div class="h-full" style="width:${pct}%; background:${pct === 100 ? 'var(--success)' : 'var(--primary)'};"></div>
         </div>
       </div>
 
-      <div class="px-0.5 min-w-0 space-y-0.5">
-        <div class="flex items-center gap-2 min-w-0">
-          <h3 class="text-[14px] font-semibold text-fg truncate group-hover:text-primary transition-colors">${escapeHtml(course.subjName)}</h3>
-          ${isOffline ? `<span class="text-[12px] text-success shrink-0">离线</span>` : ''}
-        </div>
-        <div class="text-[12px] text-fg-muted truncate tabular-nums">
-          ${escapeHtml(course.teacNames || '未标注教师')} · ${course.watchedLectures}/${course.courTimes} 节
-        </div>
+      <div class="px-1 min-w-0 flex items-center justify-between gap-2 text-[12px] text-fg-muted tabular-nums">
+        <span class="truncate">${escapeHtml(course.teacNames || '未标注教师')}${course.clroName ? ` · ${escapeHtml(course.clroName)}` : ''}</span>
+        <span class="shrink-0">${isOffline ? '<span class="text-success mr-1.5">已缓存</span>' : ''}${pct > 0 ? `已看 ${pct}%` : `共 ${course.courTimes} 节`}</span>
       </div>
     </article>
   `;
@@ -399,9 +399,13 @@ function renderHistorySection(
             const matchedCourse = courses.find((c) => c.teclId === item.teclId);
             const dur = item.durationSec || 3300;
             const pct = Math.min(100, Math.round((item.positionSec / dur) * 100));
-            const cover = matchedCourse
-              ? renderCoverMedia(matchedCourse, theme)
-              : renderCourseCover(item.teclId.length + item.courseName.length, theme);
+            const cover = renderCourseCover(
+              matchedCourse?.coverSeed ?? item.teclId.length + item.courseName.length,
+              theme,
+              item.courseName,
+              '',
+              true
+            );
             const timeLabel = item.updatedAt
               ? new Date(item.updatedAt).toLocaleString('zh-CN', { month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit' })
               : '';
@@ -512,8 +516,7 @@ function renderSkeletonGrid(): string {
           () => `
         <div class="space-y-2.5 animate-pulse">
           <div class="w-full aspect-video rounded-2xl bg-surface-container"></div>
-          <div class="h-4 w-2/3 rounded bg-surface-container"></div>
-          <div class="h-3 w-1/2 rounded bg-surface-container"></div>
+          <div class="h-3.5 w-1/2 rounded bg-surface-container"></div>
         </div>`
         )
         .join('')}
