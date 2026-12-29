@@ -303,15 +303,21 @@ export class PlayerController {
     }, 220);
   }
 
-  private showStageLoading(message = '正在缓冲画面...'): void {
+  private showStageLoading(): void {
     this.stageLoadingHidden = false;
     const overlay = this.opts.container.querySelector<HTMLElement>('#pStageLoading');
-    const txt = overlay?.querySelector<HTMLElement>('#pStageLoadingText');
-    if (txt) txt.textContent = message;
     if (!overlay) return;
     overlay.classList.remove('hidden');
     void overlay.offsetWidth;
     overlay.classList.remove('opacity-0');
+  }
+
+  private controlToggleClass(active: boolean, extra = ''): string {
+    return `${extra} transition-colors whitespace-nowrap ${
+      active
+        ? 'bg-[#BDC5EE] text-[#13172B] font-semibold shadow-sm hover:bg-[#CDD4F5]'
+        : 'text-white/65 hover:text-white hover:bg-white/12'
+    }`;
   }
 
   private isAnyControlMenuOpen(): boolean {
@@ -454,7 +460,6 @@ export class PlayerController {
 
     // Update header title & highlight target lecture card instantly (ZERO white screen!)
     const titleEl = this.opts.container.querySelector<HTMLElement>('#pHeaderTitle');
-    const cleanTitle = targetLecture.title.replace(/^\d{2}-\d{2}\s+\d{2}:\d{2}\s*·\s*/, '');
     if (titleEl) {
       titleEl.innerHTML = `${escapeHtml(this.opts.course.subjName)}<span class="text-fg-muted font-normal"> · ${escapeHtml(targetLecture.title)}</span>`;
     }
@@ -473,7 +478,7 @@ export class PlayerController {
     if (this.sideTab === 'lectures' || this.sideTab === 'transcript') {
       this.renderSidePanelContent();
     }
-    this.showStageLoading(`正在切换至 ${cleanTitle}...`);
+    this.showStageLoading();
   }
 
   public applySwitchedLecture(payload: {
@@ -929,10 +934,36 @@ export class PlayerController {
                   <span>互换左右</span>
                 </button>
 
-                <!-- Smooth Buffering Overlay (prevents jarring black screen flash) -->
-                <div id="pStageLoading" class="${this.opts.isDemo ? 'hidden' : ''} pointer-events-none absolute inset-0 z-15 flex flex-col items-center justify-center gap-2.5 transition-opacity duration-200" style="background: radial-gradient(circle at 50% 40%, rgba(81,93,140,0.22), rgba(10,12,20,0.92));">
-                  <div class="w-6 h-6 rounded-full border-2 border-[#BDC5EE] border-t-transparent animate-spin"></div>
-                  <span id="pStageLoadingText" class="text-[12px] text-white/80">正在缓冲画面...</span>
+                <!-- Bilibili-style Animated Buffering Bumper -->
+                <div id="pStageLoading" class="${this.opts.isDemo ? 'hidden' : ''} pointer-events-none absolute inset-0 z-15 flex flex-col items-center justify-center gap-3.5 transition-opacity duration-200" style="background: #0A0C14;">
+                  <div class="ft-bili-float flex items-center justify-center">
+                    <svg width="88" height="72" viewBox="0 0 88 72" fill="none" xmlns="http://www.w3.org/2000/svg" aria-hidden="true">
+                      <defs>
+                        <linearGradient id="btBumperGem" x1="28" y1="22" x2="60" y2="54" gradientUnits="userSpaceOnUse">
+                          <stop offset="0%" stop-color="#38BDF8"/>
+                          <stop offset="30%" stop-color="#818CF8"/>
+                          <stop offset="56%" stop-color="#E879F9"/>
+                          <stop offset="82%" stop-color="#FBBF24"/>
+                          <stop offset="100%" stop-color="#34D399"/>
+                        </linearGradient>
+                      </defs>
+                      <!-- Cute mini TV antennae -->
+                      <path d="M29 10 L40 20 M59 10 L48 20" stroke="#E5E7F5" stroke-width="3.4" stroke-linecap="round"/>
+                      <!-- Mini TV rounded shell -->
+                      <rect x="14" y="20" width="60" height="40" rx="12" fill="#171A26" stroke="#E5E7F5" stroke-width="3.4"/>
+                      <!-- Pulsing Gemini 7-color 4-point sparkle inside screen -->
+                      <g class="ft-bili-star">
+                        <path d="M44 26 C44 35 49 40 58 40 C49 40 44 45 44 54 C44 45 39 40 30 40 C39 40 44 35 44 26 Z" fill="url(#btBumperGem)"/>
+                        <circle cx="44" cy="40" r="3" fill="#FFFFFF" fill-opacity="0.88"/>
+                      </g>
+                    </svg>
+                  </div>
+                  <div class="text-[14px] font-medium tracking-wide text-white/90">漏掉的课，补天帮你补回来</div>
+                  <div class="flex items-center gap-1.5" aria-hidden="true">
+                    <span class="ft-bili-dot w-1.5 h-1.5 rounded-full bg-[#38BDF8]" style="animation-delay: 0ms;"></span>
+                    <span class="ft-bili-dot w-1.5 h-1.5 rounded-full bg-[#C084FC]" style="animation-delay: 140ms;"></span>
+                    <span class="ft-bili-dot w-1.5 h-1.5 rounded-full bg-[#FBBF24]" style="animation-delay: 280ms;"></span>
+                  </div>
                 </div>
 
                 <!-- Centered Play/Pause Flash Feedback -->
@@ -997,9 +1028,9 @@ export class PlayerController {
                     </div>
 
                     <div class="flex items-center gap-1">
-                      <!-- Fit / Remove Black Bars Popover -->
+                      <!-- Fit / Remove Black Bars Popover (fixed min-width to prevent shift) -->
                       <div class="relative">
-                        <button id="pFitBtn" type="button" class="px-2.5 py-1 rounded-full text-[12px] text-white/85 hover:text-white hover:bg-white/14 transition-colors whitespace-nowrap" title="画面比例（去除上下黑边）">
+                        <button id="pFitBtn" type="button" class="${this.controlToggleClass(this.videoFit !== 'contain', 'inline-flex items-center justify-center min-w-[56px] h-7 px-2 rounded-full text-[12px]')}" title="画面比例（去除上下黑边）">
                           <span id="pFitLabel">${this.videoFit === 'cover' ? '去黑边' : this.videoFit === 'fill' ? '拉伸' : '适应'}</span>
                         </button>
                         <div id="pFitMenu" class="hidden ft-popover-up absolute bottom-10 right-0 w-36 rounded-xl bg-[#181a24]/95 backdrop-blur-xl border border-white/15 shadow-2xl p-1.5 z-40 space-y-0.5 text-white">
@@ -1021,22 +1052,14 @@ export class PlayerController {
                       </div>
 
                       <!-- Warm Non-Harsh Vocal Enhancement Toggle -->
-                      <button id="pAudioEnhBtn" type="button" class="inline-flex items-center gap-1 px-2.5 py-1 rounded-full text-[12px] transition-colors whitespace-nowrap ${
-                        this.audioEnhance
-                          ? 'bg-[#BDC5EE]/28 text-white font-medium'
-                          : 'text-white/85 hover:text-white hover:bg-white/14'
-                      }" title="人声增强">
+                      <button id="pAudioEnhBtn" type="button" class="${this.controlToggleClass(this.audioEnhance, 'inline-flex items-center justify-center gap-1 h-7 px-2.5 rounded-full text-[12px]')}" title="人声增强">
                         ${icons.waveform(14)}
                         <span>人声增强</span>
                       </button>
 
-                      <!-- 2-Pass Retina WebGL2 Super-Resolution Popover -->
+                      <!-- 2-Pass Retina WebGL2 Super-Resolution Popover (fixed min-width so neighbors never shift!) -->
                       <div class="relative">
-                        <button id="pEnhanceBtn" type="button" class="px-2.5 py-1 rounded-full text-[12px] transition-colors whitespace-nowrap ${
-                          this.enhanceLevel === 'off'
-                            ? 'text-white/85 hover:text-white hover:bg-white/14'
-                            : 'bg-[#BDC5EE]/28 text-white font-medium'
-                        }" title="画面超分">
+                        <button id="pEnhanceBtn" type="button" class="${this.controlToggleClass(this.enhanceLevel !== 'off', 'inline-flex items-center justify-center min-w-[78px] h-7 px-2 rounded-full text-[12px]')}" title="画面超分">
                           <span id="pEnhanceLabel">${this.enhanceLevel === 'text' ? '超分·清晰' : this.enhanceLevel === 'strong' ? '超分·板书' : '超分'}</span>
                         </button>
                         <div id="pEnhanceMenu" class="hidden ft-popover-up absolute bottom-10 right-0 w-36 rounded-xl bg-[#181a24]/95 backdrop-blur-xl border border-white/15 shadow-2xl p-1.5 z-40 space-y-0.5 text-white">
@@ -1057,9 +1080,9 @@ export class PlayerController {
                         </div>
                       </div>
 
-                      <!-- Speed Dropdown -->
+                      <!-- Speed Dropdown (fixed min-width) -->
                       <div class="relative">
-                        <button id="pSpeedBtn" type="button" class="px-2.5 py-1 rounded-full text-[12px] font-mono font-medium tabular-nums text-white/95 hover:bg-white/14 transition-colors" title="倍速 ([ / ])">
+                        <button id="pSpeedBtn" type="button" class="inline-flex items-center justify-center min-w-[48px] h-7 px-2 rounded-full text-[12px] font-mono font-medium tabular-nums text-white/95 hover:bg-white/14 transition-colors" title="倍速 ([ / ])">
                           ${formatSpeed(this.speed)}
                         </button>
                         <div id="pSpeedMenu" class="hidden ft-popover-up absolute bottom-10 right-0 w-24 rounded-xl bg-[#181a24]/95 backdrop-blur-xl border border-white/15 shadow-2xl py-1 z-40 text-white">
@@ -1073,9 +1096,7 @@ export class PlayerController {
                       </div>
 
                       <!-- Subtitle Toggle -->
-                      <button id="pSubBtn" type="button" class="w-8 h-8 rounded-full flex items-center justify-center transition-colors ${
-                        this.subtitlesOn ? 'bg-[#BDC5EE]/28 text-white' : 'text-white/75 hover:text-white hover:bg-white/14'
-                      }" title="字幕开关">
+                      <button id="pSubBtn" type="button" class="${this.controlToggleClass(this.subtitlesOn, 'w-8 h-8 rounded-full flex items-center justify-center')}" title="字幕开关">
                         ${icons.subtitles(16)}
                       </button>
 
@@ -2696,6 +2717,13 @@ export class PlayerController {
         this.applyVideoFitAndEnhance();
         const lbl = c.querySelector('#pFitLabel');
         if (lbl) lbl.textContent = fit === 'cover' ? '去黑边' : fit === 'fill' ? '拉伸' : '适应';
+        const fitBtnEl = c.querySelector<HTMLButtonElement>('#pFitBtn');
+        if (fitBtnEl) {
+          fitBtnEl.className = this.controlToggleClass(
+            fit !== 'contain',
+            'inline-flex items-center justify-center min-w-[56px] h-7 px-2 rounded-full text-[12px]'
+          );
+        }
         c.querySelectorAll<HTMLButtonElement>('[data-fit]').forEach((b) => {
           const active = b.dataset.fit === fit;
           b.className = `w-full px-2.5 py-1.5 rounded-lg text-left text-[12px] flex items-center justify-between hover:bg-white/10 transition-colors ${
@@ -2722,11 +2750,10 @@ export class PlayerController {
         this.vocalEnhancer.setEnabled(false);
       }
       const btn = e.currentTarget as HTMLButtonElement;
-      btn.className = `inline-flex items-center gap-1 px-2.5 py-1 rounded-full text-[12px] transition-colors whitespace-nowrap ${
-        this.audioEnhance
-          ? 'bg-[#BDC5EE]/28 text-white font-medium'
-          : 'text-white/85 hover:text-white hover:bg-white/14'
-      }`;
+      btn.className = this.controlToggleClass(
+        this.audioEnhance,
+        'inline-flex items-center justify-center gap-1 h-7 px-2.5 rounded-full text-[12px]'
+      );
       this.opts.onAudioEnhanceChange(this.audioEnhance);
       this.opts.onToast(this.audioEnhance ? '已开启人声增强' : '已关闭人声增强');
     });
@@ -2761,11 +2788,10 @@ export class PlayerController {
         if (lbl) lbl.textContent = lv === 'text' ? '超分·清晰' : lv === 'strong' ? '超分·板书' : '超分';
         const enhBtn = c.querySelector<HTMLButtonElement>('#pEnhanceBtn');
         if (enhBtn) {
-          enhBtn.className = `px-2.5 py-1 rounded-full text-[12px] transition-colors whitespace-nowrap ${
-            lv === 'off'
-              ? 'text-white/85 hover:text-white hover:bg-white/14'
-              : 'bg-[#BDC5EE]/28 text-white font-medium'
-          }`;
+          enhBtn.className = this.controlToggleClass(
+            lv !== 'off',
+            'inline-flex items-center justify-center min-w-[78px] h-7 px-2 rounded-full text-[12px]'
+          );
         }
         c.querySelectorAll<HTMLButtonElement>('[data-enhance]').forEach((b) => {
           const active = b.dataset.enhance === lv;
@@ -2802,9 +2828,10 @@ export class PlayerController {
     c.querySelector('#pSubBtn')?.addEventListener('click', (e) => {
       this.subtitlesOn = !this.subtitlesOn;
       const btn = e.currentTarget as HTMLButtonElement;
-      btn.className = `w-8 h-8 rounded-full flex items-center justify-center transition-colors ${
-        this.subtitlesOn ? 'bg-[#BDC5EE]/28 text-white' : 'text-white/75 hover:text-white hover:bg-white/14'
-      }`;
+      btn.className = this.controlToggleClass(
+        this.subtitlesOn,
+        'w-8 h-8 rounded-full flex items-center justify-center'
+      );
       this.opts.onSubtitleToggle(this.subtitlesOn);
       this.updateTimeDisplay();
     });

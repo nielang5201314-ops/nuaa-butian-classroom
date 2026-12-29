@@ -385,7 +385,10 @@ html.dark mark.ft-mark {
   .ft-modal-panel,
   .ft-modal-backdrop,
   .ft-mini-enter,
-  .ft-center-flash {
+  .ft-center-flash,
+  .ft-bili-float,
+  .ft-bili-star,
+  .ft-bili-dot {
     animation: none !important;
   }
   .ft-layer,
@@ -516,4 +519,31 @@ input[type="range"].ft-range-light::-webkit-slider-thumb {
   background: #FFFFFF;
   box-shadow: 0 1px 4px rgba(0, 0, 0, 0.35);
   cursor: pointer;
+}
+
+/* Bilibili-style playful buffering bumper animation */
+.ft-bili-float {
+  animation: ftBiliFloat 1.6s ease-in-out infinite;
+}
+@keyframes ftBiliFloat {
+  0%, 100% { transform: translateY(0); }
+  50% { transform: translateY(-5px); }
+}
+
+.ft-bili-star {
+  transform-box: fill-box;
+  transform-origin: center;
+  animation: ftStarPulse 1.4s ease-in-out infinite;
+}
+@keyframes ftStarPulse {
+  0%, 100% { transform: scale(0.92); opacity: 0.88; }
+  50% { transform: scale(1.1); opacity: 1; }
+}
+
+.ft-bili-dot {
+  animation: ftBiliDot 1.1s ease-in-out infinite;
+}
+@keyframes ftBiliDot {
+  0%, 100% { transform: translateY(0); opacity: 0.45; }
+  50% { transform: translateY(-4px); opacity: 1; }
 }
