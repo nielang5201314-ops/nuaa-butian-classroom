@@ -86,6 +86,8 @@ export interface PlayerControllerOptions {
   onUpdateNote: (noteId: string, text: string) => Promise<void>;
   onDeleteNote: (noteId: string) => Promise<void>;
   onExportMarkdown: (filename: string, content: string, imageNames?: string[]) => Promise<void>;
+  onExportPdf: (filename: string, notes: LectureNote[]) => Promise<void>;
+  onExportHtml: (filename: string, notes: LectureNote[]) => Promise<void>;
   onDownloadPdf: (file: CoursewareFile) => Promise<void>;
   onOfflineDownload: (opts: { viewMode: OfflineViewMode; quality: OfflineQuality }) => Promise<void>;
   onToast: (message: string, tone?: 'ok' | 'warn' | 'error') => void;
@@ -192,6 +194,7 @@ export class PlayerController {
       this.opts.container.querySelector('#pFitMenu')?.classList.add('hidden');
       this.opts.container.querySelector('#pEnhanceMenu')?.classList.add('hidden');
       this.opts.container.querySelector('#pCropMenu')?.classList.add('hidden');
+      this.opts.container.querySelector('#pExportMenu')?.classList.add('hidden');
     };
 
     this.mount();
@@ -1517,13 +1520,30 @@ export class PlayerController {
 
     // Notes tab
     const sortedNotes = [...this.notes].sort((a, b) => a.timeSec - b.timeSec);
-    const hasImages = sortedNotes.some((n) => Boolean(n.imageName));
     body.innerHTML = `
       <div class="shrink-0 px-3 pb-2 flex items-center justify-between">
         <span class="text-[12px] text-fg-subtle">共 ${sortedNotes.length} 条笔记</span>
-        <button id="pExportMdBtn" type="button" class="px-2.5 py-1 rounded-full text-[12px] font-medium bg-surface-container text-primary hover:bg-surface-high transition-colors">
-          ${hasImages ? '导出笔记（含图）' : '导出 Markdown'}
-        </button>
+        <div class="relative">
+          <button id="pExportMenuBtn" type="button" class="ft-press inline-flex items-center gap-1 px-2.5 py-1 rounded-full text-[12px] font-medium bg-surface-container text-primary hover:bg-surface-high transition-colors">
+            <span>导出笔记</span>
+            ${icons.chevronDown(12)}
+          </button>
+          <div id="pExportMenu" class="hidden ft-popover absolute right-0 top-8 w-[240px] rounded-2xl bg-surface-high border border-hairline shadow-xl p-1.5 z-40 space-y-0.5">
+            <button type="button" data-export-fmt="pdf" class="w-full px-3 py-2 rounded-xl text-left hover:bg-surface-highest transition-colors space-y-0.5">
+              <div class="text-[12px] font-semibold text-primary">导出 PDF（推荐 · 图文一体）</div>
+              <div class="text-[12px] text-fg-subtle">不裂图，适合打印与 iPad 复习</div>
+            </button>
+            <button type="button" data-export-fmt="html" class="w-full px-3 py-2 rounded-xl text-left hover:bg-surface-highest transition-colors space-y-0.5">
+              <div class="text-[12px] font-medium text-fg">导出单文件 HTML</div>
+              <div class="text-[12px] text-fg-subtle">图文内嵌一个文件，浏览器离线看</div>
+            </button>
+            <div class="h-px bg-hairline my-1"></div>
+            <button type="button" data-export-fmt="md" class="w-full px-3 py-2 rounded-xl text-left hover:bg-surface-highest transition-colors space-y-0.5">
+              <div class="text-[12px] font-medium text-fg-muted">导出 Markdown（含图文件夹）</div>
+              <div class="text-[12px] text-fg-subtle">适合 Typora / Obsidian 本地库</div>
+            </button>
+          </div>
+        </div>
       </div>
       <div class="flex-1 overflow-y-auto ft-scroll px-3 pb-3 space-y-2.5">
         ${
@@ -1570,22 +1590,38 @@ export class PlayerController {
       </div>
     `;
 
-    body.querySelector('#pExportMdBtn')?.addEventListener('click', () => {
-      if (!this.notes.length) {
-        this.opts.onToast('暂无可导出的笔记', 'warn');
-        return;
-      }
-      const md = buildMarkdownExport(
-        this.opts.detail.subjName || this.opts.course.subjName,
-        this.opts.detail.title,
-        this.opts.detail.teacherName,
-        this.notes
-      );
-      const imageNames = this.notes
-        .map((n) => n.imageName)
-        .filter((x): x is string => Boolean(x));
-      const fname = `${safeFilename(this.opts.detail.subjName)}_${safeFilename(this.opts.detail.title)}.md`;
-      void this.opts.onExportMarkdown(fname, md, imageNames);
+    const exportBtn = body.querySelector('#pExportMenuBtn');
+    const exportMenu = body.querySelector('#pExportMenu');
+    exportBtn?.addEventListener('click', (e) => {
+      e.stopPropagation();
+      exportMenu?.classList.toggle('hidden');
+    });
+    body.querySelectorAll<HTMLButtonElement>('[data-export-fmt]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        exportMenu?.classList.add('hidden');
+        if (!this.notes.length) {
+          this.opts.onToast('暂无可导出的笔记', 'warn');
+          return;
+        }
+        const fmt = btn.dataset.exportFmt;
+        const base = `${safeFilename(this.opts.detail.subjName || this.opts.course.subjName)}_${safeFilename(this.opts.detail.title)}`;
+        if (fmt === 'pdf') {
+          void this.opts.onExportPdf(`${base}.pdf`, [...this.notes]);
+        } else if (fmt === 'html') {
+          void this.opts.onExportHtml(`${base}.html`, [...this.notes]);
+        } else {
+          const md = buildMarkdownExport(
+            this.opts.detail.subjName || this.opts.course.subjName,
+            this.opts.detail.title,
+            this.opts.detail.teacherName,
+            this.notes
+          );
+          const imageNames = this.notes
+            .map((n) => n.imageName)
+            .filter((x): x is string => Boolean(x));
+          void this.opts.onExportMarkdown(`${base}.md`, md, imageNames);
+        }
+      });
     });
 
     body.querySelectorAll<HTMLButtonElement>('[data-note-jump]').forEach((btn) => {

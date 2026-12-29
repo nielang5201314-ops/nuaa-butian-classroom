@@ -932,6 +932,48 @@ export async function exportMarkdownFile(
   return true;
 }
 
+export async function exportNotesPdfFile(payload: {
+  filename: string;
+  courseName: string;
+  lectureTitle: string;
+  teacherName: string;
+  notes: LectureNote[];
+}): Promise<boolean> {
+  try {
+    const res = await fetch('/local/export-pdf', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload),
+    });
+    if (!res.ok) return false;
+    const d = (await res.json()) as { saved?: boolean };
+    return Boolean(d.saved);
+  } catch {
+    return false;
+  }
+}
+
+export async function exportNotesHtmlFile(payload: {
+  filename: string;
+  courseName: string;
+  lectureTitle: string;
+  teacherName: string;
+  notes: LectureNote[];
+}): Promise<boolean> {
+  try {
+    const res = await fetch('/local/export-html', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload),
+    });
+    if (!res.ok) return false;
+    const d = (await res.json()) as { saved?: boolean };
+    return Boolean(d.saved);
+  } catch {
+    return false;
+  }
+}
+
 export async function downloadPdfFile(url: string, filename: string): Promise<boolean> {
   try {
     const res = await fetch('/local/download-pdf', {

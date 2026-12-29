@@ -464,6 +464,377 @@ final class StorageManager: NSObject, URLSessionDownloadDelegate {
         return saved
     }
 
+    private static func formatClock(_ seconds: Double) -> String {
+        guard seconds.isFinite && seconds >= 0 else { return "00:00" }
+        let total = Int(seconds.rounded(.down))
+        let h = total / 3600
+        let m = (total % 3600) / 60
+        let s = total % 60
+        return h > 0 ? String(format: "%d:%02d:%02d", h, m, s) : String(format: "%02d:%02d", m, s)
+    }
+
+    private static func escapeHTMLText(_ raw: String) -> String {
+        return raw
+            .replacingOccurrences(of: "&", with: "&amp;")
+            .replacingOccurrences(of: "<", with: "&lt;")
+            .replacingOccurrences(of: ">", with: "&gt;")
+            .replacingOccurrences(of: "\"", with: "&quot;")
+    }
+
+    func exportNotesPDFWithPanel(
+        defaultName: String,
+        courseName: String,
+        lectureTitle: String,
+        teacherName: String,
+        notes: [[String: Any]]
+    ) -> Bool {
+        let sorted = notes.sorted {
+            let a = ($0["timeSec"] as? Double) ?? Double(($0["timeSec"] as? Int) ?? 0)
+            let b = ($1["timeSec"] as? Double) ?? Double(($1["timeSec"] as? Int) ?? 0)
+            return a < b
+        }
+
+        let pdfName = defaultName.lowercased().hasSuffix(".pdf") ? defaultName : "\(defaultName).pdf"
+        var destURL: URL?
+        let pickPanel = {
+            let panel = NSSavePanel()
+            panel.nameFieldStringValue = pdfName
+            panel.canCreateDirectories = true
+            panel.title = "导出 PDF 笔记（图文一体）"
+            if panel.runModal() == .OK {
+                destURL = panel.url
+            }
+        }
+        if Thread.isMainThread { pickPanel() } else { DispatchQueue.main.sync(execute: pickPanel) }
+        guard let dest = destURL else { return false }
+
+        let pageW: CGFloat = 595.28 // A4 width in pt
+        let pageH: CGFloat = 841.89 // A4 height in pt
+        let marginX: CGFloat = 42
+        let marginTop: CGFloat = 44
+        let marginBottom: CGFloat = 46
+        let contentW = pageW - marginX * 2
+        let maxY = pageH - marginBottom
+
+        var mediaBox = CGRect(x: 0, y: 0, width: pageW, height: pageH)
+        guard let pdfCtx = CGContext(dest as CFURL, mediaBox: &mediaBox, nil) else {
+            return false
+        }
+
+        let titleFont = NSFont.systemFont(ofSize: 19, weight: .semibold)
+        let metaFont = NSFont.systemFont(ofSize: 10.5, weight: .regular)
+        let badgeFont = NSFont.monospacedDigitSystemFont(ofSize: 9.5, weight: .semibold)
+        let slideFont = NSFont.systemFont(ofSize: 10.5, weight: .medium)
+        let bodyFont = NSFont.systemFont(ofSize: 11.5, weight: .regular)
+        let footerFont = NSFont.systemFont(ofSize: 9, weight: .regular)
+
+        let inkColor = NSColor(calibratedRed: 0.14, green: 0.15, blue: 0.19, alpha: 1.0)
+        let mutedColor = NSColor(calibratedRed: 0.40, green: 0.42, blue: 0.48, alpha: 1.0)
+        let accentColor = NSColor(calibratedRed: 0.32, green: 0.36, blue: 0.55, alpha: 1.0)
+        let badgeBg = NSColor(calibratedRed: 0.90, green: 0.91, blue: 0.97, alpha: 1.0)
+        let borderColor = NSColor(calibratedRed: 0.85, green: 0.86, blue: 0.90, alpha: 1.0)
+
+        var pageNum = 0
+        var y: CGFloat = marginTop
+
+        func drawFooter() {
+            let text = "第 \(pageNum) 页 · 云翼课堂笔记"
+            let attrs: [NSAttributedString.Key: Any] = [.font: footerFont, .foregroundColor: mutedColor]
+            let size = (text as NSString).size(withAttributes: attrs)
+            let rect = CGRect(x: (pageW - size.width) / 2, y: pageH - 28, width: size.width, height: size.height)
+            (text as NSString).draw(in: rect, withAttributes: attrs)
+        }
+
+        func beginPage() {
+            pageNum += 1
+            pdfCtx.beginPDFPage(nil)
+            // White background
+            pdfCtx.setFillColor(NSColor.white.cgColor)
+            pdfCtx.fill(mediaBox)
+            let nsCtx = NSGraphicsContext(cgContext: pdfCtx, flipped: true)
+            NSGraphicsContext.saveGraphicsState()
+            NSGraphicsContext.current = nsCtx
+            y = marginTop
+        }
+
+        func endPage() {
+            drawFooter()
+            NSGraphicsContext.restoreGraphicsState()
+            pdfCtx.endPDFPage()
+        }
+
+        // First page header
+        beginPage()
+        let titleAttr: [NSAttributedString.Key: Any] = [.font: titleFont, .foregroundColor: inkColor]
+        let titleBox = (courseName as NSString).boundingRect(
+            with: CGSize(width: contentW, height: 120),
+            options: [.usesLineFragmentOrigin, .usesFontLeading],
+            attributes: titleAttr
+        )
+        (courseName as NSString).draw(
+            with: CGRect(x: marginX, y: y, width: contentW, height: ceil(titleBox.height) + 4),
+            options: [.usesLineFragmentOrigin, .usesFontLeading],
+            attributes: titleAttr
+        )
+        y += ceil(titleBox.height) + 6
+
+        let df = DateFormatter()
+        df.dateFormat = "yyyy-MM-dd HH:mm"
+        var metaParts: [String] = []
+        if !lectureTitle.isEmpty { metaParts.append(lectureTitle) }
+        if !teacherName.isEmpty { metaParts.append("主讲：\(teacherName)") }
+        metaParts.append("导出：\(df.string(from: Date()))")
+        metaParts.append("共 \(sorted.count) 条")
+        let metaLine = metaParts.joined(separator: "  ·  ")
+        (metaLine as NSString).draw(
+            in: CGRect(x: marginX, y: y, width: contentW, height: 18),
+            withAttributes: [.font: metaFont, .foregroundColor: mutedColor]
+        )
+        y += 22
+
+        borderColor.setStroke()
+        let rule = NSBezierPath()
+        rule.lineWidth = 0.75
+        rule.move(to: CGPoint(x: marginX, y: y))
+        rule.line(to: CGPoint(x: pageW - marginX, y: y))
+        rule.stroke()
+        y += 18
+
+        // Render each note cleanly
+        let paraStyle = NSMutableParagraphStyle()
+        paraStyle.lineSpacing = 3.5
+
+        for item in sorted {
+            let timeSec = (item["timeSec"] as? Double) ?? Double((item["timeSec"] as? Int) ?? 0)
+            let timeLabel = Self.formatClock(timeSec)
+            let slideTitle = ((item["slideTitle"] as? String) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+            let text = ((item["text"] as? String) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+
+            var loadedImg: NSImage?
+            var imgDrawSize = CGSize.zero
+            if let imgName = item["imageName"] as? String,
+               let imgURL = noteImageURL(fileName: imgName),
+               let img = NSImage(contentsOf: imgURL) {
+                let rawW = max(1, img.size.width)
+                let rawH = max(1, img.size.height)
+                var w = contentW
+                var h = w * (rawH / rawW)
+                if h > 340 {
+                    h = 340
+                    w = h * (rawW / rawH)
+                }
+                loadedImg = img
+                imgDrawSize = CGSize(width: w, height: h)
+            }
+
+            let headerH: CGFloat = 22
+            let minNeeded = headerH + (loadedImg != nil ? min(imgDrawSize.height + 10, 220) : 24)
+            if y + minNeeded > maxY && y > marginTop + 20 {
+                endPage()
+                beginPage()
+            }
+
+            // Timestamp pill
+            let bAttrs: [NSAttributedString.Key: Any] = [.font: badgeFont, .foregroundColor: accentColor]
+            let bSize = (timeLabel as NSString).size(withAttributes: bAttrs)
+            let pillRect = CGRect(x: marginX, y: y, width: bSize.width + 14, height: 18)
+            let pillPath = NSBezierPath(roundedRect: pillRect, xRadius: 9, yRadius: 9)
+            badgeBg.setFill()
+            pillPath.fill()
+            (timeLabel as NSString).draw(
+                at: CGPoint(x: pillRect.minX + 7, y: pillRect.minY + (18 - bSize.height) / 2),
+                withAttributes: bAttrs
+            )
+
+            if !slideTitle.isEmpty {
+                let sAttrs: [NSAttributedString.Key: Any] = [.font: slideFont, .foregroundColor: mutedColor]
+                (slideTitle as NSString).draw(
+                    in: CGRect(x: pillRect.maxX + 8, y: y + 2, width: contentW - pillRect.width - 8, height: 16),
+                    withAttributes: sAttrs
+                )
+            }
+            y += headerH + 6
+
+            // Embedded screenshot image (scaled to aspect ratio)
+            if let img = loadedImg {
+                if y + imgDrawSize.height + 6 > maxY && y > marginTop + 30 {
+                    endPage()
+                    beginPage()
+                }
+                let imgX = marginX + (contentW - imgDrawSize.width) / 2
+                let imgRect = CGRect(x: imgX, y: y, width: imgDrawSize.width, height: imgDrawSize.height)
+                let framePath = NSBezierPath(roundedRect: imgRect, xRadius: 6, yRadius: 6)
+                NSGraphicsContext.saveGraphicsState()
+                framePath.addClip()
+                img.draw(in: imgRect, from: .zero, operation: .sourceOver, fraction: 1.0, respectFlipped: true, hints: nil)
+                NSGraphicsContext.restoreGraphicsState()
+                borderColor.setStroke()
+                framePath.lineWidth = 0.75
+                framePath.stroke()
+                y += imgDrawSize.height + 10
+            }
+
+            // Note body text
+            if !text.isEmpty {
+                let tAttrs: [NSAttributedString.Key: Any] = [
+                    .font: bodyFont,
+                    .foregroundColor: inkColor,
+                    .paragraphStyle: paraStyle,
+                ]
+                let tBox = (text as NSString).boundingRect(
+                    with: CGSize(width: contentW, height: .greatestFiniteMagnitude),
+                    options: [.usesLineFragmentOrigin, .usesFontLeading],
+                    attributes: tAttrs
+                )
+                let drawH = ceil(tBox.height) + 4
+                if y + drawH > maxY && y > marginTop + 30 {
+                    endPage()
+                    beginPage()
+                }
+                (text as NSString).draw(
+                    with: CGRect(x: marginX, y: y, width: contentW, height: drawH),
+                    options: [.usesLineFragmentOrigin, .usesFontLeading],
+                    attributes: tAttrs
+                )
+                y += drawH + 6
+            }
+
+            // Spacing & faint divider between notes
+            y += 10
+            if y < maxY - 20 {
+                NSColor(calibratedRed: 0.91, green: 0.92, blue: 0.95, alpha: 1.0).setStroke()
+                let sep = NSBezierPath()
+                sep.lineWidth = 0.5
+                sep.move(to: CGPoint(x: marginX, y: y))
+                sep.line(to: CGPoint(x: pageW - marginX, y: y))
+                sep.stroke()
+                y += 16
+            }
+        }
+
+        endPage()
+        pdfCtx.closePDF()
+
+        DispatchQueue.main.async {
+            NSWorkspace.shared.activateFileViewerSelecting([dest])
+        }
+        return true
+    }
+
+    func exportNotesHTMLWithPanel(
+        defaultName: String,
+        courseName: String,
+        lectureTitle: String,
+        teacherName: String,
+        notes: [[String: Any]]
+    ) -> Bool {
+        let sorted = notes.sorted {
+            let a = ($0["timeSec"] as? Double) ?? Double(($0["timeSec"] as? Int) ?? 0)
+            let b = ($1["timeSec"] as? Double) ?? Double(($1["timeSec"] as? Int) ?? 0)
+            return a < b
+        }
+
+        let htmlName = defaultName.lowercased().hasSuffix(".html") ? defaultName : "\(defaultName).html"
+        var destURL: URL?
+        let pickPanel = {
+            let panel = NSSavePanel()
+            panel.nameFieldStringValue = htmlName
+            panel.canCreateDirectories = true
+            panel.title = "导出单文件网页笔记（图文一体）"
+            if panel.runModal() == .OK {
+                destURL = panel.url
+            }
+        }
+        if Thread.isMainThread { pickPanel() } else { DispatchQueue.main.sync(execute: pickPanel) }
+        guard let dest = destURL else { return false }
+
+        let df = DateFormatter()
+        df.dateFormat = "yyyy-MM-dd HH:mm"
+        let esc = Self.escapeHTMLText
+
+        var cards = ""
+        for item in sorted {
+            let timeSec = (item["timeSec"] as? Double) ?? Double((item["timeSec"] as? Int) ?? 0)
+            let timeLabel = Self.formatClock(timeSec)
+            let slideTitle = ((item["slideTitle"] as? String) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+            let text = ((item["text"] as? String) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+
+            var imgTag = ""
+            if let imgName = item["imageName"] as? String,
+               let imgURL = noteImageURL(fileName: imgName),
+               let pngData = try? Data(contentsOf: imgURL) {
+                let b64 = pngData.base64EncodedString()
+                imgTag = "<img src=\"data:image/png;base64,\(b64)\" alt=\"课堂截图 \(esc(timeLabel))\" />"
+            }
+
+            let textTag = text.isEmpty ? "" : "<p>\(esc(text).replacingOccurrences(of: "\n", with: "<br/>"))</p>"
+            let slideTag = slideTitle.isEmpty ? "" : "<span class=\"slide\">\(esc(slideTitle))</span>"
+            cards += """
+            <article class="note">
+              <div class="note-head"><span class="badge">\(esc(timeLabel))</span>\(slideTag)</div>
+              \(imgTag)
+              \(textTag)
+            </article>
+            """
+        }
+
+        let html = """
+        <!doctype html>
+        <html lang="zh-CN">
+        <head>
+          <meta charset="utf-8" />
+          <meta name="viewport" content="width=device-width, initial-scale=1" />
+          <title>\(esc(courseName)) · 课堂笔记</title>
+          <style>
+            :root { color-scheme: light dark; }
+            body { font-family: -apple-system, BlinkMacSystemFont, "PingFang SC", sans-serif; margin: 0; padding: 36px 20px; background: #F7F7FA; color: #1E1F26; line-height: 1.65; }
+            .wrap { max-width: 820px; margin: 0 auto; }
+            header { margin-bottom: 28px; padding-bottom: 16px; border-bottom: 1px solid rgba(30,31,38,0.12); }
+            h1 { margin: 0 0 8px; font-size: 26px; font-weight: 650; letter-spacing: -0.02em; }
+            .meta { font-size: 13px; color: #646674; }
+            .note { background: #FFFFFF; border-radius: 16px; padding: 20px; margin-bottom: 16px; box-shadow: 0 4px 16px rgba(30,31,38,0.05); border: 1px solid rgba(30,31,38,0.06); }
+            .note-head { display: flex; align-items: center; gap: 10px; margin-bottom: 12px; }
+            .badge { display: inline-block; padding: 2px 10px; border-radius: 999px; background: #DEE1F9; color: #3D497A; font-size: 12px; font-weight: 600; font-variant-numeric: tabular-nums; }
+            .slide { font-size: 13px; color: #646674; }
+            img { display: block; width: 100%; height: auto; border-radius: 10px; margin: 8px 0 12px; border: 1px solid rgba(30,31,38,0.08); }
+            p { margin: 0; font-size: 14px; white-space: pre-wrap; }
+            @media (prefers-color-scheme: dark) {
+              body { background: #0D0E12; color: #E5E4F0; }
+              header { border-bottom-color: rgba(229,228,240,0.12); }
+              .meta, .slide { color: #9A9BA8; }
+              .note { background: #181920; border-color: rgba(229,228,240,0.08); box-shadow: none; }
+              .badge { background: #373A4D; color: #BDC5EE; }
+              img { border-color: rgba(229,228,240,0.1); }
+            }
+            @media print {
+              body { background: #fff; padding: 0; }
+              .note { box-shadow: none; break-inside: avoid; border-color: #ddd; }
+            }
+          </style>
+        </head>
+        <body>
+          <div class="wrap">
+            <header>
+              <h1>\(esc(courseName))</h1>
+              <div class="meta">\(esc(lectureTitle))\(teacherName.isEmpty ? "" : " · 主讲：" + esc(teacherName)) · 导出：\(df.string(from: Date())) · 共 \(sorted.count) 条笔记</div>
+            </header>
+            \(cards)
+          </div>
+        </body>
+        </html>
+        """
+
+        do {
+            try Data(html.utf8).write(to: dest, options: .atomic)
+            DispatchQueue.main.async {
+                NSWorkspace.shared.activateFileViewerSelecting([dest])
+            }
+            return true
+        } catch {
+            return false
+        }
+    }
+
     func downloadAndSavePDF(urlString: String, defaultName: String) -> Bool {
         let targetURL: URL?
         if urlString.hasPrefix("/api/") {

@@ -18,6 +18,8 @@ import {
   deleteNote,
   downloadPdfFile,
   exportMarkdownFile,
+  exportNotesHtmlFile,
+  exportNotesPdfFile,
   getAiSummary,
   getAllTermsCourseList,
   getCourseList,
@@ -817,6 +819,28 @@ class FeitianApp {
         const hasImgs = Array.isArray(imageNames) && imageNames.length > 0;
         const saved = await exportMarkdownFile(filename, content, imageNames || []);
         if (saved) this.toast(hasImgs ? '已导出笔记文件夹（含截图）' : '笔记已导出为 Markdown');
+      },
+      onExportPdf: async (filename, notes) => {
+        const saved = await exportNotesPdfFile({
+          filename,
+          courseName: detail.subjName || course.subjName,
+          lectureTitle: detail.title,
+          teacherName: detail.teacherName || course.teacNames,
+          notes,
+        });
+        if (saved) this.toast('已导出 PDF 笔记（图文一体）');
+        else this.toast('PDF 导出失败或已取消', 'warn');
+      },
+      onExportHtml: async (filename, notes) => {
+        const saved = await exportNotesHtmlFile({
+          filename,
+          courseName: detail.subjName || course.subjName,
+          lectureTitle: detail.title,
+          teacherName: detail.teacherName || course.teacNames,
+          notes,
+        });
+        if (saved) this.toast('已导出单文件网页笔记');
+        else this.toast('HTML 导出失败或已取消', 'warn');
       },
       onDownloadPdf: async (file) => {
         if (this.isDemo) {

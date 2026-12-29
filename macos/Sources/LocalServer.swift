@@ -302,6 +302,48 @@ final class LocalServer {
             return
         }
 
+        if path == "/local/export-pdf" && method == "POST" {
+            guard let obj = (try? JSONSerialization.jsonObject(with: body)) as? [String: Any],
+                  let filename = obj["filename"] as? String,
+                  let courseName = obj["courseName"] as? String,
+                  let lectureTitle = obj["lectureTitle"] as? String,
+                  let notes = obj["notes"] as? [[String: Any]] else {
+                sendJSON(fd: fd, status: 400, obj: ["error": "invalid payload"])
+                return
+            }
+            let teacherName = (obj["teacherName"] as? String) ?? ""
+            let saved = StorageManager.shared.exportNotesPDFWithPanel(
+                defaultName: filename,
+                courseName: courseName,
+                lectureTitle: lectureTitle,
+                teacherName: teacherName,
+                notes: notes
+            )
+            sendJSON(fd: fd, status: 200, obj: ["saved": saved])
+            return
+        }
+
+        if path == "/local/export-html" && method == "POST" {
+            guard let obj = (try? JSONSerialization.jsonObject(with: body)) as? [String: Any],
+                  let filename = obj["filename"] as? String,
+                  let courseName = obj["courseName"] as? String,
+                  let lectureTitle = obj["lectureTitle"] as? String,
+                  let notes = obj["notes"] as? [[String: Any]] else {
+                sendJSON(fd: fd, status: 400, obj: ["error": "invalid payload"])
+                return
+            }
+            let teacherName = (obj["teacherName"] as? String) ?? ""
+            let saved = StorageManager.shared.exportNotesHTMLWithPanel(
+                defaultName: filename,
+                courseName: courseName,
+                lectureTitle: lectureTitle,
+                teacherName: teacherName,
+                notes: notes
+            )
+            sendJSON(fd: fd, status: 200, obj: ["saved": saved])
+            return
+        }
+
         if path == "/local/download-pdf" && method == "POST" {
             guard let obj = (try? JSONSerialization.jsonObject(with: body)) as? [String: Any],
                   let urlStr = obj["url"] as? String,
