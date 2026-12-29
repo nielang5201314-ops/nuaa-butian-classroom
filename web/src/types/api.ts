@@ -1,0 +1,157 @@
+export type ThemeMode = 'system' | 'dark' | 'light';
+export type ResolvedTheme = 'dark' | 'light';
+
+export type NavSection = 'continue' | 'courses' | 'favorites' | 'offline';
+export type HomeFilterChip = 'all' | 'recent' | 'fav' | 'ai' | 'offline';
+export type PlayerLayoutMode = 'pip' | 'split' | 'single';
+export type StreamRole = 'ppt' | 'teacher' | 'room';
+export type PlayerSideTab = 'lectures' | 'transcript' | 'notes';
+
+export interface UserInfo {
+  id: string;
+  userName: string;
+  orgaName: string;
+  roleName?: string;
+}
+
+export interface TermInfo {
+  id: string;
+  acyeCode: string;
+  acteTerm: number;
+  currentTerm: boolean;
+  label: string;
+}
+
+export interface CourseItem {
+  teclId: string;
+  latestCourId: string;
+  subjName: string;
+  teacNames: string;
+  clroName: string;
+  acteId: string;
+  courTimes: number;
+  courPlayCount: number;
+  hasAiTranscript: boolean;
+  hasPptSlice: boolean;
+  coverSeed: number;
+  updateTime: string;
+  // Local/derived state
+  watchedLectures: number;
+  lastProgressSec: number;
+  lastDurationSec: number;
+  lastLectureTitle: string;
+  lastCourId: string;
+}
+
+export interface LectureItem {
+  courId: string;
+  teclId: string;
+  title: string;
+  letiNumber: number;
+  courBeginTime: string;
+  courEndTime: string;
+  clroName: string;
+  durationSec: number;
+  hasAi: boolean;
+  hasPpt: boolean;
+}
+
+export interface VodStream {
+  role: StreamRole;
+  label: string;
+  viewNum: number;
+  vodId: string;
+  rawUrl: string;
+  playUrl: string;
+  durationSec: number;
+  isHls: boolean;
+}
+
+export interface VodDetail {
+  courId: string;
+  subjName: string;
+  title: string;
+  teacherName: string;
+  clroName: string;
+  beginTime: string;
+  endTime: string;
+  durationSec: number;
+  lastPlayTime: number;
+  streams: VodStream[];
+  hasAiTranscript: boolean;
+}
+
+export interface TranscriptLine {
+  bgMs: number;
+  edMs: number;
+  timeSec: number;
+  text: string;
+}
+
+export interface HeatmapPoint {
+  timeSec: number;
+  count: number;
+  norm: number; // 0..1
+}
+
+export interface SummarySection {
+  title: string;
+  content: string;
+  timeSec?: number;
+}
+
+export interface CoursewareFile {
+  name: string;
+  url: string;
+  sizeText?: string;
+  kind: 'ppt-pdf' | 'file';
+}
+
+export interface LectureNote {
+  id: string;
+  courId: string;
+  timeSec: number;
+  text: string;
+  imageName?: string;
+  imageUrl?: string;
+  slideTitle?: string;
+  createdAt: number;
+}
+
+export interface OfflineRecord {
+  courId: string;
+  teclId: string;
+  courseName: string;
+  lectureTitle: string;
+  teacherName: string;
+  fileName: string;
+  localUrl: string;
+  progress: number; // 0..1
+  status: 'downloading' | 'done' | 'error';
+  totalBytes: number;
+  receivedBytes: number;
+  error?: string;
+  createdAt: number;
+}
+
+export interface WatchProgressEntry {
+  courId: string;
+  teclId: string;
+  courseName: string;
+  lectureTitle: string;
+  teacherName: string;
+  positionSec: number;
+  durationSec: number;
+  completed: boolean;
+  updatedAt: number;
+}
+
+export interface AppPrefs {
+  theme: ThemeMode;
+  favorites: string[]; // teclId[]
+  defaultSpeed: number;
+  subtitleEnabled: boolean;
+  sidebarOpen: boolean;
+  layoutMode: PlayerLayoutMode;
+  watchProgress: Record<string, WatchProgressEntry>; // keyed by courId
+}

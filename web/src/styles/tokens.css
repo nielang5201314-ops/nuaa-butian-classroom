@@ -1,0 +1,274 @@
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+/* =========================================================================
+   飞天云课堂 UI 2.0 Design Tokens
+   Exact values aligned with Stitch v2 DESIGN.md (Dark + Light + System)
+   ========================================================================= */
+
+:root,
+html.light {
+  --bg: #FBF8FE;
+  --surface: #FBF8FE;
+  --surface-low: #F4F2FB;
+  --surface-container: #EEEDF6;
+  --surface-high: #E8E7F1;
+  --surface-highest: #E2E1ED;
+  --surface-lowest: #FFFFFF;
+
+  --fg: #31323B;
+  --fg-muted: #5D5E68;
+  --fg-subtle: #797A84;
+
+  --primary: #515D8C;
+  --on-primary: #FAF8FF;
+  --primary-container: #BCC7FD;
+  --on-primary-container: #343F6D;
+
+  --secondary-container: #DEE1F9;
+  --on-secondary-container: #4D5164;
+
+  --outline: #797A84;
+  --outline-variant: rgba(121, 122, 132, 0.22);
+
+  --star: #F59E0B;
+  --success: #16A34A;
+  --warning: #D97706;
+  --danger: #A8364B;
+
+  --stage-bg: #11131A;
+  --heat-fill: rgba(81, 93, 140, 0.22);
+  --heat-stroke: rgba(81, 93, 140, 0.72);
+  --track-bg: rgba(49, 50, 59, 0.14);
+  --overlay-bg: rgba(255, 255, 255, 0.86);
+  --glass-bg: rgba(244, 242, 251, 0.82);
+  --shadow-soft: 0 8px 28px rgba(49, 50, 59, 0.08);
+  --shadow-pip: 0 12px 32px rgba(13, 14, 18, 0.28);
+  --highlight-bg: rgba(81, 93, 140, 0.16);
+  --highlight-fg: #343F6D;
+  color-scheme: light;
+}
+
+html.dark {
+  --bg: #0D0E12;
+  --surface: #0D0E12;
+  --surface-low: #121318;
+  --surface-container: #181920;
+  --surface-high: #1E1F26;
+  --surface-highest: #24252E;
+  --surface-lowest: #000000;
+
+  --fg: #E5E4F0;
+  --fg-muted: #AAAAB5;
+  --fg-subtle: #74757F;
+
+  --primary: #BDC5EE;
+  --on-primary: #252B46;
+  --primary-container: #485174;
+  --on-primary-container: #DDE2FF;
+
+  --secondary-container: #373A4D;
+  --on-secondary-container: #BBBED5;
+
+  --outline: #74757F;
+  --outline-variant: rgba(170, 170, 181, 0.12);
+
+  --star: #F59E0B;
+  --success: #22C55E;
+  --warning: #F59E0B;
+  --danger: #F97386;
+
+  --stage-bg: #08090C;
+  --heat-fill: rgba(189, 197, 238, 0.20);
+  --heat-stroke: rgba(189, 197, 238, 0.68);
+  --track-bg: rgba(229, 228, 240, 0.16);
+  --overlay-bg: rgba(18, 19, 24, 0.84);
+  --glass-bg: rgba(24, 25, 32, 0.78);
+  --shadow-soft: 0 12px 36px rgba(0, 0, 0, 0.36);
+  --shadow-pip: 0 16px 40px rgba(0, 0, 0, 0.56);
+  --highlight-bg: rgba(189, 197, 238, 0.22);
+  --highlight-fg: #E5E4F0;
+  color-scheme: dark;
+}
+
+@layer base {
+  html,
+  body,
+  #app {
+    height: 100%;
+    width: 100%;
+    margin: 0;
+    padding: 0;
+    overflow: hidden;
+    background-color: var(--bg);
+    color: var(--fg);
+    font-family: -apple-system, BlinkMacSystemFont, "SF Pro Text", "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", sans-serif;
+    -webkit-font-smoothing: antialiased;
+    user-select: none;
+  }
+
+  input,
+  textarea {
+    user-select: text;
+  }
+
+  button:focus-visible,
+  input:focus-visible,
+  textarea:focus-visible,
+  select:focus-visible {
+    outline: 2px solid var(--primary);
+    outline-offset: 2px;
+  }
+}
+
+.tabular-nums {
+  font-variant-numeric: tabular-nums;
+}
+
+/* Native macOS window drag region */
+.mac-drag {
+  -webkit-app-region: drag;
+}
+.mac-no-drag {
+  -webkit-app-region: no-drag;
+}
+
+/* Subtle native scrollbars */
+.ft-scroll::-webkit-scrollbar {
+  width: 6px;
+  height: 6px;
+}
+.ft-scroll::-webkit-scrollbar-track {
+  background: transparent;
+}
+.ft-scroll::-webkit-scrollbar-thumb {
+  background: var(--outline-variant);
+  border-radius: 999px;
+}
+.ft-scroll::-webkit-scrollbar-thumb:hover {
+  background: var(--fg-subtle);
+}
+
+/* Hairline border helpers */
+.border-hairline {
+  border-color: var(--outline-variant);
+}
+
+/* Course card subtle hover elevation */
+.ft-course-card {
+  transition: transform 160ms cubic-bezier(0.2, 0, 0, 1), background-color 140ms ease-out;
+}
+.ft-course-card:hover {
+  transform: translateY(-2px);
+}
+.ft-course-card:hover .ft-card-play-badge {
+  opacity: 1;
+  transform: scale(1);
+}
+.ft-card-play-badge {
+  opacity: 0;
+  transform: scale(0.92);
+  transition: opacity 150ms ease-out, transform 150ms ease-out;
+}
+
+/* Persistent PiP overlay */
+.ft-pip {
+  position: absolute;
+  width: 224px;
+  aspect-ratio: 16 / 9;
+  border-radius: 12px;
+  overflow: hidden;
+  cursor: grab;
+  touch-action: none;
+  z-index: 25;
+  box-shadow: var(--shadow-pip), 0 0 0 1px rgba(255, 255, 255, 0.14);
+  background: #0d0e12;
+  transition: box-shadow 120ms ease-out;
+}
+.ft-pip:active {
+  cursor: grabbing;
+  box-shadow: var(--shadow-pip), 0 0 0 2px var(--primary);
+}
+.ft-pip-controls {
+  opacity: 0;
+  transition: opacity 160ms ease-out;
+}
+.ft-pip:hover .ft-pip-controls,
+.ft-pip:focus-within .ft-pip-controls {
+  opacity: 1;
+}
+
+/* Split divider handle */
+.ft-split-handle {
+  width: 8px;
+  flex-shrink: 0;
+  cursor: col-resize;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  background: var(--stage-bg);
+  touch-action: none;
+  z-index: 20;
+}
+.ft-split-bar {
+  width: 3px;
+  height: 44px;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.24);
+  transition: background-color 140ms ease, height 140ms ease;
+}
+.ft-split-handle:hover .ft-split-bar,
+.ft-split-handle.is-dragging .ft-split-bar {
+  background: #BDC5EE;
+  height: 72px;
+}
+
+/* Range slider */
+input[type="range"].ft-range {
+  -webkit-appearance: none;
+  appearance: none;
+  height: 4px;
+  border-radius: 999px;
+  background: var(--track-bg);
+  outline: none;
+}
+input[type="range"].ft-range::-webkit-slider-thumb {
+  -webkit-appearance: none;
+  appearance: none;
+  width: 12px;
+  height: 12px;
+  border-radius: 999px;
+  background: var(--primary);
+  cursor: pointer;
+}
+
+/* Mark highlight in transcript search */
+mark.ft-mark {
+  background: var(--highlight-bg);
+  color: var(--highlight-fg);
+  border-radius: 4px;
+  padding: 0 3px;
+  font-weight: 500;
+}
+
+/* Modal backdrop */
+.ft-modal-backdrop {
+  background: rgba(8, 9, 12, 0.56);
+  backdrop-filter: blur(8px);
+}
+
+/* Surface transition */
+.ft-fade-in {
+  animation: ftFadeIn 180ms cubic-bezier(0.2, 0, 0, 1);
+}
+@keyframes ftFadeIn {
+  from {
+    opacity: 0;
+    transform: translateY(4px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}

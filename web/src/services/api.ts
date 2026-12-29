@@ -1,0 +1,561 @@
+import type {
+  AppPrefs,
+  CourseItem,
+  CoursewareFile,
+  HeatmapPoint,
+  LectureItem,
+  LectureNote,
+  OfflineRecord,
+  SummarySection,
+  TermInfo,
+  TranscriptLine,
+  UserInfo,
+  VodDetail,
+  VodStream,
+  WatchProgressEntry,
+} from '../types/api.ts';
+import { classifyStreamRole, getTermLabel, hashString } from '../utils/format.ts';
+
+export class AuthRequiredError extends Error {
+  constructor(message = '需要登录统一身份认证') {
+    super(message);
+    this.name = 'AuthRequiredError';
+  }
+}
+
+export const DEFAULT_PREFS: AppPrefs = {
+  theme: 'system',
+  favorites: [],
+  defaultSpeed: 1.5,
+  subtitleEnabled: true,
+  sidebarOpen: true,
+  layoutMode: 'pip',
+  watchProgress: {},
+};
+
+function unwrapPayload<T>(raw: unknown): T | null {
+  if (raw == null || typeof raw !== 'object') return raw as T;
+  const obj = raw as Record<string, unknown>;
+  // Some NUAA endpoints wrap errors as HTTP 200 with { status: 500, message: "暂无数据" }
+  if (typeof obj.status === 'number' && obj.status >= 400) {
+    return null;
+  }
+  if ('data' in obj && obj.data !== undefined) {
+    return obj.data as T;
+  }
+  return raw as T;
+}
+
+async function fetchJson<T>(url: string, init?: RequestInit): Promise<T> {
+  const res = await fetch(url, {
+    credentials: 'same-origin',
+    headers: {
+      Accept: 'application/json',
+      ...(init?.body ? { 'Content-Type': 'application/json' } : {}),
+      ...(init?.headers ?? {}),
+    },
+    ...init,
+  });
+
+  if (res.status === 401) {
+    throw new AuthRequiredError();
+  }
+
+  if (!res.ok) {
+    throw new Error(`请求失败 (${res.status})`);
+  }
+
+  const text = await res.text();
+  if (!text) return {} as T;
+  return JSON.parse(text) as T;
+}
+
+function rewriteMediaUrl(rawUrl: string): string {
+  if (!rawUrl) return '';
+  if (rawUrl.startsWith('/media?') || rawUrl.startsWith('/local/')) return rawUrl;
+  return `/media?url=${encodeURIComponent(rawUrl)}`;
+}
+
+// =========================================================================
+// NUAA Feitian Cloud Classroom API (via local /api proxy)
+// =========================================================================
+
+export async function getCurrentUser(): Promise<UserInfo> {
+  const raw = await fetchJson<unknown>('/api/v1/currentuser');
+  const d = unwrapPayload<Record<string, unknown>>(raw);
+  if (!d || !d.id) {
+    throw new AuthRequiredError();
+  }
+  return {
+    id: String(d.id),
+    userName: String(d.userName ?? d.name ?? '同学'),
+    orgaName: String(d.orgaName ?? '南京航空航天大学'),
+    roleName: String(d.userRoleCode ?? ''),
+  };
+}
+
+export async function getTerms(): Promise<TermInfo[]> {
+  const raw = await fetchJson<unknown>('/api/v1/list/termYear?preferredEducationalLevel=1');
+  const list = unwrapPayload<Array<Record<string, unknown>>>(raw);
+  if (!Array.isArray(list)) return [];
+  return list.map((t) => {
+    const acyeCode = String(t.acyeCode ?? '');
+    const acteTerm = Number(t.acteTerm ?? 1);
+    return {
+      id: String(t.id ?? ''),
+      acyeCode,
+      acteTerm,
+      currentTerm: Boolean(t.currentTerm),
+      label: getTermLabel(acyeCode, acteTerm),
+    };
+  });
+}
+
+export async function getCourseList(
+  acteId: string,
+  progressMap: Record<string, WatchProgressEntry>
+): Promise<CourseItem[]> {
+  const params = new URLSearchParams({
+    acteId,
+    'page.pageIndex': '1',
+    'page.pageSize': '60',
+    'page.orders[0].asc': 'false',
+    'page.orders[0].field': 'courBeginTime',
+    preferredEducationalLevel: '1',
+  });
+  const raw = await fetchJson<unknown>(`/api/v1/group_subject_vod_list/t-1?${params.toString()}`);
+  const page = unwrapPayload<{ records?: Array<Record<string, unknown>> }>(raw);
+  const records = Array.isArray(page?.records) ? page.records : [];
+
+  return records.map((r) => {
+    const teclId = String(r.teclId ?? r.id ?? '');
+    const subjName = String(r.subjName ?? r.teclName ?? '未命名课程');
+    const courTimes = Number(r.courTimes ?? 0);
+    const entries = Object.values(progressMap).filter((p) => p.teclId === teclId);
+    entries.sort((a, b) => b.updatedAt - a.updatedAt);
+    const latest = entries[0];
+    const watchedLectures = entries.filter((p) => p.completed || p.positionSec > 30).length;
+
+    return {
+      teclId,
+      latestCourId: String(r.id ?? ''),
+      subjName,
+      teacNames: String(r.teacNames ?? ''),
+      clroName: String(r.clroName ?? ''),
+      acteId: String(r.acteId ?? acteId),
+      courTimes,
+      courPlayCount: Number(r.courPlayCount ?? r.playCount ?? 0),
+      hasAiTranscript: Boolean(r.courTransferFlag),
+      hasPptSlice: Number(r.coursePptSliceCount ?? 0) > 0,
+      coverSeed: hashString(teclId || subjName),
+      updateTime: String(r.updateTime ?? ''),
+      watchedLectures: Math.min(courTimes || watchedLectures, watchedLectures),
+      lastProgressSec: latest?.positionSec ?? Number(r.playSecond ?? 0),
+      lastDurationSec: latest?.durationSec ?? 0,
+      lastLectureTitle: latest?.lectureTitle ?? '',
+      lastCourId: latest?.courId ?? String(r.id ?? ''),
+    };
+  });
+}
+
+export async function getLastPlayCourId(teclId: string): Promise<string | null> {
+  try {
+    const raw = await fetchJson<unknown>(
+      `/api/v1/source/vod/lastPlayInfoByTeclId?teclId=${encodeURIComponent(teclId)}`
+    );
+    const d = unwrapPayload<Record<string, unknown>>(raw);
+    return d?.courId ? String(d.courId) : null;
+  } catch {
+    return null;
+  }
+}
+
+export async function getLectures(teclId: string): Promise<LectureItem[]> {
+  const params = new URLSearchParams({
+    'page.pageIndex': '1',
+    'page.pageSize': '1000',
+    teclIds: teclId,
+    'page.orders[0].asc': 'false',
+    'page.orders[0].field': 'courBeginTime',
+    schoolOpenStatusFlag: 'false',
+  });
+  const raw = await fetchJson<unknown>(`/api/v1/subject_vod_list_new?${params.toString()}`);
+  const page = unwrapPayload<{ records?: Array<Record<string, unknown>> }>(raw);
+  const records = Array.isArray(page?.records) ? page.records : [];
+
+  return records.map((r, idx) => {
+    const begin = String(r.courBeginTime ?? '');
+    const end = String(r.courEndTime ?? '');
+    let durationSec = 0;
+    if (begin && end) {
+      const t1 = Date.parse(begin.replace(/-/g, '/'));
+      const t2 = Date.parse(end.replace(/-/g, '/'));
+      if (Number.isFinite(t1) && Number.isFinite(t2) && t2 > t1) {
+        durationSec = Math.round((t2 - t1) / 1000);
+      }
+    }
+    const letiNumber = Number(r.letiNumber ?? records.length - idx);
+    return {
+      courId: String(r.id ?? ''),
+      teclId,
+      title: String(r.courName ?? r.letiName ?? `第${letiNumber}节`),
+      letiNumber,
+      courBeginTime: begin,
+      courEndTime: end,
+      clroName: String(r.clroName ?? ''),
+      durationSec,
+      hasAi: Boolean(r.courTransferFlag),
+      hasPpt: Number(r.coursePptSliceStatus ?? 0) > 0,
+    };
+  });
+}
+
+export async function getVodDetail(courId: string, fallbackTeacher = ''): Promise<VodDetail> {
+  const raw = await fetchJson<unknown>(`/api/v1/course_vod_urls_new?courseId=${encodeURIComponent(courId)}`);
+  const d = unwrapPayload<Record<string, unknown>>(raw);
+  if (!d) throw new Error('未获取到视频流信息');
+
+  const rawList = Array.isArray(d.courseVodViewList)
+    ? (d.courseVodViewList as Array<Record<string, unknown>>)
+    : [];
+
+  const usedRoles = new Set<string>();
+  const streams: VodStream[] = rawList
+    .filter((item) => typeof item.url === 'string' && item.url.trim().length > 0)
+    .map((item, idx) => {
+      const viewNum = Number(item.viewNum ?? idx);
+      const rawUrl = String(item.url);
+      let { role, label } = classifyStreamRole(viewNum, String(item.message ?? ''), idx);
+      if (usedRoles.has(role)) {
+        if (!usedRoles.has('ppt')) { role = 'ppt'; label = 'PPT'; }
+        else if (!usedRoles.has('teacher')) { role = 'teacher'; label = '老师'; }
+        else { role = 'room'; label = '教室'; }
+      }
+      usedRoles.add(role);
+      return {
+        role,
+        label,
+        viewNum,
+        vodId: String(item.vodId ?? idx),
+        rawUrl,
+        playUrl: rewriteMediaUrl(rawUrl),
+        durationSec: Number(item.vodTime ?? 0),
+        isHls: rawUrl.toLowerCase().includes('.m3u8'),
+      };
+    });
+
+  // Sort predictably: ppt -> teacher -> room
+  const order: Record<string, number> = { ppt: 0, teacher: 1, room: 2 };
+  streams.sort((a, b) => (order[a.role] ?? 9) - (order[b.role] ?? 9));
+
+  const durationSec = Math.max(0, ...streams.map((s) => s.durationSec));
+  return {
+    courId: String(d.id ?? courId),
+    subjName: String(d.subjName ?? ''),
+    title: String(d.courName ?? d.letiName ?? '课程回放'),
+    teacherName: String(d.teacherName ?? fallbackTeacher ?? ''),
+    clroName: String(d.classRoomName ?? ''),
+    beginTime: String(d.courBeginTime ?? ''),
+    endTime: String(d.courEndTime ?? ''),
+    durationSec,
+    lastPlayTime: Number(d.lastPlayTime ?? 0),
+    hasAiTranscript: Boolean(d.coureseTransferFlag ?? d.courTransferFlag),
+    streams,
+  };
+}
+
+export async function getTranscript(courId: string): Promise<TranscriptLine[]> {
+  try {
+    const raw = await fetchJson<unknown>(
+      `/api/v1/course/ai/translate/${encodeURIComponent(courId)}?useOriginal=true`
+    );
+    const d = unwrapPayload<{ afterAssemblyList?: Array<Record<string, unknown>> }>(raw);
+    const list = Array.isArray(d?.afterAssemblyList) ? d.afterAssemblyList : [];
+    return list
+      .map((item) => {
+        const bgMs = Number(item.bg ?? 0);
+        const edMs = Number(item.ed ?? bgMs + 3000);
+        const text = String(item.res ?? item.zh ?? '').trim();
+        return { bgMs, edMs, timeSec: bgMs / 1000, text };
+      })
+      .filter((line) => line.text.length > 0);
+  } catch {
+    return [];
+  }
+}
+
+export async function getHeatmap(courId: string): Promise<HeatmapPoint[]> {
+  try {
+    const raw = await fetchJson<unknown>('/api/v1/data/getHeatmap', {
+      method: 'POST',
+      body: JSON.stringify({ courseId: courId }),
+    });
+    const list = unwrapPayload<Array<Record<string, unknown>>>(raw);
+    if (!Array.isArray(list) || list.length === 0) return [];
+    const maxCount = Math.max(1, ...list.map((p) => Number(p.count ?? 0)));
+    return list.map((p) => {
+      const count = Number(p.count ?? 0);
+      return {
+        timeSec: Number(p.time ?? 0),
+        count,
+        norm: Math.min(1, count / maxCount),
+      };
+    });
+  } catch {
+    return [];
+  }
+}
+
+export async function getAiSummary(courId: string): Promise<SummarySection[]> {
+  try {
+    const raw = await fetchJson<unknown>(`/api/v1/course/ai/textSummary/${encodeURIComponent(courId)}`);
+    const d = unwrapPayload<unknown>(raw);
+    if (!d) return [];
+    if (typeof d === 'string' && d.trim()) {
+      return [{ title: 'AI 课程总结', content: d.trim() }];
+    }
+    if (Array.isArray(d)) {
+      return d
+        .map((item) => {
+          const obj = item as Record<string, unknown>;
+          return {
+            title: String(obj.title ?? obj.topic ?? '要点'),
+            content: String(obj.summary ?? obj.content ?? obj.text ?? ''),
+            timeSec: typeof obj.time === 'number' ? obj.time : undefined,
+          };
+        })
+        .filter((s) => s.content.trim().length > 0);
+    }
+    const obj = d as Record<string, unknown>;
+    const summaryText = String(obj.summary ?? obj.textSummary ?? obj.content ?? '');
+    if (summaryText.trim()) {
+      return [{ title: 'AI 课程总结', content: summaryText.trim() }];
+    }
+    return [];
+  } catch {
+    return [];
+  }
+}
+
+export async function getCourseware(courId: string): Promise<CoursewareFile[]> {
+  const files: CoursewareFile[] = [];
+  // Check AI PPT PDF availability (safe probe via JSON metadata)
+  try {
+    const res = await fetch(`/api/v1/course/ai/ppt/download/pdf?courseId=${encodeURIComponent(courId)}`, {
+      method: 'HEAD',
+    });
+    const ct = res.headers.get('content-type') || '';
+    if (res.ok && ct.includes('pdf')) {
+      files.push({
+        name: `课程PPT_${courId}.pdf`,
+        url: `/api/v1/course/ai/ppt/download/pdf?courseId=${encodeURIComponent(courId)}`,
+        kind: 'ppt-pdf',
+      });
+    }
+  } catch {
+    // ignore
+  }
+
+  try {
+    const raw = await fetchJson<unknown>('/api/v1/resource/upload/list', {
+      method: 'POST',
+      body: JSON.stringify({ courseId: courId }),
+    });
+    const list = unwrapPayload<Array<Record<string, unknown>>>(raw);
+    if (Array.isArray(list)) {
+      for (const item of list) {
+        const name = String(item.fileName ?? item.name ?? '课程资料');
+        const url = String(item.fileUrl ?? item.url ?? '');
+        if (url) files.push({ name, url, kind: 'file' });
+      }
+    }
+  } catch {
+    // ignore
+  }
+
+  return files;
+}
+
+export async function sendKeepAlive(courId: string): Promise<void> {
+  try {
+    await fetch('/api/v1/vod/keepAlive', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ courseId: courId }),
+    });
+  } catch {
+    // Best-effort heartbeat
+  }
+}
+
+// =========================================================================
+// Local Disk Persistence APIs (/local/* served by native Swift host)
+// =========================================================================
+
+export async function loadPrefs(): Promise<AppPrefs> {
+  try {
+    const data = await fetchJson<Partial<AppPrefs>>('/local/prefs');
+    return {
+      ...DEFAULT_PREFS,
+      ...data,
+      favorites: Array.isArray(data.favorites) ? data.favorites : [],
+      watchProgress: data.watchProgress && typeof data.watchProgress === 'object' ? data.watchProgress : {},
+    };
+  } catch {
+    // Fallback to localStorage when previewing inside plain Vite browser
+    try {
+      const saved = localStorage.getItem('feitian_prefs_v2');
+      if (saved) {
+        const parsed = JSON.parse(saved) as Partial<AppPrefs>;
+        return { ...DEFAULT_PREFS, ...parsed };
+      }
+    } catch {
+      // ignore
+    }
+    return { ...DEFAULT_PREFS };
+  }
+}
+
+export async function savePrefs(prefs: AppPrefs): Promise<void> {
+  try {
+    localStorage.setItem('feitian_prefs_v2', JSON.stringify(prefs));
+  } catch {
+    // ignore
+  }
+  try {
+    await fetch('/local/prefs', {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(prefs),
+    });
+  } catch {
+    // ignore in browser preview
+  }
+}
+
+export async function loadNotes(courId: string): Promise<LectureNote[]> {
+  try {
+    const data = await fetchJson<{ notes?: LectureNote[] }>(`/local/notes/${encodeURIComponent(courId)}`);
+    return Array.isArray(data.notes) ? data.notes : [];
+  } catch {
+    try {
+      const raw = localStorage.getItem(`feitian_notes_${courId}`);
+      return raw ? (JSON.parse(raw) as LectureNote[]) : [];
+    } catch {
+      return [];
+    }
+  }
+}
+
+export async function createNote(
+  courId: string,
+  payload: { timeSec: number; text: string; slideTitle?: string; imageDataUrl?: string }
+): Promise<LectureNote> {
+  try {
+    const data = await fetchJson<{ note: LectureNote }>(`/local/notes/${encodeURIComponent(courId)}`, {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    });
+    return data.note;
+  } catch {
+    const note: LectureNote = {
+      id: `note-${Date.now()}`,
+      courId,
+      timeSec: payload.timeSec,
+      text: payload.text,
+      slideTitle: payload.slideTitle,
+      imageUrl: payload.imageDataUrl,
+      createdAt: Date.now(),
+    };
+    const existing = await loadNotes(courId);
+    const updated = [note, ...existing];
+    localStorage.setItem(`feitian_notes_${courId}`, JSON.stringify(updated));
+    return note;
+  }
+}
+
+export async function deleteNote(courId: string, noteId: string): Promise<void> {
+  try {
+    await fetch(`/local/notes/${encodeURIComponent(courId)}?id=${encodeURIComponent(noteId)}`, {
+      method: 'DELETE',
+    });
+  } catch {
+    const existing = await loadNotes(courId);
+    const filtered = existing.filter((n) => n.id !== noteId);
+    localStorage.setItem(`feitian_notes_${courId}`, JSON.stringify(filtered));
+  }
+}
+
+export async function exportMarkdownFile(filename: string, content: string): Promise<boolean> {
+  try {
+    const res = await fetch('/local/export-markdown', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ filename, content }),
+    });
+    if (res.ok) {
+      const d = (await res.json()) as { saved?: boolean };
+      return Boolean(d.saved);
+    }
+  } catch {
+    // Fallback browser download
+  }
+  const blob = new Blob([content], { type: 'text/markdown;charset=utf-8' });
+  const a = document.createElement('a');
+  a.href = URL.createObjectURL(blob);
+  a.download = filename;
+  a.click();
+  setTimeout(() => URL.revokeObjectURL(a.href), 1000);
+  return true;
+}
+
+export async function downloadPdfFile(url: string, filename: string): Promise<boolean> {
+  try {
+    const res = await fetch('/local/download-pdf', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ url, filename }),
+    });
+    if (!res.ok) return false;
+    const d = (await res.json()) as { saved?: boolean };
+    return Boolean(d.saved);
+  } catch {
+    return false;
+  }
+}
+
+export async function getOfflineRecords(): Promise<OfflineRecord[]> {
+  try {
+    const data = await fetchJson<{ records?: OfflineRecord[] }>('/local/offline');
+    return Array.isArray(data.records) ? data.records : [];
+  } catch {
+    return [];
+  }
+}
+
+export async function startOfflineDownload(payload: {
+  courId: string;
+  teclId: string;
+  courseName: string;
+  lectureTitle: string;
+  teacherName: string;
+  rawUrl: string;
+}): Promise<OfflineRecord | null> {
+  try {
+    const res = await fetchJson<{ record: OfflineRecord }>('/local/offline/download', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    });
+    return res.record;
+  } catch {
+    return null;
+  }
+}
+
+export async function removeOfflineRecord(courId: string): Promise<void> {
+  try {
+    await fetch(`/local/offline/${encodeURIComponent(courId)}`, { method: 'DELETE' });
+  } catch {
+    // ignore
+  }
+}

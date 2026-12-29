@@ -1,0 +1,95 @@
+import { describe, expect, it } from 'vitest';
+import {
+  buildMarkdownExport,
+  classifyStreamRole,
+  formatSpeed,
+  formatTime,
+  safeFilename,
+} from '../utils/format.ts';
+import {
+  clampSplitPercent,
+  countTranscriptMatches,
+  filterTranscript,
+  findActiveTranscriptIndex,
+  nextSpeedStep,
+  resolveTheme,
+  shouldResyncSlave,
+} from '../utils/sync.ts';
+import type { LectureNote, TranscriptLine } from '../types/api.ts';
+
+describe('format helpers', () => {
+  it('formats mm:ss and hh:mm:ss cleanly', () => {
+    expect(formatTime(0)).toBe('00:00');
+    expect(formatTime(65)).toBe('01:05');
+    expect(formatTime(3301)).toBe('55:01');
+    expect(formatTime(3661)).toBe('1:01:01');
+  });
+
+  it('formats speed consistently', () => {
+    expect(formatSpeed(1)).toBe('1.0x');
+    expect(formatSpeed(1.5)).toBe('1.5x');
+    expect(formatSpeed(2)).toBe('2.0x');
+  });
+
+  it('sanitizes filenames', () => {
+    expect(safeFilename('第4章: 反向传播/梯度?')).toBe('第4章_反向传播_梯度');
+  });
+
+  it('classifies NUAA camera streams accurately', () => {
+    expect(classifyStreamRole(3, 'PPT画面').role).toBe('ppt');
+    expect(classifyStreamRole(2, '教师2').role).toBe('teacher');
+    expect(classifyStreamRole(5, '全景视角').role).toBe('room');
+    expect(classifyStreamRole(3).role).toBe('ppt');
+    expect(classifyStreamRole(2).role).toBe('teacher');
+    expect(classifyStreamRole(5).role).toBe('room');
+  });
+
+  it('exports notes sorted by timestamp as markdown', () => {
+    const notes: LectureNote[] = [
+      { id: '2', courId: 'c1', timeSec: 120, text: '第二条', createdAt: 2 },
+      { id: '1', courId: 'c1', timeSec: 30, text: '第一条', slideTitle: '概览', createdAt: 1 },
+    ];
+    const md = buildMarkdownExport('深度学习', '第1节', '李野', notes);
+    expect(md.indexOf('00:30 · 概览')).toBeLessThan(md.indexOf('02:00'));
+    expect(md).toContain('# 深度学习');
+    expect(md).toContain('**主讲教师**：李野');
+  });
+});
+
+describe('sync & theme helpers', () => {
+  const lines: TranscriptLine[] = [
+    { bgMs: 10000, edMs: 20000, timeSec: 10, text: '介绍反向传播算法' },
+    { bgMs: 30000, edMs: 45000, timeSec: 30, text: '梯度消失现象推导' },
+    { bgMs: 60000, edMs: 80000, timeSec: 60, text: '如何缓解梯度消失' },
+  ];
+
+  it('resolves system/dark/light themes correctly', () => {
+    expect(resolveTheme('dark', false)).toBe('dark');
+    expect(resolveTheme('light', true)).toBe('light');
+    expect(resolveTheme('system', true)).toBe('dark');
+    expect(resolveTheme('system', false)).toBe('light');
+  });
+
+  it('finds active transcript index and searches keywords', () => {
+    expect(findActiveTranscriptIndex(lines, 5)).toBe(0);
+    expect(findActiveTranscriptIndex(lines, 31)).toBe(1);
+    expect(findActiveTranscriptIndex(lines, 90)).toBe(2);
+    expect(countTranscriptMatches(lines, '梯度消失')).toBe(2);
+    expect(filterTranscript(lines, '反向传播')).toHaveLength(1);
+  });
+
+  it('clamps split divider and detects drift', () => {
+    expect(clampSplitPercent(10)).toBe(30);
+    expect(clampSplitPercent(90)).toBe(75);
+    expect(clampSplitPercent(60)).toBe(60);
+    expect(shouldResyncSlave(10, 10.1)).toBe(false);
+    expect(shouldResyncSlave(10, 10.6)).toBe(true);
+  });
+
+  it('steps through playback speeds safely', () => {
+    expect(nextSpeedStep(1.5, 1)).toBe(2);
+    expect(nextSpeedStep(1.5, -1)).toBe(1.25);
+    expect(nextSpeedStep(3, 1)).toBe(3);
+    expect(nextSpeedStep(0.5, -1)).toBe(0.5);
+  });
+});

@@ -1,0 +1,21 @@
+# Dependencies
+node_modules/
+web/node_modules/
+
+# Build outputs
+web/dist/
+build/
+dist/
+*.app/
+*.dmg
+*.iconset/
+
+# macOS
+.DS_Store
+*.swp
+*~
+
+# Local runtime / logs
+*.log
+.env
+.env.*
