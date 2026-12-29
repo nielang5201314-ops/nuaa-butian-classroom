@@ -729,6 +729,7 @@ class FeitianApp {
     const seq = ++this.openSeq;
     this.screen = 'player';
     this.showPlayerLayer();
+    const loadingStartedAt = performance.now();
     this.playerLayer.innerHTML = renderPlayerLoadingShell({
       courseName: course.subjName,
       sidebarOpen: this.prefs.sidebarOpen,
@@ -747,7 +748,7 @@ class FeitianApp {
         const lectures = getDemoLectures(course);
         const lecture = lectures.find((l) => l.courId === preferredCourId) ?? lectures[0];
         const detail = getDemoVodDetail(course, lecture);
-        this.mountPlayer(course, lectures, detail, DEMO_TRANSCRIPT, DEMO_TRANSCRIPT, DEMO_HEATMAP, DEMO_NOTES, DEMO_SUMMARY, DEMO_COURSEWARE, offlineLocalUrl, offlineSecondaryUrl, initialSeekSec);
+        this.mountPlayer(course, lectures, detail, DEMO_TRANSCRIPT, DEMO_TRANSCRIPT, DEMO_HEATMAP, DEMO_NOTES, DEMO_SUMMARY, DEMO_COURSEWARE, offlineLocalUrl, offlineSecondaryUrl, initialSeekSec, undefined, loadingStartedAt);
         return;
       }
 
@@ -797,7 +798,8 @@ class FeitianApp {
           transcriptLoading: true,
           summaryLoading: true,
           coursewareLoading: true,
-        }
+        },
+        loadingStartedAt
       );
 
       // Stream all secondary data asynchronously in parallel (never blocks video startup!)
@@ -1028,7 +1030,8 @@ class FeitianApp {
       transcriptLoading?: boolean;
       summaryLoading?: boolean;
       coursewareLoading?: boolean;
-    }
+    },
+    loadingStartedAt?: number
   ): void {
     const existingFav = this.prefs.favoriteLectures.find((f) => f.courId === detail.courId);
     this.activeCourId = detail.courId;
@@ -1055,6 +1058,7 @@ class FeitianApp {
       initialSubtitles: this.prefs.subtitleEnabled,
       initialSidebarOpen: this.prefs.sidebarOpen,
       initialFullscreen: this.isFullscreen,
+      loadingStartedAt,
       initialSeekSec,
       lecturesLoading: loadingFlags?.lecturesLoading,
       transcriptLoading: loadingFlags?.transcriptLoading,

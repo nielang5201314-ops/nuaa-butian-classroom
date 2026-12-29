@@ -76,6 +76,7 @@ export interface PlayerControllerOptions {
   initialSubtitles: boolean;
   initialSidebarOpen: boolean;
   initialFullscreen?: boolean;
+  loadingStartedAt?: number;
   initialSeekSec?: number;
   lecturesLoading?: boolean;
   transcriptLoading?: boolean;
@@ -119,9 +120,17 @@ export interface PlayerControllerOptions {
   onToggleFullscreen: () => void;
 }
 
-function renderStageBumperInnerHtml(): string {
+function renderStageBumperInnerHtml(startedAtMs?: number): string {
+  const hasStart = typeof startedAtMs === 'number' && Number.isFinite(startedAtMs);
+  const elapsed = hasStart ? Math.max(0, (performance.now() - startedAtMs) / 1000) : 0;
+  const delayStyle = (periodSec: number) =>
+    hasStart ? ` style="animation-delay: -${(elapsed % periodSec).toFixed(3)}s;"` : '';
+  const barStyle = hasStart
+    ? `background: linear-gradient(90deg, #38BDF8 0%, #818CF8 50%, #E879F9 100%); animation-delay: -${(elapsed % 1.5).toFixed(3)}s;`
+    : `background: linear-gradient(90deg, #38BDF8 0%, #818CF8 50%, #E879F9 100%);`;
+
   return `
-    <div class="ft-bili-float relative flex items-center justify-center">
+    <div class="ft-bili-float relative flex items-center justify-center"${delayStyle(2.4)}>
       <div class="absolute inset-0 -m-6 rounded-full blur-2xl opacity-45" style="background: radial-gradient(circle, rgba(129,140,248,0.45) 0%, rgba(232,121,249,0.22) 45%, rgba(56,189,248,0) 75%);"></div>
       <svg class="relative" width="108" height="86" viewBox="0 0 108 86" fill="none" xmlns="http://www.w3.org/2000/svg" aria-hidden="true">
         <defs>
@@ -166,10 +175,10 @@ function renderStageBumperInnerHtml(): string {
           <circle cx="76" cy="35" r="1" fill="#BAE6FD" fill-opacity="0.5"/>
           <circle cx="74" cy="60" r="1.3" fill="#FDE68A" fill-opacity="0.45"/>
           <circle cx="54" cy="48" r="17" fill="url(#btStarHalo)"/>
-          <g class="ft-bumper-orbit">
+          <g class="ft-bumper-orbit"${delayStyle(4.2)}>
             <circle cx="71" cy="46" r="2" fill="#E0E7FF" fill-opacity="0.9"/>
           </g>
-          <g class="ft-bili-star">
+          <g class="ft-bili-star"${delayStyle(2.0)}>
             <path d="M54 33 C54 42.5 59.5 48 69 48 C59.5 48 54 53.5 54 63 C54 53.5 48.5 48 39 48 C48.5 48 54 42.5 54 33 Z" fill="url(#btBumperGem)"/>
             <circle cx="54" cy="48" r="2.6" fill="#FFFFFF" fill-opacity="0.92"/>
           </g>
@@ -178,7 +187,7 @@ function renderStageBumperInnerHtml(): string {
     </div>
     <div class="text-[13px] font-medium tracking-wider text-white/85">漏掉的课，补天帮你补回来</div>
     <div class="w-32 h-[3px] rounded-full bg-white/10 overflow-hidden" aria-hidden="true">
-      <div class="ft-bumper-bar h-full w-12 rounded-full" style="background: linear-gradient(90deg, #38BDF8 0%, #818CF8 50%, #E879F9 100%);"></div>
+      <div class="ft-bumper-bar h-full w-12 rounded-full" style="${barStyle}"></div>
     </div>
   `;
 }
@@ -269,6 +278,7 @@ export class PlayerController {
   private courseIndexProgressText = '';
   private isFullscreen: boolean;
   private currentTime = 0;
+  private pendingInitialSeekSec: number | null = null;
   private duration = 0;
   private playing = false;
   private demoTimer: number | null = null;
@@ -323,6 +333,7 @@ export class PlayerController {
       const saved = opts.progressMap[opts.detail.courId]?.positionSec ?? opts.detail.lastPlayTime ?? 0;
       this.currentTime = saved > 0 && saved < this.duration - 15 ? saved : (opts.isDemo ? 18 * 60 + 24 : 0);
     }
+    this.pendingInitialSeekSec = this.currentTime > 1 ? this.currentTime : null;
 
     // Default tab: transcript if available, otherwise lectures
     this.sideTab = opts.transcript.length > 0 ? 'transcript' : 'lectures';
@@ -585,6 +596,7 @@ export class PlayerController {
 
   public beginLectureTransition(targetLecture: LectureItem): void {
     this.cancelAutoNextCountdown();
+    this.pendingInitialSeekSec = null;
     this.saveProgressNow();
     this.playing = false;
     this.updatePlayIcon();
@@ -647,6 +659,7 @@ export class PlayerController {
       const saved = this.opts.progressMap[payload.detail.courId]?.positionSec ?? payload.detail.lastPlayTime ?? 0;
       this.currentTime = saved > 0 && saved < this.duration - 15 ? saved : (this.opts.isDemo ? 18 * 60 + 24 : 0);
     }
+    this.pendingInitialSeekSec = this.currentTime > 1 ? this.currentTime : null;
 
     // Re-pick available stream roles for the newly loaded lecture
     if (payload.offlineLocalUrl) {
@@ -1134,7 +1147,7 @@ export class PlayerController {
 
                 <!-- Modern Layered Cinema Buffering Bumper -->
                 <div id="pStageLoading" class="${this.opts.isDemo ? 'hidden' : ''} pointer-events-none absolute inset-0 z-15 flex flex-col items-center justify-center gap-4 transition-opacity duration-200" style="background: radial-gradient(circle at 50% 44%, #1A1F38 0%, #0C0E18 52%, #07080F 100%);">
-                  ${renderStageBumperInnerHtml()}
+                  ${renderStageBumperInnerHtml(this.opts.loadingStartedAt)}
                 </div>
 
                 <!-- Centered Play/Pause Flash Feedback -->
@@ -1518,8 +1531,9 @@ export class PlayerController {
         this.duration = v.duration;
         this.updateTimeDisplay();
       }
-      if (this.currentTime > 1 && v.currentTime < 1) {
-        v.currentTime = Math.min(this.currentTime, v.duration || this.currentTime);
+      const targetSeek = this.pendingInitialSeekSec ?? (this.currentTime > 1 ? this.currentTime : null);
+      if (targetSeek !== null && v.currentTime < 1) {
+        v.currentTime = Math.min(targetSeek, v.duration || targetSeek);
       }
       if (Math.abs(v.playbackRate - this.speed) > 0.01) {
         v.playbackRate = this.speed;
@@ -1546,6 +1560,9 @@ export class PlayerController {
     });
     v.addEventListener('seeked', () => {
       if (this.destroyed) return;
+      if (isMaster && this.pendingInitialSeekSec !== null && Math.abs(v.currentTime - this.pendingInitialSeekSec) < 3) {
+        this.pendingInitialSeekSec = null;
+      }
       const r = this.glRenderers.get(v);
       if (r && (this.enhanceLevel !== 'off' || this.cropMode !== 'off')) {
         r.renderOnce();
@@ -1555,6 +1572,19 @@ export class PlayerController {
     if (isMaster) {
       v.addEventListener('timeupdate', () => {
         if (this.destroyed) return;
+        if (this.pendingInitialSeekSec !== null) {
+          if (v.currentTime < 1 && this.pendingInitialSeekSec > 2) {
+            if (v.readyState >= 1) {
+              try {
+                v.currentTime = Math.min(this.pendingInitialSeekSec, v.duration || this.pendingInitialSeekSec);
+              } catch { /* ignore */ }
+            }
+            return;
+          }
+          if (Math.abs(v.currentTime - this.pendingInitialSeekSec) < 5) {
+            this.pendingInitialSeekSec = null;
+          }
+        }
         this.currentTime = v.currentTime;
         this.syncSlaves();
         this.updateTimeDisplay();
@@ -1905,6 +1935,7 @@ export class PlayerController {
 
   private seekTo(sec: number): void {
     this.cancelAutoNextCountdown();
+    this.pendingInitialSeekSec = null;
     const target = Math.max(0, Math.min(this.duration, sec));
     this.currentTime = target;
     this.resyncSuppressUntil = Date.now() + 700;
