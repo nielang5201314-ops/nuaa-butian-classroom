@@ -118,11 +118,15 @@
 | **macOS 14+** | Apple Silicon (M 系列) | [`butian-classroom-v1.0-macOS-arm64.dmg`](https://github.com/nielang5201314-ops/nuaa-butian-classroom/releases/download/v1.0/butian-classroom-v1.0-macOS-arm64.dmg) | ✅ 推荐（双击后拖入 `Applications`） |
 | **Windows 10/11** | x64 安装版 | [`butian-classroom-v1.0-Setup-win64.exe`](https://github.com/nielang5201314-ops/nuaa-butian-classroom/releases/download/v1.0/butian-classroom-v1.0-Setup-win64.exe) | ✅ 推荐（无需管理员权限） |
 | **Windows 10/11** | x64 便携版 | [`butian-classroom-v1.0-Portable-win64.zip`](https://github.com/nielang5201314-ops/nuaa-butian-classroom/releases/download/v1.0/butian-classroom-v1.0-Portable-win64.zip) | 免安装，解压即用 |
+| **Android** | 手机端 | — | 🚧 开发中 |
+
+> [!TIP]
+> GitHub 访问不便的同学也可加入 **交流反馈 QQ 群：`1129661057`**，在群文件直接下载安装包并反馈问题。
 
 ### macOS 快速上手
 1. 下载 `butian-classroom-v1.0-macOS-arm64.dmg` 并双击打开。
 2. 将窗口中的 **`补天云课堂.app`** 拖入旁边的 **`Applications`**（应用程序）文件夹，即可在启动台打开。
-3. 点击 **「统一身份认证登录（支持 i 南航扫码）」** 登录；在校外或想先体验界面，可直接点击 **「先进入演示模式体验界面」**。
+3. 点击 **「南航统一身份认证登录」** 完成登录；在校外或想先体验界面，可直接点击 **「先进入演示模式体验界面」**。
 
 > [!TIP]
 > 首次打开若 macOS 提示**“无法验证开发者”**，在「访达」中按住 `Control` 键点击 `补天云课堂.app` → 选择「打开」→ 再点「打开」即可。若仍被系统拦截，可在终端执行：
@@ -156,11 +160,11 @@
 
 ## 🔒 隐私与数据安全
 
-- **官方统一身份认证**：登录界面直接加载南航官方认证页面，支持手机 i 南航扫码或学号密码登录。
+- **官方统一身份认证**：登录界面直接加载南航官方统一身份认证页面，账号密码仅提交给学校官方认证服务。
 - **不存密码、仅留会话**：本应用**不读取、不上传、不保存**你的账号密码，仅在本地保留学校签发的会话 Cookie 用于下次免登。
 - **数据完全本地化**：所有偏好设置、知识点索引、笔记截图和离线视频仅保存在你的电脑上：
   - **macOS**：`~/Library/Application Support/FeitianClassroom/`
-  - **Windows**（源码自编译）：`%APPDATA%\FeitianClassroom\`
+  - **Windows**：`%APPDATA%\FeitianClassroom\`
 
 ---
 
@@ -196,7 +200,7 @@
 
 - **macOS 原生壳**：Swift 5 · Cocoa · WKWebView · AVFoundation
 - **前端界面**：TypeScript · Vite · Tailwind CSS · HLS.js · WebGL2
-- **Windows 原生壳（源码内置）**：C++17 · Win32 · WebView2 · Media Foundation
+- **Windows 原生壳**：C++17 · Win32 · WebView2 · Media Foundation
 
 <details>
 <summary><b>展开查看目录结构与构建命令</b></summary>
@@ -239,6 +243,6 @@ chmod +x scripts/build_windows.sh
 
 <div align="center">
 
-如果这个小工具帮到了你，欢迎点个 **Star** ⭐ 或在 [Issues](https://github.com/nielang5201314-ops/nuaa-butian-classroom/issues) 反馈建议与问题。
+如果这个小工具帮到了你，欢迎点个 **Star** ⭐、在 [Issues](https://github.com/nielang5201314-ops/nuaa-butian-classroom/issues) 反馈建议与问题，或加入 **交流反馈 QQ 群：`1129661057`**。
 
 </div>
