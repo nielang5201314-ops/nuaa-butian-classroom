@@ -9,7 +9,15 @@ import type {
 } from '../types/api.ts';
 import type { IndexStats, KnowledgeIndexingState } from '../services/knowledgeSearch.ts';
 import { escapeHtml, formatBytes } from '../utils/format.ts';
-import { isWindowsPlatform, modKeyLabel, renderWinControlsHtml } from '../services/theme.ts';
+import {
+  AUTHOR_GITHUB_URL,
+  COMMUNITY_QQ_GROUP,
+  copyTextNative,
+  isWindowsPlatform,
+  modKeyLabel,
+  openExternalUrl,
+  renderWinControlsHtml,
+} from '../services/theme.ts';
 import { icons } from './icons.ts';
 
 export interface SettingsViewProps {
@@ -31,6 +39,7 @@ export interface SettingsViewProps {
   onOpenOnboarding: () => void;
   onRelogin: () => void;
   onLogout: () => void;
+  onNotify?: (message: string) => void;
 }
 
 const SPEED_OPTIONS = [0.75, 1.0, 1.25, 1.5, 1.75, 2.0];
@@ -345,6 +354,16 @@ export function renderSettingsView(container: HTMLElement, props: SettingsViewPr
                 }
               </div>
             </div>
+            <div class="pt-3 border-t border-black/5 dark:border-white/5 flex flex-wrap items-center gap-2">
+              <button id="setCopyQqBtn" type="button" class="ft-press inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full bg-surface-low border border-hairline text-[12px] text-fg-muted hover:text-fg hover:bg-surface-high transition-colors">
+                ${icons.copy(12)}
+                <span>交流反馈 QQ 群：<span class="font-mono text-fg">${COMMUNITY_QQ_GROUP}</span></span>
+              </button>
+              <button id="setOpenGithubBtn" type="button" class="ft-press inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full bg-surface-low border border-hairline text-[12px] text-fg-muted hover:text-primary hover:bg-surface-high transition-colors">
+                <span>作者 GitHub · nielang5201314-ops/nuaa-butian-classroom</span>
+                ${icons.externalLink(12)}
+              </button>
+            </div>
           </section>
         </div>
       </main>
@@ -384,4 +403,11 @@ export function renderSettingsView(container: HTMLElement, props: SettingsViewPr
   container.querySelector('#setOnboardingBtn')?.addEventListener('click', props.onOpenOnboarding);
   container.querySelector('#setReloginBtn')?.addEventListener('click', props.onRelogin);
   container.querySelector('#setLogoutBtn')?.addEventListener('click', props.onLogout);
+  container.querySelector('#setCopyQqBtn')?.addEventListener('click', () => {
+    copyTextNative(COMMUNITY_QQ_GROUP);
+    props.onNotify?.(`已复制交流群 QQ 号：${COMMUNITY_QQ_GROUP}`);
+  });
+  container.querySelector('#setOpenGithubBtn')?.addEventListener('click', () => {
+    openExternalUrl(AUTHOR_GITHUB_URL);
+  });
 }

@@ -1,4 +1,11 @@
-import { isWindowsPlatform, renderWinControlsHtml } from '../services/theme.ts';
+import {
+  AUTHOR_GITHUB_URL,
+  COMMUNITY_QQ_GROUP,
+  copyTextNative,
+  isWindowsPlatform,
+  openExternalUrl,
+  renderWinControlsHtml,
+} from '../services/theme.ts';
 import { escapeHtml } from '../utils/format.ts';
 import { icons } from './icons.ts';
 import type { ResolvedTheme, ThemeMode } from '../types/api.ts';
@@ -84,6 +91,12 @@ export function renderLoginGate(
             登录仅在学校官方统一身份认证窗口内完成，<br/>
             本软件不读取、不保存你的学号与密码。
           </p>
+
+          <div class="flex items-center justify-center gap-2 text-[11px] text-fg-subtle pt-1">
+            <button id="loginCopyQqBtn" type="button" class="hover:text-fg transition-colors underline-offset-2 hover:underline">交流群 QQ：${COMMUNITY_QQ_GROUP}</button>
+            <span aria-hidden="true">·</span>
+            <button id="loginOpenGithubBtn" type="button" class="hover:text-primary transition-colors underline-offset-2 hover:underline">作者 GitHub</button>
+          </div>
         </div>
       </main>
     </div>
@@ -94,5 +107,20 @@ export function renderLoginGate(
   container.querySelector('#enterDemoBtn')?.addEventListener('click', cb.onEnterDemo);
   container.querySelector('#loginDarkLightBtn')?.addEventListener('click', () => {
     cb.onSetTheme(isDark ? 'light' : 'dark');
+  });
+  const qqBtn = container.querySelector<HTMLButtonElement>('#loginCopyQqBtn');
+  if (qqBtn) {
+    let resetTimer: number | null = null;
+    qqBtn.addEventListener('click', () => {
+      copyTextNative(COMMUNITY_QQ_GROUP);
+      qqBtn.textContent = `已复制 QQ 群号：${COMMUNITY_QQ_GROUP}`;
+      if (resetTimer !== null) window.clearTimeout(resetTimer);
+      resetTimer = window.setTimeout(() => {
+        qqBtn.textContent = `交流群 QQ：${COMMUNITY_QQ_GROUP}`;
+      }, 1800);
+    });
+  }
+  container.querySelector('#loginOpenGithubBtn')?.addEventListener('click', () => {
+    openExternalUrl(AUTHOR_GITHUB_URL);
   });
 }

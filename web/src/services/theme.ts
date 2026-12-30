@@ -46,6 +46,9 @@ export function isNativeHost(): boolean {
   );
 }
 
+export const COMMUNITY_QQ_GROUP = '1129661057';
+export const AUTHOR_GITHUB_URL = 'https://github.com/nielang5201314-ops/nuaa-butian-classroom';
+
 export function postNative(payload: Record<string, unknown>): void {
   try {
     if (window.webkit?.messageHandlers?.native?.postMessage) {
@@ -55,6 +58,31 @@ export function postNative(payload: Record<string, unknown>): void {
     }
   } catch {
     // Ignore when running inside a standard browser
+  }
+}
+
+export function copyTextNative(text: string): void {
+  if (isNativeHost()) {
+    postNative({ type: 'copyText', text });
+    return;
+  }
+  try {
+    void navigator.clipboard?.writeText(text)?.catch(() => {});
+  } catch {
+    // Ignore clipboard unavailability in non-secure/test contexts
+  }
+}
+
+export function openExternalUrl(url: string): void {
+  if (!url.startsWith('https://')) return;
+  if (isNativeHost()) {
+    postNative({ type: 'openExternal', url });
+    return;
+  }
+  try {
+    window.open(url, '_blank', 'noopener,noreferrer');
+  } catch {
+    // Ignore popup blocks or missing window.open
   }
 }
 

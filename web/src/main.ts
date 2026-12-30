@@ -2899,6 +2899,7 @@ export class FeitianApp {
       onLogout: () => {
         this.performLogout();
       },
+      onNotify: (msg) => this.toast(msg),
     };
   }
 

@@ -770,4 +770,69 @@ describe('Settings indexing update arrow animation', () => {
     expect(loginEl.innerHTML).not.toContain('<img src=x');
     expect(loginEl.innerHTML).toContain('&lt;img src=x');
   });
+
+  it('shows QQ group 1129661057 and author GitHub actions in SettingsView and LoginGate', () => {
+    env = installMockDom({ nativeHost: true });
+    const posted: Array<Record<string, unknown>> = [];
+    (window as unknown as { webkit: { messageHandlers: { native: { postMessage: (p: Record<string, unknown>) => void } } } }).webkit = {
+      messageHandlers: {
+        native: {
+          postMessage: (p) => posted.push(p),
+        },
+      },
+    };
+
+    const settingsEl = env.document.createElement('div');
+    env.document.body.appendChild(settingsEl);
+    const notices: string[] = [];
+    renderSettingsView(settingsEl as unknown as HTMLElement, {
+      prefs: { ...DEFAULT_PREFS },
+      resolvedTheme: 'light',
+      user: { id: 'u1', userName: '测试', orgaName: '南航' },
+      isDemo: false,
+      indexStats: {
+        indexedCourses: 0, totalCourses: 0, indexedLectures: 0, totalLectures: 0,
+        emptyLectures: 0, partialLectures: 0, failedLectures: 0,
+      },
+      indexingState: { running: false, done: 0, total: 0 },
+      offlineCount: 0,
+      offlineBytes: 0,
+      notesCount: 0,
+      onSetTheme: () => {},
+      onUpdatePrefs: () => {},
+      onBuildAllKnowledgeIndex: () => {},
+      onClearKnowledgeIndex: () => {},
+      onOpenOfflineFolder: () => {},
+      onNavigateOffline: () => {},
+      onOpenOnboarding: () => {},
+      onRelogin: () => {},
+      onLogout: () => {},
+      onNotify: (m) => notices.push(m),
+    });
+    expect(settingsEl.innerHTML).toContain('1129661057');
+    expect(settingsEl.innerHTML).toContain('nielang5201314-ops/nuaa-butian-classroom');
+    settingsEl.querySelector<MockElement>('#setCopyQqBtn')!.click();
+    settingsEl.querySelector<MockElement>('#setOpenGithubBtn')!.click();
+    expect(notices[0]).toContain('1129661057');
+
+    const loginEl = env.document.createElement('div');
+    env.document.body.appendChild(loginEl);
+    renderLoginGate(
+      loginEl as unknown as HTMLElement,
+      'light',
+      'light',
+      { onOpenLogin: () => {}, onEnterDemo: () => {}, onSetTheme: () => {} }
+    );
+    expect(loginEl.innerHTML).toContain('1129661057');
+    expect(loginEl.innerHTML).toContain('作者 GitHub');
+    loginEl.querySelector<MockElement>('#loginCopyQqBtn')!.click();
+    loginEl.querySelector<MockElement>('#loginOpenGithubBtn')!.click();
+
+    expect(posted).toEqual([
+      { type: 'copyText', text: '1129661057' },
+      { type: 'openExternal', url: 'https://github.com/nielang5201314-ops/nuaa-butian-classroom' },
+      { type: 'copyText', text: '1129661057' },
+      { type: 'openExternal', url: 'https://github.com/nielang5201314-ops/nuaa-butian-classroom' },
+    ]);
+  });
 });
