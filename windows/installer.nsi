@@ -10,7 +10,7 @@ Unicode true
 !define WV2_URL "https://go.microsoft.com/fwlink/p/?LinkId=2124703"
 
 Name "${APP_NAME} v${APP_VERSION}"
-OutFile "..\补天云课堂-v1.0-Setup-win64.exe"
+OutFile "..\补天云课堂-v${APP_VERSION}-Setup-win64.exe"
 InstallDir "$LOCALAPPDATA\Programs\${APP_NAME}"
 InstallDirRegKey HKCU "${UNINSTALL_KEY}" "InstallLocation"
 RequestExecutionLevel user

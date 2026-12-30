@@ -31,6 +31,8 @@ private:
     void drainUiTasks();
     void initWebView();
     void resizeWebView();
+    void scheduleResizeWebView();
+    void applyWebViewBackgroundColor();
     void notifyWindowState();
     void handleWebMessage(const std::string& jsonMsg);
     void openLoginWindow();
@@ -48,6 +50,9 @@ private:
     std::string themeMode_ = "system";
     bool darkMode_ = true;
     bool isFullscreen_ = false;
+    bool inSizeMove_ = false;
+    ULONGLONG lastResizeTick_ = 0;
+    RECT lastWebBounds_{0, 0, 0, 0};
     WINDOWPLACEMENT savedPlacement_{};
 
     ICoreWebView2Environment* env_ = nullptr;

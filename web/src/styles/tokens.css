@@ -175,6 +175,7 @@ html.dark {
 
 /* Course card subtle hover elevation (shadow applied directly on rounded thumbnail) */
 .ft-course-card {
+  contain: layout paint style;
   transition: transform 160ms cubic-bezier(0.2, 0, 0, 1);
 }
 .ft-course-card:hover {
@@ -199,7 +200,7 @@ html.dark {
   overflow: hidden;
   cursor: grab;
   touch-action: none;
-  z-index: 25;
+  z-index: 20;
   box-shadow: var(--shadow-pip), 0 0 0 1px rgba(255, 255, 255, 0.14);
   background: #0d0e12;
   transition: box-shadow 120ms ease-out;
@@ -227,7 +228,7 @@ html.dark {
   justify-content: center;
   background: var(--stage-bg);
   touch-action: none;
-  z-index: 20;
+  z-index: 10;
 }
 .ft-split-bar {
   width: 3px;
@@ -424,7 +425,6 @@ html.dark mark.ft-mark {
   inset: 0;
   transition: opacity 210ms cubic-bezier(0.22, 1, 0.36, 1),
               transform 210ms cubic-bezier(0.22, 1, 0.36, 1);
-  will-change: opacity, transform;
 }
 .ft-layer-active {
   opacity: 1;
@@ -704,4 +704,25 @@ html.ft-fullscreen .ft-win-controls {
     padding-left: 10px !important;
     padding-right: 10px !important;
   }
+}
+
+/* Continuous arrow rotation during knowledge index updates */
+.ft-spin {
+  animation: ftSpin 0.9s linear infinite;
+  transform-origin: center;
+}
+@keyframes ftSpin {
+  from {
+    transform: rotate(0deg);
+  }
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+/* Disable layout/color transitions while actively dragging window edges */
+html.ft-resizing *,
+html.ft-resizing *::before,
+html.ft-resizing *::after {
+  transition-duration: 0s !important;
 }

@@ -1,4 +1,5 @@
 import { isWindowsPlatform, renderWinControlsHtml } from '../services/theme.ts';
+import { escapeHtml } from '../utils/format.ts';
 import { icons } from './icons.ts';
 import type { ResolvedTheme, ThemeMode } from '../types/api.ts';
 
@@ -53,7 +54,7 @@ export function renderLoginGate(
             ${
               opts?.networkOffline
                 ? `<div class="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-surface-container text-warning text-[12px] font-medium mt-1">
-                    当前无法连接校园网，可观看本地已缓存课程或进入演示模式
+                    当前无法连接校园网，请检查网络或进入演示模式
                   </div>`
                 : ''
             }
@@ -69,7 +70,7 @@ export function renderLoginGate(
               showOfflineBtn
                 ? `<button id="enterOfflineBtn" type="button" class="ft-press w-full h-10 rounded-full bg-secondary-container text-primary hover:opacity-90 text-[13px] font-semibold flex items-center justify-center gap-2 transition-colors">
                     ${icons.download(15)}
-                    <span>离线观看已缓存课程（${offlineCount} 节${opts?.offlineAccountName ? ` · ${opts.offlineAccountName}` : ''}）</span>
+                    <span>离线观看已缓存课程（${offlineCount} 节${opts?.offlineAccountName ? ` · ${escapeHtml(opts.offlineAccountName)}` : ''}）</span>
                   </button>`
                 : ''
             }

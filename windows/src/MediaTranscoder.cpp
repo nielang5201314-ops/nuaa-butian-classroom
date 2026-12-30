@@ -1,4 +1,5 @@
 #include "MediaTranscoder.h"
+#include "MediaTranscoderLogic.h"
 #include "Common.h"
 
 #include <mfapi.h>
@@ -277,27 +278,39 @@ bool muxVideoWithAudio(
 
         if (FAILED(writer->BeginWriting())) break;
 
-        double durationSec = std::max(1.0, getDurationSeconds(vReader));
+        double rawInputDur = getDurationSeconds(vReader);
+        double durationSec = std::max(1.0, rawInputDur);
         int64_t duration100ns = static_cast<int64_t>(durationSec * 10000000.0);
         int64_t lastReported = 0;
 
         bool vEof = false;
+        bool readError = false;
+        bool writeError = false;
+        int64_t videoSamples = 0;
+        int64_t audioSamples = 0;
         while (!vEof) {
             if (isCancelled && isCancelled()) break;
             DWORD streamIdx = 0, flags = 0;
             LONGLONG ts = 0;
             IMFSample* sample = nullptr;
             HRESULT hr = vReader->ReadSample(MF_SOURCE_READER_FIRST_VIDEO_STREAM, 0, &streamIdx, &flags, &ts, &sample);
-            if (FAILED(hr) || (flags & MF_SOURCE_READERF_ENDOFSTREAM)) {
+            if (FAILED(hr) || (flags & MF_SOURCE_READERF_ERROR)) {
+                readError = true;
+                safeRelease(sample);
+                break;
+            }
+            if (flags & MF_SOURCE_READERF_ENDOFSTREAM) {
                 vEof = true;
                 safeRelease(sample);
                 break;
             }
             if (sample) {
                 if (FAILED(writer->WriteSample(vOutIdx, sample))) {
+                    writeError = true;
                     safeRelease(sample);
                     break;
                 }
+                ++videoSamples;
                 safeRelease(sample);
                 if (onProgress && ts - lastReported > 5000000LL) {
                     lastReported = ts;
@@ -307,7 +320,7 @@ bool muxVideoWithAudio(
             }
         }
 
-        if (!vEof || (isCancelled && isCancelled())) break;
+        if (!vEof || readError || writeError || (isCancelled && isCancelled())) break;
 
         bool aEof = false;
         while (!aEof) {
@@ -316,30 +329,45 @@ bool muxVideoWithAudio(
             LONGLONG ts = 0;
             IMFSample* sample = nullptr;
             HRESULT hr = aReader->ReadSample(MF_SOURCE_READER_FIRST_AUDIO_STREAM, 0, &streamIdx, &flags, &ts, &sample);
-            if (FAILED(hr) || (flags & MF_SOURCE_READERF_ENDOFSTREAM)) {
+            if (FAILED(hr) || (flags & MF_SOURCE_READERF_ERROR)) {
+                readError = true;
+                safeRelease(sample);
+                break;
+            }
+            if (flags & MF_SOURCE_READERF_ENDOFSTREAM) {
                 aEof = true;
                 safeRelease(sample);
                 break;
             }
-            if (ts > duration100ns + 20000000LL) {
+            if (rawInputDur > 0 && ts > duration100ns + 20000000LL) {
                 aEof = true;
                 safeRelease(sample);
                 break;
             }
             if (sample) {
                 if (FAILED(writer->WriteSample(aOutIdx, sample))) {
+                    writeError = true;
                     safeRelease(sample);
                     break;
                 }
+                ++audioSamples;
                 safeRelease(sample);
             }
         }
 
-        if (!aEof || (isCancelled && isCancelled())) break;
+        bool cancelled = (isCancelled && isCancelled());
+        if (!shouldFinalizeTranscode(vEof, aEof, true, cancelled, readError, writeError, videoSamples, audioSamples)) {
+            break;
+        }
 
         if (SUCCEEDED(writer->Finalize())) {
-            ok = true;
-            if (onProgress) onProgress(1.0);
+            safeRelease(writer);
+            VideoResolutionInfo outInfo = validateVideoFile(destPath);
+            std::string durErr;
+            if (outInfo.valid && outInfo.hasAudio && isTranscodeDurationConsistent(rawInputDur, outInfo.durationSec, durErr)) {
+                ok = true;
+                if (onProgress) onProgress(1.0);
+            }
         }
     } while (false);
 
@@ -370,7 +398,8 @@ bool transcodeVideo(
             return muxVideoWithAudio(videoPath, optionalAudioPath, destPath, onProgress, isCancelled);
         }
         DeleteFileW(destPath.c_str());
-        return MoveFileExW(videoPath.c_str(), destPath.c_str(), MOVEFILE_REPLACE_EXISTING) != FALSE;
+        // Copy non-destructively so raw .part remains intact for retry if staging validation fails
+        return CopyFileW(videoPath.c_str(), destPath.c_str(), FALSE) != FALSE;
     }
 
     ComMfScope scope;
@@ -515,6 +544,7 @@ bool transcodeVideo(
             safeRelease(actualPcm);
         }
 
+        if ((useSeparateAudio || aNative) && !writeAudio) break;
         if (FAILED(writer->BeginWriting())) break;
 
         // Discover real 0-based stream indices so MF_SOURCE_READER_ANY_STREAM routes samples accurately
@@ -524,7 +554,7 @@ bool transcodeVideo(
             for (DWORD sIdx = 0; ; ++sIdx) {
                 IMFMediaType* mt = nullptr;
                 HRESULT ghr = vReader->GetNativeMediaType(sIdx, 0, &mt);
-                if (ghr == MF_E_INVALIDSTREAMNUMBER) break;
+                if (FAILED(ghr)) break;
                 if (SUCCEEDED(ghr) && mt) {
                     GUID major{};
                     if (SUCCEEDED(mt->GetGUID(MF_MT_MAJOR_TYPE, &major))) {
@@ -537,16 +567,21 @@ bool transcodeVideo(
                     safeRelease(mt);
                 }
             }
-            if (actualVideoIdx == static_cast<DWORD>(~0u)) break;
+            if (actualVideoIdx == static_cast<DWORD>(~0u) || actualAudioIdx == static_cast<DWORD>(~0u)) break;
         }
 
-        double durationSec = std::max(1.0, getDurationSeconds(vReader));
+        double rawInputDur = getDurationSeconds(vReader);
+        double durationSec = std::max(1.0, rawInputDur);
         int64_t duration100ns = static_cast<int64_t>(durationSec * 10000000.0);
         int64_t lastReported = 0;
 
         bool useAnyStream = (audioSrcReader == vReader && writeAudio && actualAudioIdx != static_cast<DWORD>(~0u));
         bool vEof = false;
         bool aEof = !useAnyStream;
+        bool readError = false;
+        bool writeError = false;
+        int64_t videoSamples = 0;
+        int64_t audioSamples = 0;
         while (!vEof || !aEof) {
             if (isCancelled && isCancelled()) break;
             DWORD streamIdx = 0, flags = 0;
@@ -556,7 +591,8 @@ bool transcodeVideo(
                 ? static_cast<DWORD>(MF_SOURCE_READER_ANY_STREAM)
                 : static_cast<DWORD>(MF_SOURCE_READER_FIRST_VIDEO_STREAM);
             HRESULT hr = vReader->ReadSample(target, 0, &streamIdx, &flags, &ts, &sample);
-            if (FAILED(hr)) {
+            if (FAILED(hr) || (flags & MF_SOURCE_READERF_ERROR)) {
+                readError = true;
                 safeRelease(sample);
                 break;
             }
@@ -565,7 +601,7 @@ bool transcodeVideo(
                 if (useAnyStream) {
                     if (streamIdx == actualVideoIdx) vEof = true;
                     else if (streamIdx == actualAudioIdx) aEof = true;
-                    else { vEof = true; aEof = true; }
+                    else { readError = true; break; }
                     continue;
                 } else {
                     vEof = true;
@@ -575,16 +611,31 @@ bool transcodeVideo(
             if (!sample) continue;
             if (useAnyStream) {
                 if (streamIdx == actualVideoIdx) {
-                    writer->WriteSample(vOutIdx, sample);
+                    if (FAILED(writer->WriteSample(vOutIdx, sample))) {
+                        writeError = true;
+                        safeRelease(sample);
+                        break;
+                    }
+                    ++videoSamples;
                     if (onProgress && ts - lastReported > 5000000LL) {
                         lastReported = ts;
                         onProgress(std::min(0.99, std::max(0.0, static_cast<double>(ts) / duration100ns)));
                     }
                 } else if (streamIdx == actualAudioIdx) {
-                    writer->WriteSample(aOutIdx, sample);
+                    if (FAILED(writer->WriteSample(aOutIdx, sample))) {
+                        writeError = true;
+                        safeRelease(sample);
+                        break;
+                    }
+                    ++audioSamples;
                 }
             } else {
-                writer->WriteSample(vOutIdx, sample);
+                if (FAILED(writer->WriteSample(vOutIdx, sample))) {
+                    writeError = true;
+                    safeRelease(sample);
+                    break;
+                }
+                ++videoSamples;
                 if (onProgress && ts - lastReported > 5000000LL) {
                     lastReported = ts;
                     onProgress(std::min(0.99, std::max(0.0, static_cast<double>(ts) / duration100ns)));
@@ -593,33 +644,56 @@ bool transcodeVideo(
             safeRelease(sample);
         }
 
-        if (writeAudio && useSeparateAudio && aReader && !(isCancelled && isCancelled())) {
-            bool done = false;
-            while (!done) {
-                if (isCancelled && isCancelled()) break;
+        if (writeAudio && useSeparateAudio) {
+            aEof = false;
+            if (!aReader) {
+                readError = true;
+            }
+            while (!readError && !writeError && !aEof && !(isCancelled && isCancelled())) {
                 DWORD streamIdx = 0, flags = 0;
                 LONGLONG ts = 0;
                 IMFSample* sample = nullptr;
                 HRESULT hr = aReader->ReadSample(MF_SOURCE_READER_FIRST_AUDIO_STREAM, 0, &streamIdx, &flags, &ts, &sample);
-                if (FAILED(hr) || (flags & MF_SOURCE_READERF_ENDOFSTREAM)) {
+                if (FAILED(hr) || (flags & MF_SOURCE_READERF_ERROR)) {
+                    readError = true;
                     safeRelease(sample);
-                    done = true;
                     break;
                 }
-                if (ts > duration100ns + 20000000LL) {
+                if (flags & MF_SOURCE_READERF_ENDOFSTREAM) {
                     safeRelease(sample);
+                    aEof = true;
+                    break;
+                }
+                if (rawInputDur > 0 && ts > duration100ns + 20000000LL) {
+                    safeRelease(sample);
+                    aEof = true;
                     break;
                 }
                 if (sample) {
-                    writer->WriteSample(aOutIdx, sample);
+                    if (FAILED(writer->WriteSample(aOutIdx, sample))) {
+                        writeError = true;
+                        safeRelease(sample);
+                        break;
+                    }
+                    ++audioSamples;
                     safeRelease(sample);
                 }
             }
         }
 
-        if (!(isCancelled && isCancelled()) && SUCCEEDED(writer->Finalize())) {
-            ok = true;
-            if (onProgress) onProgress(1.0);
+        bool cancelled = (isCancelled && isCancelled());
+        if (!shouldFinalizeTranscode(vEof, aEof, writeAudio, cancelled, readError, writeError, videoSamples, audioSamples)) {
+            break;
+        }
+
+        if (SUCCEEDED(writer->Finalize())) {
+            safeRelease(writer);
+            VideoResolutionInfo outInfo = validateVideoFile(destPath);
+            std::string durErr;
+            if (outInfo.valid && (!writeAudio || outInfo.hasAudio) && isTranscodeDurationConsistent(rawInputDur, outInfo.durationSec, durErr)) {
+                ok = true;
+                if (onProgress) onProgress(1.0);
+            }
         }
     } while (false);
 

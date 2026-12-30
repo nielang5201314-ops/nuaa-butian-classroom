@@ -31,7 +31,7 @@ import {
   fetchAiSummaryResult,
   fetchTranscriptDataResult,
   getAiSummary,
-  getAllTermsCourseList,
+  getAllTermsCourseListDetailed,
   getCourseList,
   getCourseware,
   getCurrentUser,
@@ -47,7 +47,9 @@ import {
   loadAllNotes,
   loadNotes,
   loadPrefs,
+  loadSharedPrefs,
   loadSearchIndex,
+  LocalStorageError,
   NetworkUnavailableError,
   openOfflineFolder,
   pauseOfflineDownload,
@@ -75,6 +77,7 @@ import {
   type CourseKnowledgeIndex,
   type KnowledgeIndexingState,
   type KnowledgeMatchHit,
+  type LectureIndexStatus,
 } from './services/knowledgeSearch.ts';
 import { icons } from './components/icons.ts';
 import { MAX_WATCH_HISTORY, pruneWatchHistory } from './utils/sync.ts';
@@ -101,7 +104,7 @@ import { PlayerController, renderPlayerLoadingShell } from './components/PlayerV
 
 type Screen = 'loading' | 'login' | 'home' | 'player';
 
-class FeitianApp {
+export class FeitianApp {
   private root: HTMLElement;
   private screen: Screen = 'loading';
   private prefs: AppPrefs = { ...DEFAULT_PREFS };
@@ -111,11 +114,16 @@ class FeitianApp {
   private accountState: NativeAccountState | null = null;
   private legacyData: LegacyDataSummary | null = null;
   private sessionSeq = 0;
+  private notesRequest = 0;
+  private importing = false;
   private termLoadGuard = new LatestRequestGuard();
   private user: UserInfo | null = null;
   private terms: TermInfo[] = [];
   private selectedTermId = '';
   private courses: CourseItem[] = [];
+  private knownCourses = new Map<string, CourseItem>();
+  private allTermsCatalogLoaded = false;
+  private allTermsCatalogLoading = false;
   private serverHistory: WatchProgressEntry[] = [];
   private offlineRecords: OfflineRecord[] = [];
   private nav: NavSection = 'courses';
@@ -128,6 +136,8 @@ class FeitianApp {
   private knowledgeIndex: Record<string, CourseKnowledgeIndex> = {};
   private indexingState: KnowledgeIndexingState = { running: false, done: 0, total: 0 };
   private indexSeq = 0;
+  private indexWrites = new Map<string, Promise<void>>();
+  private indexRevision = 0;
   private isFullscreen = false;
   private onboardingShownThisSession = false;
   private homeLoading = false;
@@ -162,6 +172,22 @@ class FeitianApp {
 
     this.setupToast();
     installWinTitlebarHandlers();
+
+    if (typeof window !== 'undefined' && typeof window.addEventListener === 'function') {
+      let resizeTimer: number | null = null;
+      window.addEventListener(
+        'resize',
+        () => {
+          document.documentElement?.classList?.add('ft-resizing');
+          if (resizeTimer !== null) window.clearTimeout(resizeTimer);
+          resizeTimer = window.setTimeout(() => {
+            resizeTimer = null;
+            document.documentElement?.classList?.remove('ft-resizing');
+          }, 140);
+        },
+        { passive: true }
+      );
+    }
 
     // Sync theme changes across UI & active player
     themeController.onChange((_mode, resolved) => {
@@ -225,7 +251,7 @@ class FeitianApp {
       'ft-toast pointer-events-none fixed top-14 left-1/2 -translate-x-1/2 z-[100] opacity-0 -translate-y-2 scale-95';
     el.innerHTML = `<div class="pointer-events-auto px-5 py-2.5 rounded-2xl text-[13px] font-medium shadow-2xl border border-hairline bg-surface-high text-fg flex items-center gap-3 backdrop-blur-md">
       <span id="ftToastDot" class="w-2.5 h-2.5 rounded-full bg-primary shrink-0"></span>
-      <span id="ftToastText" class="whitespace-nowrap"></span>
+      <span id="ftToastText" class="max-w-[65vw] break-words"></span>
       <button id="ftToastAction" type="button" class="hidden px-2.5 py-0.5 rounded-full text-[12px] font-semibold bg-secondary-container text-primary hover:opacity-90 whitespace-nowrap"></button>
     </div>`;
     el.querySelector('#ftToastAction')?.addEventListener('click', () => {
@@ -259,7 +285,10 @@ class FeitianApp {
     if (txt) txt.textContent = msg;
     if (actBtn) {
       if (action) {
-        this.toastActionCb = action.onClick;
+        const session = this.sessionSeq;
+        this.toastActionCb = () => {
+          if (session === this.sessionSeq) action.onClick();
+        };
         actBtn.textContent = action.label;
         actBtn.classList.remove('hidden');
       } else {
@@ -297,16 +326,25 @@ class FeitianApp {
   }
 
   private resetAccountState(preserveSharedPrefs = true): void {
+    // Flush pending edits while the outgoing player's binding is still valid.
+    this.destroyPlayer();
     this.sessionSeq += 1;
+    this.toastActionCb = null;
+    this.hideToast();
+    this.importing = false;
+    this.nav = 'courses';
+    this.accountState = null;
+    this.isDemo = false;
     this.openSeq += 1;
     this.indexSeq += 1;
+    this.indexRevision += 1;
+    this.indexWrites.clear();
     this.durationHydrateSeq += 1;
     this.termLoadGuard.invalidate();
     if (this.offlinePollTimer !== null) {
       window.clearInterval(this.offlinePollTimer);
       this.offlinePollTimer = null;
     }
-    this.destroyPlayer();
     clearSessionCache();
 
     this.user = null;
@@ -314,6 +352,9 @@ class FeitianApp {
     this.terms = [];
     this.selectedTermId = '';
     this.courses = [];
+    this.knownCourses.clear();
+    this.allTermsCatalogLoaded = false;
+    this.allTermsCatalogLoading = false;
     this.serverHistory = [];
     this.offlineRecords = [];
     this.allNotes = [];
@@ -354,20 +395,54 @@ class FeitianApp {
       return;
     }
     if (!this.user) return;
-    void savePrefs(this.prefs);
+    const session = this.sessionSeq;
+    void savePrefs(this.prefs).then(ok => {
+      if (!ok && this.sessionSeq === session) this.toast('学习记录保存失败，请重试', 'error');
+    });
   }
 
-  private performLogout(): void {
-    this.resetAccountState(true);
-    this.networkOfflineOnBoot = false;
-    void setNativeAccount({ userId: null, persistLastActive: false, clearLastActive: true });
-    postNative({ type: 'logout' });
+  private showLoginError(
+    err: unknown,
+    retry?: () => void,
+    opts?: { unbindNative?: boolean; silent?: boolean }
+  ): void {
+    const hadBound = Boolean(this.user || this.accountState?.activeUserId);
+    this.resetAccountState();
+    this.networkOfflineOnBoot = err instanceof NetworkUnavailableError;
     this.screen = 'login';
     this.render();
+    if (opts?.unbindNative === true || (opts?.unbindNative !== false && hadBound)) {
+      void setNativeAccount({ userId: null, persistLastActive: false, clearLastActive: false }).catch(() => {});
+    }
+    if (!opts?.silent) {
+      this.toast(err instanceof Error ? err.message : '无法连接本地服务，请重试', 'error',
+        retry ? { label: '重试', onClick: retry } : undefined);
+    }
+  }
+
+  private async performLogout(): Promise<void> {
+    this.resetAccountState();
+    const session = this.sessionSeq;
+    this.networkOfflineOnBoot = false;
+    this.screen = 'loading';
+    this.render();
+    postNative({ type: 'logout' });
+    try {
+      await setNativeAccount({ userId: null, persistLastActive: false, clearLastActive: true });
+      if (session !== this.sessionSeq) return;
+      this.screen = 'login';
+      this.render();
+    } catch {
+      if (session !== this.sessionSeq) return;
+      this.showLoginError(new Error('退出未完成，无法清除本地账号记录'), () => void this.performLogout(), { unbindNative: false });
+    }
   }
 
   private async initWithDemo(openPlayer: boolean, themeOverride: AppPrefs['theme'] | null): Promise<void> {
-    this.prefs = await loadPrefs().catch(() => ({ ...DEFAULT_PREFS }));
+    const session = this.sessionSeq;
+    const prefs = await loadSharedPrefs().catch(() => ({ ...DEFAULT_PREFS }));
+    if (session !== this.sessionSeq) return;
+    this.prefs = prefs;
     if (themeOverride === 'dark' || themeOverride === 'light' || themeOverride === 'system') {
       this.prefs.theme = themeOverride;
     }
@@ -376,6 +451,7 @@ class FeitianApp {
   }
 
   private async bootstrapSession(): Promise<void> {
+    const hadUser = Boolean(this.user);
     this.resetAccountState(true);
     const session = this.sessionSeq;
     this.isDemo = false;
@@ -383,19 +459,19 @@ class FeitianApp {
     this.screen = 'loading';
     this.render();
 
-    this.prefs = await loadPrefs().catch(() => ({ ...DEFAULT_PREFS }));
+    const shared = await loadSharedPrefs().catch(() => ({ ...DEFAULT_PREFS }));
     if (session !== this.sessionSeq) return;
-    themeController.setMode(this.prefs.theme, true);
+    this.prefs = shared;
+    themeController.setMode(shared.theme, true);
 
-    this.accountState = await getNativeAccountState();
+    const previous = await getNativeAccountState();
     if (session !== this.sessionSeq) return;
-
+    this.accountState = previous;
+    let boundOk = false;
     try {
       const user = await getCurrentUser();
       if (session !== this.sessionSeq) return;
-
-      // Bind native storage to this authenticated school user BEFORE loading any learning data
-      this.accountState = await setNativeAccount({
+      const bound = await setNativeAccount({
         userId: user.id,
         userName: user.userName,
         orgaName: user.orgaName,
@@ -403,15 +479,13 @@ class FeitianApp {
         clearLastActive: false,
       });
       if (session !== this.sessionSeq) return;
-
-      this.user = user;
-      this.isDemo = false;
-      this.isOfflineMode = false;
-      this.legacyData = this.accountState?.legacyData ?? null;
-
-      // Reload user-isolated prefs now that native activeUserId is set
-      this.prefs = await loadPrefs().catch(() => ({ ...DEFAULT_PREFS }));
+      boundOk = true;
+      this.accountState = bound;
+      const prefs = await loadPrefs();
       if (session !== this.sessionSeq) return;
+      this.user = user;
+      this.legacyData = bound.legacyData ?? null;
+      this.prefs = prefs;
       const rawCount = Object.keys(this.prefs.watchProgress || {}).length;
       this.prefs.watchProgress = pruneWatchHistory(this.prefs.watchProgress, MAX_WATCH_HISTORY);
       if (Object.keys(this.prefs.watchProgress).length !== rawCount) {
@@ -425,7 +499,12 @@ class FeitianApp {
       const current = apiTerms.find((t) => t.currentTerm) ?? apiTerms[0];
       this.selectedTermId = current?.id ?? 'ALL';
       const [offline, srvHist, searchIdx] = await Promise.all([
-        getOfflineRecords(),
+        getOfflineRecords().catch((err) => {
+          if (session === this.sessionSeq && !(err instanceof LocalStorageError && err.errorCode === 'account_mismatch')) {
+            this.toast(`离线记录加载失败：${err instanceof Error ? err.message : '请稍后重试'}`, 'warn');
+          }
+          return [] as OfflineRecord[];
+        }),
         getRecentWatchRecords(),
         loadSearchIndex(),
       ]);
@@ -444,85 +523,76 @@ class FeitianApp {
       this.maybeShowFirstRunOnboarding();
     } catch (err) {
       if (session !== this.sessionSeq) return;
-      if (err instanceof AuthRequiredError) {
-        this.networkOfflineOnBoot = false;
-        this.screen = 'login';
-        this.render();
-      } else {
-        // Campus network unavailable: distinguish from explicit logout! (P1-03)
-        this.networkOfflineOnBoot = err instanceof NetworkUnavailableError || true;
-        const lastAcct = this.accountState?.lastActiveAccount;
-        if (lastAcct?.id) {
-          await setNativeAccount({
-            userId: lastAcct.id,
-            userName: lastAcct.userName,
-            orgaName: lastAcct.orgaName,
-            persistLastActive: false,
-            clearLastActive: false,
-          });
-          if (session !== this.sessionSeq) return;
-          const offline = await getOfflineRecords();
-          if (session !== this.sessionSeq) return;
-          this.offlineRecords = offline;
-          const doneCount = offline.filter((r) => r.status === 'done').length;
-          if (doneCount > 0) {
-            await this.enterOfflineModeForLastAccount();
-            return;
-          }
+      if (err instanceof NetworkUnavailableError) {
+        this.networkOfflineOnBoot = true;
+        if (this.accountState?.lastActiveAccount?.id) {
+          await this.enterOfflineModeForLastAccount();
+          return;
         }
-        this.screen = 'login';
-        this.render();
+      }
+      if (err instanceof AuthRequiredError) {
+        this.showLoginError(err, undefined, {
+          silent: !hadUser,
+          unbindNative: Boolean(this.accountState?.activeUserId),
+        });
+      } else {
+        this.showLoginError(err, () => void this.bootstrapSession(), {
+          unbindNative: boundOk || (Boolean(this.accountState?.activeUserId) && !(err instanceof LocalStorageError)),
+        });
       }
     }
   }
 
   private async enterOfflineModeForLastAccount(): Promise<void> {
-    const lastAcct = this.accountState?.lastActiveAccount;
-    if (!lastAcct?.id) {
-      this.screen = 'login';
-      this.render();
-      return;
-    }
-    this.resetAccountState(true);
+    const last = this.accountState?.lastActiveAccount;
+    if (!last?.id || !this.networkOfflineOnBoot) return;
+    this.resetAccountState();
     const session = this.sessionSeq;
-    this.isDemo = false;
-    this.isOfflineMode = true;
-    await setNativeAccount({
-      userId: lastAcct.id,
-      userName: lastAcct.userName,
-      orgaName: lastAcct.orgaName,
-      persistLastActive: false,
-      clearLastActive: false,
-    });
-    if (session !== this.sessionSeq) return;
-
-    this.user = {
-      id: lastAcct.id,
-      userName: lastAcct.userName || '离线用户',
-      orgaName: lastAcct.orgaName || '本地离线模式',
-    };
-    const [prefs, offline, searchIdx] = await Promise.all([
-      loadPrefs().catch(() => ({ ...DEFAULT_PREFS })),
-      getOfflineRecords(),
-      loadSearchIndex(),
-    ]);
-    if (session !== this.sessionSeq) return;
-    this.prefs = prefs;
-    this.offlineRecords = offline;
-    this.knowledgeIndex = searchIdx;
-    this.nav = 'offline';
-    void this.refreshAllNotes();
-    this.screen = 'home';
-    this.render();
-    this.startOfflinePolling();
-    this.toast('当前无法连接校园网，已进入离线缓存模式', 'warn');
+    let boundOk = false;
+    try {
+      const bound = await setNativeAccount({
+        userId: last.id, userName: last.userName, orgaName: last.orgaName,
+        persistLastActive: false, clearLastActive: false,
+      });
+      if (session !== this.sessionSeq) return;
+      boundOk = true;
+      const [prefs, offline, index] = await Promise.all([loadPrefs(), getOfflineRecords(), loadSearchIndex()]);
+      if (session !== this.sessionSeq) return;
+      if (!offline.some(r => r.status === 'done' && r.localUrl)) {
+        throw new NetworkUnavailableError('校园网不可用，当前账号没有可播放的缓存');
+      }
+      this.accountState = bound;
+      this.isOfflineMode = true;
+      this.user = { id: last.id, userName: last.userName || '离线用户', orgaName: last.orgaName || '本地离线模式' };
+      this.prefs = prefs;
+      this.offlineRecords = offline;
+      this.knowledgeIndex = index;
+      this.nav = 'offline';
+      void this.refreshAllNotes();
+      this.screen = 'home';
+      this.render();
+      this.startOfflinePolling();
+      this.toast('当前无法连接校园网，已进入离线缓存模式', 'warn');
+    } catch (err) {
+      if (session === this.sessionSeq) {
+        this.showLoginError(err, () => void this.bootstrapSession(), { unbindNative: boundOk });
+      }
+    }
   }
 
   private async enterDemoMode(openPlayer = false): Promise<void> {
-    this.resetAccountState(true);
+    this.resetAccountState();
     const session = this.sessionSeq;
-    // Unbind active real user in native storage (WITHOUT clearing lastActiveAccount!) so demo can NEVER touch real data!
-    await setNativeAccount({ userId: null, persistLastActive: false, clearLastActive: false });
+    this.screen = 'loading';
+    this.render();
+    try {
+      await setNativeAccount({ userId: null, persistLastActive: false, clearLastActive: false });
+    } catch (err) {
+      if (session === this.sessionSeq) {
+        this.showLoginError(err, () => void this.enterDemoMode(openPlayer), { unbindNative: false });
+      }
+      return;
+    }
     if (session !== this.sessionSeq) return;
 
     this.isDemo = true;
@@ -536,6 +606,8 @@ class FeitianApp {
     this.prefs.courseRemarks = {};
     this.prefs.watchProgress = {};
     this.courses = DEMO_COURSES.filter((c) => c.acteId === this.selectedTermId).map((c) => ({ ...c }));
+    this.rememberCourses(DEMO_COURSES);
+    this.allTermsCatalogLoaded = true;
     this.allNotes = DEMO_NOTES.map((n) => ({
       ...n,
       courseName: this.courses[0]?.subjName || '演示课程',
@@ -569,19 +641,21 @@ class FeitianApp {
     this.homeLoading = true;
     this.render();
     try {
-      const nextCourses =
-        termId === 'ALL'
-          ? await getAllTermsCourseList(this.terms, this.prefs.watchProgress)
-          : await getCourseList(termId, this.prefs.watchProgress);
-      // Stale request guard (P2-05) & account switch guard (P1-01)
+      const result = termId === 'ALL'
+        ? await getAllTermsCourseListDetailed(this.terms, this.prefs.watchProgress)
+        : { courses: await getCourseList(termId, this.prefs.watchProgress), failedTerms: [] };
       if (session !== this.sessionSeq || !this.termLoadGuard.isLatest(token)) return;
-      this.courses = nextCourses;
+      this.courses = result.courses;
+      this.rememberCourses(result.courses);
+      if (termId === 'ALL' && result.failedTerms.length === 0) {
+        this.allTermsCatalogLoaded = true;
+      }
+      if (result.failedTerms.length) this.toast(`有 ${result.failedTerms.length} 个学期读取失败，请重试`, 'warn');
       void this.hydrateCourseDurations(this.courses);
     } catch (err) {
       if (session !== this.sessionSeq || !this.termLoadGuard.isLatest(token)) return;
       if (err instanceof AuthRequiredError) {
-        this.screen = 'login';
-        this.toast('登录已过期，请重新登录', 'warn');
+        this.showLoginError(err);
       } else {
         this.toast('获取课程列表失败，请检查校园网或 VPN', 'error');
       }
@@ -632,7 +706,12 @@ class FeitianApp {
       if (this.isDemo || !this.user) return;
       const hadActive = this.offlineRecords.some((r) => r.status === 'downloading');
       if (!hadActive && this.nav !== 'offline') return;
-      const next = await getOfflineRecords();
+      let next: OfflineRecord[];
+      try {
+        next = await getOfflineRecords();
+      } catch {
+        return;
+      }
       if (session !== this.sessionSeq || this.isDemo) return;
       this.offlineRecords = next;
       // Update cached badges live in lecture list
@@ -715,6 +794,7 @@ class FeitianApp {
     onSave: (remark: string) => void,
     onRemove?: () => void
   ): void {
+    const session = this.sessionSeq;
     const backdrop = document.createElement('div');
     backdrop.className = 'fixed inset-0 z-[90] ft-modal-backdrop flex items-center justify-center p-6';
     backdrop.innerHTML = `
@@ -739,12 +819,12 @@ class FeitianApp {
     backdrop.querySelector('#rmCancel')?.addEventListener('click', () => backdrop.remove());
     backdrop.querySelector('#rmDelete')?.addEventListener('click', () => {
       backdrop.remove();
-      onRemove?.();
+      if (session === this.sessionSeq) onRemove?.();
     });
     backdrop.querySelector('#rmSave')?.addEventListener('click', () => {
       const val = input.value.trim();
       backdrop.remove();
-      onSave(val);
+      if (session === this.sessionSeq) onSave(val);
     });
   }
 
@@ -906,8 +986,9 @@ class FeitianApp {
   private async refreshAllNotes(): Promise<void> {
     if (this.isDemo || !this.user) return;
     const session = this.sessionSeq;
+    const request = ++this.notesRequest;
     const rawNotes = await loadAllNotes();
-    if (session !== this.sessionSeq || this.isDemo) return;
+    if (session !== this.sessionSeq || this.isDemo || request !== this.notesRequest) return;
     this.allNotes = rawNotes.map((n) => {
       if (n.courseName) return n;
       const hist = this.prefs.watchProgress[n.courId] || this.serverHistory.find((h) => h.courId === n.courId);
@@ -926,6 +1007,109 @@ class FeitianApp {
     }
   }
 
+  // A damaged local note file must not make the video unavailable. Writes
+  // remain protected by the native store's strict read-before-write check.
+  private async readPlayerNotes(courId: string, seq: number): Promise<LectureNote[]> {
+    const report = (err: unknown) => {
+      if (seq !== this.openSeq) return;
+      const reason = err instanceof Error ? err.message : '请检查本地文件';
+      this.toast(`笔记读取失败，${reason}`, 'warn', {
+        label: '重试',
+        onClick: () => {
+          if (seq !== this.openSeq) return;
+          void loadNotes(courId).then(notes => {
+            if (seq === this.openSeq && this.activeCourId === courId) this.player?.setNotes(notes);
+          }).catch(report);
+        },
+      });
+    };
+    return loadNotes(courId).catch(err => {
+      report(err);
+      return [];
+    });
+  }
+
+  private recordKnowledge(
+    course: CourseItem,
+    lec: Pick<LectureItem, 'courId' | 'title' | 'courBeginTime' | 'hasAi'>,
+    transcript: Awaited<ReturnType<typeof fetchTranscriptDataResult>>,
+    summary: Awaited<ReturnType<typeof fetchAiSummaryResult>>
+  ): void {
+    const hasContent = transcript.data.paragraphs.length > 0 || summary.data.length > 0;
+    const status: LectureIndexStatus = transcript.ok && summary.ok
+      ? (hasContent ? 'indexed' : 'empty')
+      : (transcript.ok || summary.ok ? 'partial' : 'failed');
+    upsertLectureInIndex(this.knowledgeIndex, {
+      teclId: course.teclId,
+      courseName: course.subjName,
+      teacherName: course.teacNames,
+      courId: lec.courId,
+      lectureTitle: lec.title,
+      courBeginTime: lec.courBeginTime,
+      hasAi: lec.hasAi || hasContent,
+      status,
+      error: transcript.error || summary.error,
+      sourcesChecked: true,
+    }, transcript.data.paragraphs, summary.data);
+  }
+
+  // Playback and batch indexing can write the same course. Serialize those
+  // snapshots and mark only the unsaved revisions of the affected lectures.
+  private async persistIndex(courseId: string, ids: string[]): Promise<void> {
+    const revision = this.indexRevision;
+    const snapshot = this.knowledgeIndex[courseId];
+    if (!snapshot) return;
+    const pending = (this.indexWrites.get(courseId) ?? Promise.resolve()).then(async () => {
+      if (revision !== this.indexRevision) return;
+      const ok = await saveCourseSearchIndex(courseId, snapshot);
+      if (ok || revision !== this.indexRevision) return;
+      for (const id of ids) {
+        const lec = this.knowledgeIndex[courseId]?.lectures[id];
+        if (lec && lec === snapshot.lectures[id]) {
+          lec.status = 'save_failed';
+          lec.error = '本地保存索引失败';
+        }
+      }
+    });
+    this.indexWrites.set(courseId, pending);
+    try {
+      await pending;
+    } finally {
+      if (this.indexWrites.get(courseId) === pending) this.indexWrites.delete(courseId);
+    }
+  }
+
+  private async loadPlayerKnowledge(
+    course: CourseItem, detail: Awaited<ReturnType<typeof getVodDetail>>, seq: number
+  ): Promise<void> {
+    const revision = this.indexRevision;
+    const { courId } = detail;
+    // Display each result as soon as it arrives, commit the combined status once.
+    const [tr, sum] = await Promise.all([
+      fetchTranscriptDataResult(courId).then(result => {
+        if (seq === this.openSeq) this.player?.setTranscriptData(result.data.paragraphs, result.data.cues);
+        return result;
+      }),
+      fetchAiSummaryResult(courId).then(result => {
+        if (seq === this.openSeq) this.player?.setSummary(result.data);
+        return result;
+      }),
+    ]);
+    if (seq !== this.openSeq || revision !== this.indexRevision || this.isDemo) return;
+    if (tr.authRequired || sum.authRequired) {
+      this.toast('登录已过期，请重新登录后更新索引', 'warn', {
+        label: '重新登录', onClick: () => postNative({ type: 'openLogin' }),
+      });
+      return;
+    }
+    this.recordKnowledge(course, {
+      courId, title: detail.title, courBeginTime: detail.beginTime, hasAi: detail.hasAiTranscript,
+    }, tr, sum);
+    await this.persistIndex(course.teclId, [courId]);
+    if (seq !== this.openSeq || revision !== this.indexRevision) return;
+    this.player?.updateCourseKnowledgeIndex(this.knowledgeIndex[course.teclId]);
+  }
+
   private async openCourse(
     course: CourseItem,
     preferredCourId?: string,
@@ -937,6 +1121,7 @@ class FeitianApp {
     const targetCandidate = preferredCourId || course.lastCourId || course.latestCourId;
     if (
       this.player &&
+      !this.player.isTransitioning() &&
       this.activeCourId &&
       targetCandidate &&
       this.activeCourId === targetCandidate &&
@@ -998,7 +1183,7 @@ class FeitianApp {
       if (matchedOfflineRec) {
         const localDetail = buildLocalVodDetailFromOffline(matchedOfflineRec);
         const localLectures = buildOfflineLecturesForCourse(matchedOfflineRec.teclId || course.teclId, this.offlineRecords);
-        const notes = await loadNotes(matchedOfflineRec.courId).catch(() => []);
+        const notes = await this.readPlayerNotes(matchedOfflineRec.courId, seq);
         if (seq !== this.openSeq) return;
         const cachedIdx = this.knowledgeIndex[course.teclId]?.lectures?.[matchedOfflineRec.courId];
         const localTr = (cachedIdx?.transcript ?? []).map((t) => ({
@@ -1076,6 +1261,7 @@ class FeitianApp {
       let targetCourId = preferredCourId || localLastId;
       if (!targetCourId) {
         targetCourId = (await getLastPlayCourId(course.teclId)) || course.latestCourId || '';
+        if (seq !== this.openSeq) return;
       }
       let prefetchedLectures: LectureItem[] | null = null;
       if (!targetCourId) {
@@ -1094,7 +1280,7 @@ class FeitianApp {
       // Progressive mounting: fetch ONLY critical video metadata + local notes first!
       const [detail, notes] = await Promise.all([
         getVodDetail(targetCourId, course.teacNames),
-        loadNotes(targetCourId),
+        this.readPlayerNotes(targetCourId, seq),
       ]);
       if (seq !== this.openSeq) return;
 
@@ -1121,31 +1307,7 @@ class FeitianApp {
       );
 
       // Stream all secondary data asynchronously in parallel (never blocks video startup!)
-      let loadedTr: Awaited<ReturnType<typeof getTranscriptData>> | null = null;
-      let loadedSum: Awaited<ReturnType<typeof getAiSummary>> | null = null;
-      const syncSearchIdx = () => {
-        if (seq !== this.openSeq || this.isDemo) return;
-        const tr = loadedTr?.paragraphs ?? [];
-        const sum = loadedSum ?? [];
-        if (!tr.length && !sum.length) return;
-        const updated = upsertLectureInIndex(
-          this.knowledgeIndex,
-          {
-            teclId: course.teclId,
-            courseName: detail.subjName || course.subjName,
-            teacherName: detail.teacherName || course.teacNames,
-            courId: detail.courId,
-            lectureTitle: detail.title,
-            courBeginTime: detail.beginTime,
-            hasAi: true,
-          },
-          tr,
-          sum
-        );
-        void saveCourseSearchIndex(course.teclId, updated);
-        this.player?.updateCourseKnowledgeIndex(updated);
-      };
-
+      void this.loadPlayerKnowledge(course, detail, seq);
       if (!prefetchedLectures) {
         void getLectures(course.teclId)
           .then((list) => {
@@ -1155,33 +1317,11 @@ class FeitianApp {
             if (seq === this.openSeq) this.player?.setLectures([]);
           });
       }
-      void getTranscriptData(targetCourId)
-        .then((trData) => {
-          loadedTr = trData;
-          if (seq === this.openSeq) {
-            this.player?.setTranscriptData(trData.paragraphs, trData.cues);
-            syncSearchIdx();
-          }
-        })
-        .catch(() => {
-          if (seq === this.openSeq) this.player?.setTranscriptData([], []);
-        });
       void getHeatmap(targetCourId)
         .then((hm) => {
           if (seq === this.openSeq) this.player?.setHeatmap(hm);
         })
         .catch(() => { /* ignore */ });
-      void getAiSummary(targetCourId)
-        .then((sum) => {
-          loadedSum = sum;
-          if (seq === this.openSeq) {
-            this.player?.setSummary(sum);
-            syncSearchIdx();
-          }
-        })
-        .catch(() => {
-          if (seq === this.openSeq) this.player?.setSummary([]);
-        });
       void getCourseware(targetCourId)
         .then((cw) => {
           if (seq === this.openSeq) this.player?.setCourseware(cw);
@@ -1197,9 +1337,7 @@ class FeitianApp {
       if (seq !== this.openSeq) return;
       this.showHomeLayer();
       if (err instanceof AuthRequiredError) {
-        this.screen = 'login';
-        this.render();
-        this.toast('登录已过期，请重新登录', 'warn');
+        this.showLoginError(err);
       } else {
         this.toast('加载课程回放失败，请稍后重试', 'error');
         this.screen = 'home';
@@ -1250,7 +1388,7 @@ class FeitianApp {
       // Local-first switching for cached lectures (works completely offline without getVodDetail!)
       if (offRec) {
         const localDetail = buildLocalVodDetailFromOffline(offRec);
-        const notes = await loadNotes(offRec.courId).catch(() => []);
+        const notes = await this.readPlayerNotes(offRec.courId, seq);
         if (seq !== this.openSeq || !this.player) return;
         const existingFav = this.prefs.favoriteLectures.find((f) => f.courId === localDetail.courId);
         this.activeCourId = localDetail.courId;
@@ -1303,7 +1441,7 @@ class FeitianApp {
 
       const [detail, notes] = await Promise.all([
         getVodDetail(lec.courId, course.teacNames),
-        loadNotes(lec.courId),
+        this.readPlayerNotes(lec.courId, seq),
       ]);
       if (seq !== this.openSeq || !this.player) return;
 
@@ -1317,52 +1455,10 @@ class FeitianApp {
         initialSeekSec,
       });
 
-      let loadedTr: Awaited<ReturnType<typeof getTranscriptData>> | null = null;
-      let loadedSum: Awaited<ReturnType<typeof getAiSummary>> | null = null;
-      const syncSearchIdx = () => {
-        if (seq !== this.openSeq || this.isDemo) return;
-        const tr = loadedTr?.paragraphs ?? [];
-        const sum = loadedSum ?? [];
-        if (!tr.length && !sum.length) return;
-        const updated = upsertLectureInIndex(
-          this.knowledgeIndex,
-          {
-            teclId: course.teclId,
-            courseName: detail.subjName || course.subjName,
-            teacherName: detail.teacherName || course.teacNames,
-            courId: detail.courId,
-            lectureTitle: detail.title,
-            courBeginTime: detail.beginTime,
-            hasAi: true,
-          },
-          tr,
-          sum
-        );
-        void saveCourseSearchIndex(course.teclId, updated);
-        this.player?.updateCourseKnowledgeIndex(updated);
-      };
-
-      void getTranscriptData(detail.courId)
-        .then((tr) => {
-          loadedTr = tr;
-          if (seq === this.openSeq) {
-            this.player?.setTranscriptData(tr.paragraphs, tr.cues);
-            syncSearchIdx();
-          }
-        })
-        .catch(() => { if (seq === this.openSeq) this.player?.setTranscriptData([], []); });
+      void this.loadPlayerKnowledge(course, detail, seq);
       void getHeatmap(detail.courId)
         .then((hm) => { if (seq === this.openSeq) this.player?.setHeatmap(hm); })
         .catch(() => { /* ignore */ });
-      void getAiSummary(detail.courId)
-        .then((sum) => {
-          loadedSum = sum;
-          if (seq === this.openSeq) {
-            this.player?.setSummary(sum);
-            syncSearchIdx();
-          }
-        })
-        .catch(() => { if (seq === this.openSeq) this.player?.setSummary([]); });
       void getCourseware(detail.courId)
         .then((cw) => { if (seq === this.openSeq) this.player?.setCourseware(cw); })
         .catch(() => { if (seq === this.openSeq) this.player?.setCourseware([]); });
@@ -1373,9 +1469,7 @@ class FeitianApp {
     } catch (err) {
       if (seq !== this.openSeq) return;
       if (err instanceof AuthRequiredError) {
-        this.screen = 'login';
-        this.render();
-        this.toast('登录已过期，请重新登录', 'warn');
+        this.showLoginError(err);
       } else {
         const msg = err instanceof Error ? err.message : '切换课次失败，请稍后重试';
         this.player?.failLectureTransition(msg);
@@ -1405,6 +1499,12 @@ class FeitianApp {
     },
     loadingStartedAt?: number
   ): void {
+    const session = this.sessionSeq;
+    const owner = this.user?.id;
+    const isCurrent = () => session === this.sessionSeq && owner === this.user?.id;
+    const requireOwner = () => {
+      if (!owner || !isCurrent()) throw new Error('账号已切换，请重新打开课程');
+    };
     const existingFav = this.prefs.favoriteLectures.find((f) => f.courId === detail.courId);
     this.activeCourId = detail.courId;
     document.title = `${detail.subjName || course.subjName} · ${detail.title} - 补天云课堂`;
@@ -1458,13 +1558,14 @@ class FeitianApp {
         this.showMiniPlayer();
       },
       onSwitchLecture: (lec, seekSec) => {
+        if (!isCurrent()) return;
         void this.switchLectureInPlace(course, lec, seekSec);
       },
       onEnsureCourseKnowledgeIndex: async (forceNotify = false) => {
         await this.buildKnowledgeIndexForCourses(
           [course],
           (courseIdx, text) => {
-            if (this.player && this.activeCourId) {
+            if (isCurrent() && this.player && this.activeCourId) {
               this.player.updateCourseKnowledgeIndex(courseIdx, text);
             }
           },
@@ -1544,7 +1645,7 @@ class FeitianApp {
           }
         );
       },
-      onSaveProgress: (entry) => this.saveProgress(entry),
+      onSaveProgress: (entry) => { if (isCurrent()) this.saveProgress(entry); },
       onLayoutChange: (mode) => {
         this.prefs.layoutMode = mode;
         this.persistPrefs();
@@ -1573,8 +1674,8 @@ class FeitianApp {
         this.prefs.sidebarOpen = open;
         this.persistPrefs();
       },
-      onCreateNote: async (payload) => {
-        const courId = this.player?.getLoadedCourId() || this.activeCourId || detail.courId;
+      onCreateNote: async ({ courId, ...payload }) => {
+        requireOwner();
         if (this.isDemo) {
           const demoNote: LectureNote = {
             id: `demo-note-${Date.now()}-${Math.floor(Math.random() * 1000)}`,
@@ -1591,29 +1692,23 @@ class FeitianApp {
           this.allNotes.unshift(demoNote);
           return demoNote;
         }
-        const note = await createNote(courId, payload);
+        const note = await createNote(courId, payload, owner);
+        requireOwner();
         void this.refreshAllNotes();
         return note;
       },
-      onUpdateNote: async (noteId, text) => {
-        const courId = this.player?.getLoadedCourId() || this.activeCourId || detail.courId;
-        if (this.isDemo) {
-          const existing = this.allNotes.find((n) => n.id === noteId);
-          if (existing) existing.text = text;
-          return;
-        }
-        await updateNote(courId, noteId, text);
-        const existing = this.allNotes.find((n) => n.id === noteId);
+      onUpdateNote: async (noteId, text, courId) => {
+        requireOwner();
+        if (!this.isDemo) await updateNote(courId, noteId, text, owner);
+        requireOwner();
+        const existing = this.allNotes.find(n => n.id === noteId && n.courId === courId);
         if (existing) existing.text = text;
       },
-      onDeleteNote: async (noteId) => {
-        const courId = this.player?.getLoadedCourId() || this.activeCourId || detail.courId;
-        if (this.isDemo) {
-          this.allNotes = this.allNotes.filter((n) => n.id !== noteId);
-          return;
-        }
-        await deleteNote(courId, noteId);
-        this.allNotes = this.allNotes.filter((n) => n.id !== noteId);
+      onDeleteNote: async (noteId, courId) => {
+        requireOwner();
+        if (!this.isDemo) await deleteNote(courId, noteId, owner);
+        requireOwner();
+        this.allNotes = this.allNotes.filter(n => n.id !== noteId || n.courId !== courId);
       },
       onExportPdf: async (filename, notes) => {
         const meta = this.player?.getMiniMeta();
@@ -1649,14 +1744,22 @@ class FeitianApp {
         if (saved) this.toast('字幕文件已导出');
       },
       onDownloadPdf: async (file) => {
+        if (!isCurrent()) return;
         if (this.isDemo) {
           this.toast('演示模式：登录后即可下载真实课件');
           return;
         }
-        const ok = await downloadPdfFile(file.url, file.name);
-        this.toast(ok ? '课件已保存' : '课件下载失败或已取消', ok ? 'ok' : 'warn');
+        try {
+          const ok = await downloadPdfFile(file.url, file.name);
+          if (!isCurrent()) return;
+          this.toast(ok ? '课件已保存' : '已取消保存课件', ok ? 'ok' : 'warn');
+        } catch (err) {
+          if (!isCurrent()) return;
+          this.toast(err instanceof Error ? err.message : '课件下载失败', 'error');
+        }
       },
       onBatchOfflineDownload: async (lectures, { viewMode, quality }) => {
+        if (!isCurrent() || !owner) return;
         if (this.isDemo) {
           this.toast(`演示模式：已模拟将 ${lectures.length} 节课加入下载队列`);
           return;
@@ -1674,13 +1777,15 @@ class FeitianApp {
 
         let queued = 0;
         let failed = 0;
+        let firstError: string | null = null;
         const concurrency = 3;
         let idx = 0;
         const worker = async () => {
-          while (idx < pending.length) {
+          while (isCurrent() && idx < pending.length) {
             const lec = pending[idx++];
             try {
               const d = await getVodDetail(lec.courId, course.teacNames);
+              if (!isCurrent()) return;
               const pptStream = d.streams.find((s) => s.role === 'ppt');
               const teacherStream = d.streams.find((s) => s.role === 'teacher');
               const isSingle = d.streams.length <= 1;
@@ -1693,6 +1798,7 @@ class FeitianApp {
                   : (pptStream?.rawUrl || teacherStream?.rawUrl || d.streams[0]?.rawUrl || '');
               if (!primaryUrl) {
                 failed++;
+                if (!firstError) firstError = '未找到可用的视频地址';
                 continue;
               }
               const rec = await startOfflineDownload({
@@ -1708,26 +1814,33 @@ class FeitianApp {
                 durationSec: lec.durationSec || d.durationSec,
                 viewMode: effectiveView,
                 quality,
-              });
+              }, owner);
+              if (!isCurrent()) return;
               if (rec) {
                 this.offlineRecords = [rec, ...this.offlineRecords.filter((r) => r.courId !== rec.courId)];
                 queued++;
               } else {
                 failed++;
+                if (!firstError) firstError = '创建下载任务失败';
               }
-            } catch {
+            } catch (err) {
               failed++;
+              if (!firstError && err instanceof Error && err.message) {
+                firstError = err.message;
+              }
             }
           }
         };
 
         this.toast(`正在加入 ${pending.length} 节下载队列...`, 'ok');
         await Promise.all(Array.from({ length: Math.min(concurrency, pending.length) }, () => worker()));
+        if (!isCurrent()) return;
         const skipped = lectures.length - pending.length;
+        const errSuffix = firstError ? `（${firstError}）` : '';
         const msg =
           queued > 0
-            ? `已加入 ${queued} 节下载队列${skipped > 0 ? `（跳过 ${skipped} 节）` : ''}${failed > 0 ? `，${failed} 节失败` : ''}`
-            : `未能加入下载队列（${failed} 节失败）`;
+            ? `已加入 ${queued} 节下载队列${skipped > 0 ? `（跳过 ${skipped} 节）` : ''}${failed > 0 ? `，${failed} 节失败${errSuffix}` : ''}`
+            : `未能加入下载队列（${failed} 节失败${errSuffix}）`;
         this.toast(msg, queued > 0 ? 'ok' : 'error', queued > 0 ? {
           label: '查看离线进度 →',
           onClick: () => {
@@ -1752,7 +1865,7 @@ class FeitianApp {
         let idx = 0;
         const results: Array<{ lec: LectureItem; content: string } | null> = new Array(sorted.length).fill(null);
         const worker = async () => {
-          while (idx < sorted.length) {
+          while (isCurrent() && idx < sorted.length) {
             const cur = idx++;
             const lec = sorted[cur];
             try {
@@ -1770,6 +1883,7 @@ class FeitianApp {
             } catch {
               // Skip failed lecture silently
             }
+            if (!isCurrent()) return;
             doneCount++;
             if (doneCount < sorted.length && doneCount % 2 === 0) {
               this.toast(`正在获取字幕 ${doneCount}/${sorted.length}...`, 'ok');
@@ -1778,6 +1892,7 @@ class FeitianApp {
         };
         await Promise.all(Array.from({ length: Math.min(concurrency, sorted.length) }, () => worker()));
 
+        if (!isCurrent()) return;
         results.forEach((item, i) => {
           if (!item) return;
           const prefix = String(i + 1).padStart(2, '0');
@@ -1812,6 +1927,8 @@ class FeitianApp {
   }
 
   private buildHomeProps() {
+    const session = this.sessionSeq;
+    const isCurrent = () => session === this.sessionSeq;
     return {
       nav: this.nav,
       terms: this.terms,
@@ -1835,27 +1952,58 @@ class FeitianApp {
       isOfflineMode: this.isOfflineMode,
       legacyData: this.legacyData,
       loading: this.homeLoading,
-      onClaimLegacyData: () => {
-        void claimLegacyData()
-          .then(async (res) => {
-            if (res.claimed) {
-              this.legacyData = res.legacyData ?? null;
-              this.prefs = await loadPrefs().catch(() => this.prefs);
-              this.offlineRecords = await getOfflineRecords();
-              this.knowledgeIndex = await loadSearchIndex();
-              await this.refreshAllNotes();
-              this.render();
-              this.toast(`旧版数据已导入并备份至 ${res.backupDir || 'backup 目录'}`);
-            } else {
-              this.toast('没有待导入的旧版数据', 'warn');
-            }
-          })
-          .catch((err) => {
-            this.toast(err instanceof Error ? err.message : '导入旧版数据失败', 'error');
-          });
+      onClaimLegacyData: async () => {
+        if (!isCurrent() || this.importing || this.isDemo || !this.user) return;
+        this.importing = true;
+        const syncLocalAfterClaim = async () => {
+          const [prefsRes, offlineRes, indexRes] = await Promise.allSettled([
+            loadPrefs(),
+            getOfflineRecords(),
+            loadSearchIndex(),
+          ]);
+          if (!isCurrent()) return;
+          if (prefsRes.status === 'fulfilled') this.prefs = prefsRes.value;
+          if (offlineRes.status === 'fulfilled') this.offlineRecords = offlineRes.value;
+          if (indexRes.status === 'fulfilled') this.knowledgeIndex = indexRes.value;
+          await this.refreshAllNotes().catch(() => {});
+        };
+        try {
+          const res = await claimLegacyData();
+          if (!isCurrent()) return;
+          await syncLocalAfterClaim();
+          if (!isCurrent()) return;
+          this.legacyData = res.legacyData ?? null;
+          this.render();
+          if (res.failedItems?.length) {
+            this.toast(`部分数据未导入，请补导（${res.failedItems[0]}）`, 'warn');
+          } else if (res.claimed) {
+            this.toast(`旧版数据已导入并备份至 ${res.backupDir || 'backup 目录'}`);
+          } else {
+            this.toast('没有待导入的旧版数据', 'warn');
+          }
+        } catch (err) {
+          if (!isCurrent()) return;
+          const shouldSync = !(
+            err instanceof LocalStorageError &&
+            (err.errorCode === 'account_mismatch' || err.errorCode === 'no_active_account')
+          );
+          const state = await getNativeAccountState();
+          if (!isCurrent()) return;
+          if (state) this.legacyData = state.legacyData;
+          if (shouldSync) {
+            await syncLocalAfterClaim();
+            if (!isCurrent()) return;
+          }
+          this.render();
+          this.toast(err instanceof Error ? err.message : '导入旧版数据失败', 'error');
+        } finally {
+          if (isCurrent()) this.importing = false;
+        }
       },
       onDismissLegacyData: () => {
+        if (!isCurrent() || this.importing) return;
         void dismissLegacyData().then((ok) => {
+          if (!isCurrent()) return;
           if (ok) {
             this.legacyData = null;
             this.render();
@@ -1997,7 +2145,9 @@ class FeitianApp {
         void this.openCourse(matchedCourse, rec.courId, rec.localUrl, rec.secondaryLocalUrl);
       },
       onOpenOfflineFolder: (fileName?: string) => {
+        if (!isCurrent()) return;
         void openOfflineFolder(fileName).then((ok) => {
+          if (!isCurrent()) return;
           if (!ok) this.toast('无法打开缓存文件夹', 'warn');
         });
       },
@@ -2012,18 +2162,21 @@ class FeitianApp {
         if (homeSlot) this.refreshHomeMainOnly(homeSlot);
       },
       onUpdateGlobalNote: (courId: string, noteId: string, text: string) => {
+        if (!isCurrent()) return;
         if (this.isDemo) {
-          const target = this.allNotes.find((n) => n.id === noteId);
+          const target = this.allNotes.find((n) => n.id === noteId && n.courId === courId);
           if (target) target.text = text;
           return;
         }
         void updateNote(courId, noteId, text).catch((err) => {
+          if (!isCurrent()) return;
           this.toast(err instanceof Error ? err.message : '保存笔记修改失败', 'error');
         });
       },
       onDeleteGlobalNote: (courId: string, noteId: string) => {
+        if (!isCurrent()) return;
         if (this.isDemo) {
-          this.allNotes = this.allNotes.filter((n) => n.id !== noteId);
+          this.allNotes = this.allNotes.filter((n) => n.id !== noteId || n.courId !== courId);
           const homeSlot = this.homeLayer.querySelector<HTMLElement>('#homeSlot');
           if (homeSlot) this.refreshHomeMainOnly(homeSlot);
           this.toast('演示模式：已移除此条演示笔记');
@@ -2031,12 +2184,14 @@ class FeitianApp {
         }
         void deleteNote(courId, noteId)
           .then(() => {
-            this.allNotes = this.allNotes.filter((n) => n.id !== noteId);
+            if (!isCurrent()) return;
+            this.allNotes = this.allNotes.filter((n) => n.id !== noteId || n.courId !== courId);
             const homeSlot = this.homeLayer.querySelector<HTMLElement>('#homeSlot');
             if (homeSlot) this.refreshHomeMainOnly(homeSlot);
             this.toast('已删除该条笔记');
           })
           .catch((err) => {
+            if (!isCurrent()) return;
             this.toast(err instanceof Error ? err.message : '删除笔记失败', 'error');
           });
       },
@@ -2075,6 +2230,7 @@ class FeitianApp {
           teacherName,
           notes,
         }).then((saved) => {
+          if (!isCurrent()) return;
           if (saved) this.toast(`已导出《${courseName}》PDF 笔记`);
         });
       },
@@ -2086,6 +2242,7 @@ class FeitianApp {
           .filter((name): name is string => typeof name === 'string' && name.length > 0);
         const fname = `${safeFilename(courseName)}_笔记汇总.md`;
         void exportMarkdownFile(fname, md, imageNames).then((res) => {
+          if (!isCurrent()) return;
           if (res.saved) {
             this.toast(
               imageNames.length > 0
@@ -2131,6 +2288,7 @@ class FeitianApp {
         );
       },
       onPauseOffline: (courId: string) => {
+        if (!isCurrent()) return;
         if (this.isDemo) {
           this.offlineRecords = this.offlineRecords.map((r) => (r.courId === courId ? { ...r, status: 'paused', stage: '已暂停', speedBytesPerSec: 0 } : r));
           const homeSlot = this.homeLayer.querySelector<HTMLElement>('#homeSlot');
@@ -2138,16 +2296,23 @@ class FeitianApp {
           this.toast('演示模式：已暂停');
           return;
         }
-        void pauseOfflineDownload(courId).then((rec) => {
-          if (rec) {
-            this.offlineRecords = this.offlineRecords.map((r) => (r.courId === courId ? rec : r));
-            const homeSlot = this.homeLayer.querySelector<HTMLElement>('#homeSlot');
-            if (homeSlot) this.refreshHomeMainOnly(homeSlot);
-            this.toast('已暂停下载');
-          }
-        });
+        void pauseOfflineDownload(courId)
+          .then((rec) => {
+            if (!isCurrent()) return;
+            if (rec) {
+              this.offlineRecords = this.offlineRecords.map((r) => (r.courId === courId ? rec : r));
+              const homeSlot = this.homeLayer.querySelector<HTMLElement>('#homeSlot');
+              if (homeSlot) this.refreshHomeMainOnly(homeSlot);
+              this.toast('已暂停下载');
+            }
+          })
+          .catch((err) => {
+            if (!isCurrent()) return;
+            this.toast(err instanceof Error ? err.message : '暂停下载失败', 'error');
+          });
       },
       onResumeOffline: (courId: string) => {
+        if (!isCurrent()) return;
         if (this.isDemo) {
           this.offlineRecords = this.offlineRecords.map((r) => (r.courId === courId ? { ...r, status: 'downloading', stage: '下载中' } : r));
           const homeSlot = this.homeLayer.querySelector<HTMLElement>('#homeSlot');
@@ -2155,22 +2320,30 @@ class FeitianApp {
           this.toast('演示模式：已继续');
           return;
         }
-        void resumeOfflineDownload(courId).then((rec) => {
-          if (rec) {
-            this.offlineRecords = this.offlineRecords.map((r) => (r.courId === courId ? rec : r));
-            const homeSlot = this.homeLayer.querySelector<HTMLElement>('#homeSlot');
-            if (homeSlot) this.refreshHomeMainOnly(homeSlot);
-            this.toast('已继续下载');
-          }
-        });
+        void resumeOfflineDownload(courId)
+          .then((rec) => {
+            if (!isCurrent()) return;
+            if (rec) {
+              this.offlineRecords = this.offlineRecords.map((r) => (r.courId === courId ? rec : r));
+              const homeSlot = this.homeLayer.querySelector<HTMLElement>('#homeSlot');
+              if (homeSlot) this.refreshHomeMainOnly(homeSlot);
+              this.toast('已继续下载');
+            }
+          })
+          .catch((err) => {
+            if (!isCurrent()) return;
+            this.toast(err instanceof Error ? err.message : '继续下载失败', 'error');
+          });
       },
       onRetryOffline: (courId: string) => {
+        if (!isCurrent()) return;
         if (this.isDemo) {
           this.toast('演示模式：已模拟重试下载');
           return;
         }
         void retryOfflineDownload(courId)
           .then((rec) => {
+            if (!isCurrent()) return;
             if (rec) {
               this.offlineRecords = this.offlineRecords.map((r) => (r.courId === courId ? rec : r));
               const homeSlot = this.homeLayer.querySelector<HTMLElement>('#homeSlot');
@@ -2179,10 +2352,12 @@ class FeitianApp {
             }
           })
           .catch((err) => {
+            if (!isCurrent()) return;
             this.toast(err instanceof Error ? err.message : '无法直接重试，请从课次目录重新下载', 'warn');
           });
       },
       onDeleteOffline: (courId: string) => {
+        if (!isCurrent()) return;
         if (this.isDemo) {
           this.offlineRecords = this.offlineRecords.filter((r) => r.courId !== courId);
           this.render();
@@ -2190,9 +2365,12 @@ class FeitianApp {
           return;
         }
         void removeOfflineRecord(courId).then(() => {
+          if (!isCurrent()) return;
           this.offlineRecords = this.offlineRecords.filter((r) => r.courId !== courId);
           this.render();
           this.toast('已删除本地缓存');
+        }).catch(() => {
+          if (isCurrent()) this.toast('删除本地缓存失败，请重试', 'error');
         });
       },
       onOpenLogin: () => postNative({ type: 'openLogin' }),
@@ -2221,6 +2399,62 @@ class FeitianApp {
     }
   }
 
+  private rememberCourses(list: CourseItem[]): void {
+    for (const c of list) {
+      if (c && c.teclId) {
+        this.knownCourses.set(c.teclId, c);
+      }
+    }
+  }
+
+  private getAllKnownCourses(): CourseItem[] {
+    if (this.knownCourses.size > 0) {
+      return [...this.knownCourses.values()];
+    }
+    return this.courses;
+  }
+
+  private ensureAllTermsCatalogForSettings(): void {
+    if (this.isDemo || this.isOfflineMode || this.allTermsCatalogLoaded || this.allTermsCatalogLoading) return;
+    const realTerms = this.terms.filter((t) => t.id && t.id !== 'ALL');
+    if (realTerms.length <= 1) {
+      if (this.courses.length > 0) {
+        this.rememberCourses(this.courses);
+        this.allTermsCatalogLoaded = true;
+      }
+      return;
+    }
+    this.allTermsCatalogLoading = true;
+    const session = this.sessionSeq;
+    void getAllTermsCourseListDetailed(realTerms, this.prefs.watchProgress)
+      .then((res) => {
+        if (session !== this.sessionSeq) return;
+        this.rememberCourses(res.courses);
+        if (res.failedTerms.length === 0) {
+          this.allTermsCatalogLoaded = true;
+        }
+        if (this.screen === 'home' && this.nav === 'settings') {
+          const homeSlot = this.homeLayer.querySelector<HTMLElement>('#homeSlot');
+          if (homeSlot) {
+            const updated = updateSettingsIndexingUI(
+              homeSlot,
+              computeIndexStats(this.getAllKnownCourses(), this.knowledgeIndex),
+              this.indexingState
+            );
+            if (!updated) renderSettingsView(homeSlot, this.buildSettingsProps());
+          }
+        }
+      })
+      .catch(() => {
+        // Silent background catalog hydration for settings stats
+      })
+      .finally(() => {
+        if (session === this.sessionSeq) {
+          this.allTermsCatalogLoading = false;
+        }
+      });
+  }
+
   private async buildAllTermsKnowledgeIndex(): Promise<void> {
     if (this.isDemo) {
       await this.buildKnowledgeIndexForCourses(DEMO_COURSES);
@@ -2233,17 +2467,20 @@ class FeitianApp {
     const session = this.sessionSeq;
     try {
       const realTerms = this.terms.filter((t) => t.id && t.id !== 'ALL');
-      const allCourses = realTerms.length > 1
-        ? await getAllTermsCourseList(this.terms, this.prefs.watchProgress)
-        : this.courses;
+      const result = realTerms.length
+        ? await getAllTermsCourseListDetailed(realTerms, this.prefs.watchProgress)
+        : { courses: this.courses, failedTerms: [] };
       if (session !== this.sessionSeq) return;
-      await this.buildKnowledgeIndexForCourses(allCourses.length > 0 ? allCourses : this.courses);
+      this.rememberCourses(result.courses);
+      if (result.failedTerms.length === 0) {
+        this.allTermsCatalogLoaded = true;
+      }
+      const missed = result.failedTerms.map(({term}) => term.label || term.id);
+      await this.buildKnowledgeIndexForCourses(result.courses, undefined, false, missed);
     } catch (err) {
       if (session !== this.sessionSeq) return;
       if (err instanceof AuthRequiredError) {
-        this.screen = 'login';
-        this.render();
-        this.toast('登录已过期，请重新登录', 'warn');
+        this.showLoginError(err);
       } else {
         this.toast('获取全部学期课程失败，将仅扫描当前列表', 'warn');
         await this.buildKnowledgeIndexForCourses(this.courses);
@@ -2254,7 +2491,8 @@ class FeitianApp {
   private async buildKnowledgeIndexForCourses(
     targetCourses: CourseItem[],
     onCourseProgress?: (courseIdx: CourseKnowledgeIndex | undefined, progressText: string) => void,
-    silentIfUpToDate = false
+    silentIfUpToDate = false,
+    missedTerms: string[] = []
   ): Promise<void> {
     if (this.indexingState.running) {
       this.toast('正在建立索引，请稍候…', 'warn');
@@ -2278,6 +2516,7 @@ class FeitianApp {
 
     const session = this.sessionSeq;
     const seq = ++this.indexSeq;
+    const missed = missedTerms.length ? `未覆盖学期 ${missedTerms.join('、')}，请重试` : '';
     const isSingleCourse = targetCourses.length === 1;
     const notifyHome = () => {
       if (session !== this.sessionSeq) return;
@@ -2291,7 +2530,7 @@ class FeitianApp {
         } else if (this.nav === 'settings') {
           const updated = updateSettingsIndexingUI(
             homeSlot,
-            computeIndexStats(this.courses, this.knowledgeIndex),
+            computeIndexStats(this.getAllKnownCourses(), this.knowledgeIndex),
             this.indexingState
           );
           if (!updated) {
@@ -2320,22 +2559,30 @@ class FeitianApp {
           listFetchFailedCourses++;
           continue;
         }
+        if (session !== this.sessionSeq || seq !== this.indexSeq) return;
         const existingMap = this.knowledgeIndex[course.teclId]?.lectures ?? {};
-        const aiLecs = lectures.filter((l) => l.hasAi);
-        const pool = aiLecs.length > 0 ? aiLecs : lectures;
-        // Include BOTH unindexed lectures AND previously failed/partial/save_failed ones for retry! (P2-04)
-        const pending = pool.filter((l) => !isLectureIndexComplete(existingMap[l.courId]));
+        const hasAiLectures = lectures.some(l => l.hasAi);
+        const pending = lectures.filter(l => {
+          const previous = existingMap[l.courId];
+          if (!l.hasAi && hasAiLectures && !previous) return false;
+          if (!isLectureIndexComplete(previous)) return true;
+          // Old playback marked one-sided results as complete. Recheck those once.
+          return !previous.sourcesChecked && (!previous.transcript?.length || !previous.summary?.length);
+        });
         for (const lec of pending) {
           jobs.push({ course, lec });
         }
       }
 
+      if (session !== this.sessionSeq || seq !== this.indexSeq) return;
       if (jobs.length === 0) {
         this.indexingState = { running: false, done: 0, total: 0 };
         const onlyIdx = isSingleCourse ? this.knowledgeIndex[targetCourses[0].teclId] : undefined;
         onCourseProgress?.(onlyIdx, '');
         notifyHome();
-        if (listFetchFailedCourses > 0) {
+        if (missed) {
+          this.toast(missed, 'warn');
+        } else if (listFetchFailedCourses > 0) {
           this.toast(`有 ${listFetchFailedCourses} 门课程课次列表读取失败，请稍后重试`, 'warn');
         } else if (!silentIfUpToDate) {
           this.toast('全部课次均已索引完成');
@@ -2347,33 +2594,18 @@ class FeitianApp {
       notifyHome();
       onCourseProgress?.(isSingleCourse ? this.knowledgeIndex[targetCourses[0].teclId] : undefined, `正在建立索引 0/${jobs.length}…`);
 
-      const dirtyCourseIds = new Set<string>();
+      const dirty = new Map<string, string[]>();
       let cursor = 0;
       let done = 0;
-      let indexedCount = 0;
-      let emptyCount = 0;
-      let partialCount = 0;
-      let failedCount = 0;
-      let saveFailedCount = 0;
       let authExpired = false;
       const concurrency = 4;
 
-      const flushDirty = async (courseIds: string[]) => {
-        for (const cid of courseIds) {
+      const flushDirty = async () => {
+        const batch = [...dirty];
+        dirty.clear();
+        for (const [courseId, ids] of batch) {
           if (session !== this.sessionSeq || seq !== this.indexSeq) return;
-          const idxObj = this.knowledgeIndex[cid];
-          if (!idxObj) continue;
-          const ok = await saveCourseSearchIndex(cid, idxObj);
-          if (!ok) {
-            saveFailedCount++;
-            // Mark affected lectures save_failed so retry picks them up cleanly
-            for (const lec of Object.values(idxObj.lectures)) {
-              if (lec.status !== 'failed') {
-                lec.status = 'save_failed';
-                lec.error = '本地保存索引失败';
-              }
-            }
-          }
+          await this.persistIndex(courseId, ids);
         }
       };
 
@@ -2391,44 +2623,12 @@ class FeitianApp {
             return;
           }
 
-          const hasContent = trRes.data.paragraphs.length > 0 || sumRes.data.length > 0;
-          let lecStatus: 'indexed' | 'empty' | 'partial' | 'failed';
-          let lecErr: string | undefined;
-          if (trRes.ok && sumRes.ok) {
-            if (hasContent) {
-              lecStatus = 'indexed';
-              indexedCount++;
-            } else {
-              lecStatus = 'empty';
-              emptyCount++;
-            }
-          } else if (trRes.ok || sumRes.ok) {
-            lecStatus = 'partial';
-            partialCount++;
-            lecErr = trRes.ok ? sumRes.error : trRes.error;
-          } else {
-            lecStatus = 'failed';
-            failedCount++;
-            lecErr = trRes.error || sumRes.error || '网络请求失败';
-          }
-
-          const updated = upsertLectureInIndex(
-            this.knowledgeIndex,
-            {
-              teclId: job.course.teclId,
-              courseName: job.course.subjName,
-              teacherName: job.course.teacNames,
-              courId: job.lec.courId,
-              lectureTitle: job.lec.title,
-              courBeginTime: job.lec.courBeginTime,
-              hasAi: job.lec.hasAi || hasContent,
-              status: lecStatus,
-              error: lecErr,
-            },
-            trRes.data.paragraphs,
-            sumRes.data
-          );
-          dirtyCourseIds.add(job.course.teclId);
+          if (authExpired) return;
+          this.recordKnowledge(job.course, job.lec, trRes, sumRes);
+          const id = job.course.teclId;
+          const ids = dirty.get(id) ?? [];
+          ids.push(job.lec.courId);
+          dirty.set(id, ids);
           done++;
           this.indexingState = {
             running: true,
@@ -2437,12 +2637,11 @@ class FeitianApp {
             currentCourseName: job.course.subjName,
           };
           if (done % 4 === 0 || done === jobs.length) {
-            const batch = [...dirtyCourseIds];
-            dirtyCourseIds.clear();
-            await flushDirty(batch);
+            await flushDirty();
+            if (session !== this.sessionSeq || seq !== this.indexSeq) return;
             notifyHome();
             onCourseProgress?.(
-              isSingleCourse ? updated : undefined,
+              isSingleCourse ? this.knowledgeIndex[id] : undefined,
               done < jobs.length ? `正在建立索引 ${done}/${jobs.length}…` : ''
             );
           }
@@ -2451,11 +2650,8 @@ class FeitianApp {
 
       await Promise.all(Array.from({ length: Math.min(concurrency, jobs.length) }, () => worker()));
       if (session !== this.sessionSeq || seq !== this.indexSeq) return;
-      if (dirtyCourseIds.size > 0) {
-        const batch = [...dirtyCourseIds];
-        dirtyCourseIds.clear();
-        await flushDirty(batch);
-      }
+      await flushDirty();
+      if (session !== this.sessionSeq || seq !== this.indexSeq) return;
 
       this.indexingState = { running: false, done: 0, total: 0 };
       const finalSingleIdx = isSingleCourse ? this.knowledgeIndex[targetCourses[0].teclId] : undefined;
@@ -2463,20 +2659,26 @@ class FeitianApp {
       notifyHome();
 
       if (authExpired) {
-        this.toast('登录已过期，请重新登录后继续建立索引', 'warn');
-        this.screen = 'login';
-        this.render();
+        this.showLoginError(new AuthRequiredError('登录已过期，请重新登录后继续建立索引'));
         return;
       }
 
+      const counts = { indexed: 0, empty: 0, partial: 0, failed: 0, save_failed: 0 };
+      for (const {course, lec} of jobs) {
+        const status = this.knowledgeIndex[course.teclId]?.lectures[lec.courId]?.status;
+        if (status) counts[status]++;
+      }
+      const { indexed: indexedCount, empty: emptyCount, partial: partialCount,
+        failed: failedCount, save_failed: saveFailedCount } = counts;
       const parts: string[] = [];
+      if (missed) parts.push(missed);
       if (indexedCount > 0) parts.push(`成功 ${indexedCount} 节`);
       if (emptyCount > 0) parts.push(`无内容 ${emptyCount} 节`);
       if (partialCount > 0) parts.push(`部分成功 ${partialCount} 节`);
       if (failedCount > 0) parts.push(`失败 ${failedCount} 节（可重试）`);
       if (listFetchFailedCourses > 0) parts.push(`${listFetchFailedCourses} 门课读取失败`);
-      if (saveFailedCount > 0) parts.push(`本地保存失败 ${saveFailedCount} 门课`);
-      const tone = failedCount > 0 || saveFailedCount > 0 || partialCount > 0 || listFetchFailedCourses > 0 ? 'warn' : 'ok';
+      if (saveFailedCount > 0) parts.push(`本地保存失败 ${saveFailedCount} 节（可重试）`);
+      const tone = missed || failedCount > 0 || saveFailedCount > 0 || partialCount > 0 || listFetchFailedCourses > 0 ? 'warn' : 'ok';
       this.toast(`索引更新完成：${parts.join('，') || '无新增'}`, tone);
     } catch (err) {
       if (session !== this.sessionSeq || seq !== this.indexSeq) return;
@@ -2484,9 +2686,7 @@ class FeitianApp {
       onCourseProgress?.(isSingleCourse ? this.knowledgeIndex[targetCourses[0].teclId] : undefined, '');
       notifyHome();
       if (err instanceof AuthRequiredError) {
-        this.screen = 'login';
-        this.render();
-        this.toast('登录已过期，请重新登录', 'warn');
+        this.showLoginError(err);
       } else {
         this.toast('建立索引时遇到网络波动，已完成部分已保存', 'warn');
       }
@@ -2601,7 +2801,7 @@ class FeitianApp {
   }
 
   private openOnboarding(): void {
-    const stats = computeIndexStats(this.courses, this.knowledgeIndex);
+    const stats = computeIndexStats(this.courses, this.knowledgeIndex, undefined, { scopeToCourses: true });
     openOnboardingModal({
       indexedLectures: stats.indexedLectures,
       totalLectures: stats.totalLectures,
@@ -2620,6 +2820,8 @@ class FeitianApp {
   }
 
   private buildSettingsProps(): SettingsViewProps {
+    const session = this.sessionSeq;
+    this.ensureAllTermsCatalogForSettings();
     const doneOffline = this.offlineRecords.filter((r) => r.status === 'done');
     const offlineBytes = doneOffline.reduce((acc, r) => acc + (r.totalBytes || r.receivedBytes || 0), 0);
     return {
@@ -2627,7 +2829,7 @@ class FeitianApp {
       resolvedTheme: themeController.getResolved(),
       user: this.user,
       isDemo: this.isDemo,
-      indexStats: computeIndexStats(this.courses, this.knowledgeIndex),
+      indexStats: computeIndexStats(this.getAllKnownCourses(), this.knowledgeIndex),
       indexingState: this.indexingState,
       offlineCount: doneOffline.length,
       offlineBytes,
@@ -2640,6 +2842,7 @@ class FeitianApp {
         }
       },
       onUpdatePrefs: (patch) => {
+        if (session !== this.sessionSeq) return;
         this.prefs = { ...this.prefs, ...patch };
         this.persistPrefs();
         if (this.screen === 'home' && this.nav === 'settings') {
@@ -2652,6 +2855,7 @@ class FeitianApp {
         void this.buildAllTermsKnowledgeIndex();
       },
       onClearKnowledgeIndex: () => {
+        if (session !== this.sessionSeq) return;
         if (this.isDemo) {
           this.knowledgeIndex = {};
           this.toast('演示模式：已清空演示索引（未影响真实数据）');
@@ -2661,7 +2865,13 @@ class FeitianApp {
           }
           return;
         }
-        void clearSearchIndex().then((ok) => {
+        this.indexSeq++;
+        this.indexRevision++;
+        this.indexingState = { running: false, done: 0, total: 0 };
+        void Promise.all(this.indexWrites.values()).then(() =>
+          session === this.sessionSeq && clearSearchIndex()
+        ).then((ok) => {
+          if (session !== this.sessionSeq) return;
           if (ok) {
             this.knowledgeIndex = {};
             this.toast('已清空本地知识点索引');
@@ -2724,7 +2934,7 @@ class FeitianApp {
   }
 }
 
-const appRoot = document.getElementById('app');
+const appRoot = typeof document !== 'undefined' && document.getElementById('app');
 if (appRoot) {
   new FeitianApp(appRoot);
 }

@@ -18,6 +18,7 @@ import {
   type KnowledgeIndexingState,
   type KnowledgeMatchHit,
 } from '../services/knowledgeSearch.ts';
+import { decorateLocalMediaUrl } from '../services/api.ts';
 import { isWindowsPlatform, renderWinControlsHtml } from '../services/theme.ts';
 import { renderCourseCover } from './covers.ts';
 import { icons } from './icons.ts';
@@ -311,14 +312,18 @@ export function updateHomeMain(container: HTMLElement, props: HomeViewProps, ani
     !props.isDemo && props.legacyData?.hasUnclaimed
       ? `<div class="rounded-2xl bg-surface-container border border-hairline px-4 py-3 flex flex-wrap items-center justify-between gap-3">
           <div class="min-w-0 space-y-0.5">
-            <div class="text-[13px] font-semibold text-fg">检测到旧版本本地学习数据</div>
+            <div class="text-[13px] font-semibold text-fg">${props.legacyData.canSupplement ? '检测到可补导的旧版本数据' : '检测到旧版本本地学习数据'}</div>
             <div class="text-[12px] text-fg-muted">
-              包含 ${props.legacyData.notesCount} 份笔记、${props.legacyData.offlineCount} 条缓存记录、${props.legacyData.searchIndexCount} 份索引${props.legacyData.hasLearningPrefs ? '及收藏/观看进度' : ''}。导入前会自动创建完整备份，确认后归属到当前账号。
+              ${
+                props.legacyData.canSupplement
+                  ? '上次导入可能存在遗漏或部分失败，仅当前原认领账号可安全合并补导（自动去重，不覆盖新数据）。'
+                  : `包含 ${props.legacyData.notesCount} 份笔记、${props.legacyData.offlineCount} 条缓存记录、${props.legacyData.searchIndexCount} 份索引${props.legacyData.hasLearningPrefs ? '及收藏/观看进度' : ''}。导入前会自动创建完整备份，确认后归属到当前账号。`
+              }
             </div>
           </div>
           <div class="flex items-center gap-2 shrink-0">
-            <button type="button" data-legacy-dismiss class="ft-press px-3 py-1.5 rounded-full text-[12px] text-fg-muted hover:text-fg hover:bg-surface-high">暂不导入</button>
-            <button type="button" data-legacy-claim class="ft-press px-3.5 py-1.5 rounded-full bg-primary text-primary-fg text-[12px] font-semibold hover:opacity-90">导入到当前账号</button>
+            ${props.legacyData.canSupplement ? '' : '<button type="button" data-legacy-dismiss class="ft-press px-3 py-1.5 rounded-full text-[12px] text-fg-muted hover:text-fg hover:bg-surface-high">暂不导入</button>'}
+            <button type="button" data-legacy-claim class="ft-press px-3.5 py-1.5 rounded-full bg-primary text-primary-fg text-[12px] font-semibold hover:opacity-90">${props.legacyData.canSupplement ? '补导遗漏数据' : '导入到当前账号'}</button>
           </div>
         </div>`
       : '';
@@ -587,24 +592,25 @@ export function updateHomeMain(container: HTMLElement, props: HomeViewProps, ani
   mainEl.querySelectorAll<HTMLTextAreaElement>('[data-global-note-edit]').forEach((ta) => {
     const id = ta.dataset.globalNoteEdit || '';
     const courId = ta.dataset.courId || '';
+    const timerKey = `${courId}:${id}`;
     ta.addEventListener('input', () => {
-      const local = props.allNotes.find((n) => n.id === id);
+      const local = props.allNotes.find((n) => n.id === id && n.courId === courId);
       if (local) local.text = ta.value;
-      const prev = noteTimers.get(id);
+      const prev = noteTimers.get(timerKey);
       if (prev !== undefined) window.clearTimeout(prev);
       noteTimers.set(
-        id,
+        timerKey,
         window.setTimeout(() => {
-          noteTimers.delete(id);
+          noteTimers.delete(timerKey);
           props.onUpdateGlobalNote(courId, id, ta.value);
         }, 450)
       );
     });
     ta.addEventListener('blur', () => {
-      const prev = noteTimers.get(id);
+      const prev = noteTimers.get(timerKey);
       if (prev !== undefined) {
         window.clearTimeout(prev);
-        noteTimers.delete(id);
+        noteTimers.delete(timerKey);
         props.onUpdateGlobalNote(courId, id, ta.value);
       }
     });
@@ -868,13 +874,13 @@ function renderKnowledgeSearchSection(
               ? `<span class="px-2 py-0.5 rounded-full text-[12px] bg-secondary-container text-primary font-medium tabular-nums">${hits.length} 处匹配</span>`
               : ''
           }
-          <span class="text-[12px] text-fg-subtle tabular-nums">已索引 ${stats.indexedLectures}/${stats.totalLectures} 节${stats.failedLectures + stats.partialLectures > 0 ? ` · <span class="text-warning">${stats.failedLectures + stats.partialLectures} 节待重试</span>` : ''}</span>
+          <span class="text-[12px] text-fg-subtle tabular-nums">${props.selectedTermId !== 'ALL' ? '全学期已索引' : '已索引'} ${stats.indexedLectures}/${stats.totalLectures} 节${stats.failedLectures + stats.partialLectures > 0 ? ` · <span class="text-warning">${stats.failedLectures + stats.partialLectures} 节待重试</span>` : ''}</span>
         </div>
 
         ${
           idxState.running
-            ? `<div class="inline-flex items-center gap-2 px-3 py-1 rounded-full bg-surface-high text-[12px] text-primary tabular-nums">
-                <span class="w-3 h-3 rounded-full border-2 border-primary border-t-transparent animate-spin shrink-0"></span>
+            ? `<div class="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-surface-high text-[12px] text-primary tabular-nums">
+                <span class="inline-flex items-center justify-center shrink-0 ft-spin">${icons.refresh(12)}</span>
                 <span>正在索引 ${idxState.done}/${idxState.total}${idxState.currentCourseName ? ` · ${escapeHtml(idxState.currentCourseName)}` : ''}</span>
               </div>`
             : `<button data-build-knowledge type="button" class="ft-press inline-flex items-center gap-1.5 px-3 py-1 rounded-full text-[12px] font-medium bg-surface-high text-primary hover:bg-surface-highest transition-colors whitespace-nowrap">
@@ -1020,7 +1026,6 @@ function renderCard(
     >
       <div
         class="relative w-full aspect-video rounded-2xl overflow-hidden bg-surface-container border border-hairline group-hover:shadow-lg transition-shadow duration-150"
-        style="isolation: isolate; -webkit-mask-image: -webkit-radial-gradient(white, black);"
       >
         ${renderCourseCover(course.coverSeed, theme, course.subjName, course.teacNames)}
 
@@ -1035,19 +1040,19 @@ function renderCard(
           type="button"
           data-fav-btn="${escapeHtml(course.teclId)}"
           title="${isFav ? '取消置顶课程' : '置顶整门课程'}"
-          class="absolute top-2.5 right-2.5 w-8 h-8 rounded-full flex items-center justify-center backdrop-blur-md transition-colors ${
-            isFav ? 'text-star' : theme === 'dark' ? 'text-white/80 hover:text-white' : 'text-[#252836]/70 hover:text-[#252836]'
+          class="absolute top-2.5 right-2.5 w-8 h-8 rounded-full flex items-center justify-center transition-colors ${
+            isFav ? 'text-star' : theme === 'dark' ? 'text-white/85 hover:text-white' : 'text-[#252836]/75 hover:text-[#252836]'
           }"
-          style="background: ${theme === 'dark' ? 'rgba(13, 14, 18, 0.42)' : 'rgba(255, 255, 255, 0.65)'};"
+          style="background: ${theme === 'dark' ? 'rgba(18, 20, 28, 0.78)' : 'rgba(255, 255, 255, 0.88)'}; border: 1px solid ${theme === 'dark' ? 'rgba(255,255,255,0.12)' : 'rgba(37,40,54,0.08)'};"
         >
           ${icons.star(16, isFav)}
         </button>
 
         <div
-          class="absolute bottom-2.5 right-2.5 px-2 py-0.5 rounded-md text-[12px] font-medium tabular-nums backdrop-blur-sm ${
+          class="absolute bottom-2.5 right-2.5 px-2 py-0.5 rounded-md text-[12px] font-medium tabular-nums ${
             theme === 'dark' ? 'text-white' : 'text-[#252836]'
           }"
-          style="background: ${theme === 'dark' ? 'rgba(13, 14, 18, 0.58)' : 'rgba(255, 255, 255, 0.72)'};"
+          style="background: ${theme === 'dark' ? 'rgba(18, 20, 28, 0.78)' : 'rgba(255, 255, 255, 0.88)'}; border: 1px solid ${theme === 'dark' ? 'rgba(255,255,255,0.12)' : 'rgba(37,40,54,0.08)'};"
         >
           ${course.watchedLectures}/${course.courTimes} 节${durCompact ? ` · ${durCompact}` : ''}
         </div>
@@ -1180,7 +1185,10 @@ function renderNotesRow(n: LectureNote, showCourse: boolean): string {
       <div class="flex flex-col ${n.imageUrl ? 'sm:flex-row' : ''} gap-3 items-start">
         ${
           n.imageUrl
-            ? `<img src="${escapeHtml(n.imageUrl)}" data-notes-preview-img="${escapeHtml(n.imageUrl)}" alt="课堂截图" class="w-full sm:w-[220px] aspect-video rounded-lg border border-hairline object-contain bg-black/50 cursor-zoom-in shrink-0 hover:opacity-95 transition-opacity" title="点击查看大图" />`
+            ? (() => {
+                const imgSrc = decorateLocalMediaUrl(n.imageUrl);
+                return `<img src="${escapeHtml(imgSrc)}" data-notes-preview-img="${escapeHtml(imgSrc)}" alt="课堂截图" class="w-full sm:w-[220px] aspect-video rounded-lg border border-hairline object-contain bg-black/50 cursor-zoom-in shrink-0 hover:opacity-95 transition-opacity" title="点击查看大图" />`;
+              })()
             : ''
         }
         <textarea

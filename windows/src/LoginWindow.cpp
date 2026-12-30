@@ -1,11 +1,22 @@
 #include "LoginWindow.h"
 #include "Common.h"
 #include "CookieStore.h"
+#include "StorageLogic.h"
 #include "WebViewHelpers.h"
 
+#include <dwmapi.h>
 #include <nlohmann/json.hpp>
+#include <algorithm>
+#include <cmath>
 #include <thread>
 #include <vector>
+
+#ifndef DWMWA_WINDOW_CORNER_PREFERENCE
+#define DWMWA_WINDOW_CORNER_PREFERENCE 33
+#endif
+#ifndef DWMWA_BORDER_COLOR
+#define DWMWA_BORDER_COLOR 34
+#endif
 
 using json = nlohmann::json;
 
@@ -14,8 +25,10 @@ namespace ft {
 namespace {
 constexpr const wchar_t* kLoginClassName = L"ButianLoginWindowClass";
 constexpr UINT_PTR kPollTimerId = 1;
+constexpr UINT_PTR kLoginResizeTimerId = 2;
 constexpr UINT WM_LOGIN_VERIFY_DONE = WM_APP + 10;
-constexpr int kBarHeight = 40;
+constexpr int kBarHeightDip = 44;
+constexpr int kBtnWidthDip = 44;
 } // namespace
 
 void LoginWindow::registerClass(HINSTANCE hInst) {
@@ -23,11 +36,11 @@ void LoginWindow::registerClass(HINSTANCE hInst) {
     if (done) return;
     WNDCLASSEXW wc{};
     wc.cbSize = sizeof(wc);
-    wc.style = CS_HREDRAW | CS_VREDRAW;
+    wc.style = 0;
     wc.lpfnWndProc = LoginWindow::wndProc;
     wc.hInstance = hInst;
     wc.hCursor = LoadCursorW(nullptr, IDC_ARROW);
-    wc.hbrBackground = reinterpret_cast<HBRUSH>(COLOR_WINDOW + 1);
+    wc.hbrBackground = nullptr;
     wc.hIcon = LoadIconW(hInst, MAKEINTRESOURCEW(101));
     wc.lpszClassName = kLoginClassName;
     RegisterClassExW(&wc);
@@ -50,27 +63,51 @@ LoginWindow::LoginWindow(
     registerClass(hInst);
 
     RECT work{};
-    SystemParametersInfoW(SPI_GETWORKAREA, 0, &work, 0);
-    int w = std::min<int>(980, work.right - work.left - 80);
-    int h = std::min<int>(700, work.bottom - work.top - 80);
-    int x = work.left + (work.right - work.left - w) / 2;
-    int y = work.top + (work.bottom - work.top - h) / 2;
+    HMONITOR mon = ownerHwnd
+        ? MonitorFromWindow(ownerHwnd, MONITOR_DEFAULTTONEAREST)
+        : MonitorFromPoint(POINT{0, 0}, MONITOR_DEFAULTTOPRIMARY);
+    MONITORINFO mi{};
+    mi.cbSize = sizeof(mi);
+    if (mon && GetMonitorInfoW(mon, &mi)) {
+        work = mi.rcWork;
+    } else {
+        SystemParametersInfoW(SPI_GETWORKAREA, 0, &work, 0);
+    }
+
+    UINT dpi = ownerHwnd ? GetDpiForWindow(ownerHwnd) : GetDpiForSystem();
+    dpi_ = (dpi > 0) ? dpi : 96;
+    float scale = static_cast<float>(dpi_) / 96.0f;
+
+    int workW = std::max(1, static_cast<int>(work.right - work.left));
+    int workH = std::max(1, static_cast<int>(work.bottom - work.top));
+    int margin = static_cast<int>(40 * scale);
+    int desiredW = static_cast<int>(1160 * scale);
+    int desiredH = static_cast<int>(780 * scale);
+    int w = std::min(desiredW, std::max(std::min(640, workW), workW - margin));
+    int h = std::min(desiredH, std::max(std::min(480, workH), workH - margin));
+    int x = work.left + (workW - w) / 2;
+    int y = work.top + (workH - h) / 2;
 
     hwnd_ = CreateWindowExW(
         0,
         kLoginClassName,
         L"登录补天云课堂 · 南航统一身份认证",
-        WS_OVERLAPPEDWINDOW,
+        WS_OVERLAPPEDWINDOW | WS_CLIPCHILDREN,
         x, y, w, h,
         ownerHwnd,
         nullptr,
         hInst,
         this
     );
-    applyDwmDarkTitlebar(hwnd_, darkMode_);
-    createUiControls();
-    attachWebView();
-    SetTimer(hwnd_, kPollTimerId, 1000, nullptr);
+
+    if (hwnd_) {
+        UINT actualDpi = GetDpiForWindow(hwnd_);
+        if (actualDpi > 0) dpi_ = actualDpi;
+        recreateResourcesForDpi(dpi_);
+        updateWindowFrameTheme();
+        attachWebView();
+        SetTimer(hwnd_, kPollTimerId, 1000, nullptr);
+    }
 }
 
 LoginWindow::~LoginWindow() {
@@ -93,9 +130,17 @@ LoginWindow::~LoginWindow() {
         env_->Release();
         env_ = nullptr;
     }
-    if (font_) {
-        DeleteObject(font_);
-        font_ = nullptr;
+    if (titleFont_) {
+        DeleteObject(titleFont_);
+        titleFont_ = nullptr;
+    }
+    if (subFont_) {
+        DeleteObject(subFont_);
+        subFont_ = nullptr;
+    }
+    if (smallIcon_) {
+        DestroyIcon(smallIcon_);
+        smallIcon_ = nullptr;
     }
 }
 
@@ -120,46 +165,318 @@ void LoginWindow::closeWindow() {
 
 void LoginWindow::setDarkMode(bool dark) {
     darkMode_ = dark;
-    applyDwmDarkTitlebar(hwnd_, dark);
-    if (hwnd_) InvalidateRect(hwnd_, nullptr, TRUE);
+    updateWindowFrameTheme();
+    applyWebViewBackgroundColor();
+    if (hwnd_) InvalidateRect(hwnd_, nullptr, FALSE);
 }
 
-void LoginWindow::createUiControls() {
-    font_ = CreateFontW(-13, 0, 0, 0, FW_NORMAL, FALSE, FALSE, FALSE, DEFAULT_CHARSET,
-                        OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS, CLEARTYPE_QUALITY,
-                        DEFAULT_PITCH | FF_SWISS, L"Microsoft YaHei UI");
-    statusLabel_ = CreateWindowExW(
-        0, L"STATIC", L"请使用南航统一身份认证登录，账号密码仅提交给学校官方认证页。",
-        WS_CHILD | WS_VISIBLE | SS_LEFT | SS_ENDELLIPSIS | SS_CENTERIMAGE,
-        16, 0, 620, kBarHeight, hwnd_, nullptr, GetModuleHandleW(nullptr), nullptr
-    );
-    hintLabel_ = CreateWindowExW(
-        0, L"STATIC", L"登录成功后将自动跳转",
-        WS_CHILD | WS_VISIBLE | SS_RIGHT | SS_CENTERIMAGE,
-        640, 0, 300, kBarHeight, hwnd_, nullptr, GetModuleHandleW(nullptr), nullptr
-    );
-    SendMessageW(statusLabel_, WM_SETFONT, reinterpret_cast<WPARAM>(font_), TRUE);
-    SendMessageW(hintLabel_, WM_SETFONT, reinterpret_cast<WPARAM>(font_), TRUE);
-    layout();
-}
-
-void LoginWindow::layout() {
+void LoginWindow::updateWindowFrameTheme() {
     if (!hwnd_) return;
+    applyDwmDarkTitlebar(hwnd_, darkMode_);
+
+    // Frameless rounded window matching MainWindow (keeps Win11 shadow, rounded corners & Aero Snap)
+    MARGINS dwmMargins{0, 0, 1, 0};
+    DwmExtendFrameIntoClientArea(hwnd_, &dwmMargins);
+    DWORD cornerPref = 2; // DWMWCP_ROUND (safe no-op on Win10)
+    DwmSetWindowAttribute(hwnd_, DWMWA_WINDOW_CORNER_PREFERENCE, &cornerPref, sizeof(cornerPref));
+    COLORREF borderColor = darkMode_ ? RGB(42, 46, 58) : RGB(224, 226, 236);
+    DwmSetWindowAttribute(hwnd_, DWMWA_BORDER_COLOR, &borderColor, sizeof(borderColor));
+    SetWindowPos(hwnd_, nullptr, 0, 0, 0, 0,
+                 SWP_FRAMECHANGED | SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOOWNERZORDER);
+}
+
+void LoginWindow::recreateResourcesForDpi(UINT dpi) {
+    dpi_ = (dpi > 0) ? dpi : 96;
+    if (titleFont_) { DeleteObject(titleFont_); titleFont_ = nullptr; }
+    if (subFont_) { DeleteObject(subFont_); subFont_ = nullptr; }
+    if (smallIcon_) { DestroyIcon(smallIcon_); smallIcon_ = nullptr; }
+
+    titleFont_ = CreateFontW(
+        -dip(13), 0, 0, 0, FW_SEMIBOLD, FALSE, FALSE, FALSE, DEFAULT_CHARSET,
+        OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS, CLEARTYPE_QUALITY,
+        DEFAULT_PITCH | FF_SWISS, L"Microsoft YaHei UI"
+    );
+    subFont_ = CreateFontW(
+        -MulDiv(23, static_cast<int>(dpi_), 192), 0, 0, 0, FW_NORMAL, FALSE, FALSE, FALSE, DEFAULT_CHARSET,
+        OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS, CLEARTYPE_QUALITY,
+        DEFAULT_PITCH | FF_SWISS, L"Microsoft YaHei UI"
+    );
+    int iconSz = dip(16);
+    smallIcon_ = static_cast<HICON>(LoadImageW(
+        GetModuleHandleW(nullptr), MAKEINTRESOURCEW(101), IMAGE_ICON, iconSz, iconSz, LR_DEFAULTCOLOR
+    ));
+}
+
+int LoginWindow::dip(int v) const {
+    return MulDiv(v, static_cast<int>(dpi_ > 0 ? dpi_ : 96), 96);
+}
+
+int LoginWindow::barHeightPx() const {
+    return dip(kBarHeightDip);
+}
+
+int LoginWindow::btnWidthPx() const {
+    return dip(kBtnWidthDip);
+}
+
+LoginWindow::ChromeBtn LoginWindow::hitTestButton(int x, int y) const {
+    if (!hwnd_) return ChromeBtn::None;
+    RECT rc{};
+    GetClientRect(hwnd_, &rc);
+    int barH = barHeightPx();
+    if (y < 0 || y >= barH) return ChromeBtn::None;
+    int bw = btnWidthPx();
+    int cw = rc.right - rc.left;
+    if (x >= cw - bw && x < cw) return ChromeBtn::Close;
+    if (x >= cw - bw * 2 && x < cw - bw) return ChromeBtn::Maximize;
+    if (x >= cw - bw * 3 && x < cw - bw * 2) return ChromeBtn::Minimize;
+    return ChromeBtn::None;
+}
+
+RECT LoginWindow::buttonRect(ChromeBtn btn, int clientW) const {
+    int barH = barHeightPx();
+    int bw = btnWidthPx();
+    switch (btn) {
+    case ChromeBtn::Close:    return RECT{clientW - bw, 0, clientW, barH};
+    case ChromeBtn::Maximize: return RECT{clientW - bw * 2, 0, clientW - bw, barH};
+    case ChromeBtn::Minimize: return RECT{clientW - bw * 3, 0, clientW - bw * 2, barH};
+    default:                  return RECT{0, 0, 0, 0};
+    }
+}
+
+void LoginWindow::paintTitleBar(HDC targetDc, int clientW) {
+    int barH = barHeightPx();
+    if (clientW <= 0 || barH <= 0) return;
+
+    HDC hdc = CreateCompatibleDC(targetDc);
+    HBITMAP memBmp = CreateCompatibleBitmap(targetDc, clientW, barH);
+    HGDIOBJ oldBmp = SelectObject(hdc, memBmp);
+
+    COLORREF bgColor = darkMode_ ? RGB(18, 20, 26) : RGB(250, 249, 253);
+    COLORREF sepColor = darkMode_ ? RGB(38, 42, 52) : RGB(229, 231, 239);
+    COLORREF titleColor = darkMode_ ? RGB(232, 234, 242) : RGB(26, 29, 41);
+    COLORREF subColor = darkMode_ ? RGB(144, 150, 168) : RGB(107, 114, 128);
+    COLORREF glyphColor = darkMode_ ? RGB(212, 216, 228) : RGB(56, 62, 76);
+    COLORREF hoverBg = darkMode_ ? RGB(36, 40, 50) : RGB(235, 237, 244);
+
+    HBRUSH bgBrush = CreateSolidBrush(bgColor);
+    RECT barRect{0, 0, clientW, barH};
+    FillRect(hdc, &barRect, bgBrush);
+    DeleteObject(bgBrush);
+
+    // Subtle 1px bottom divider
+    HBRUSH sepBrush = CreateSolidBrush(sepColor);
+    RECT sepRect{0, barH - 1, clientW, barH};
+    FillRect(hdc, &sepRect, sepBrush);
+    DeleteObject(sepBrush);
+
+    SetBkMode(hdc, TRANSPARENT);
+    int leftX = dip(14);
+    int iconSz = dip(16);
+    if (smallIcon_) {
+        DrawIconEx(hdc, leftX, (barH - iconSz) / 2, smallIcon_, iconSz, iconSz, 0, nullptr, DI_NORMAL);
+        leftX += iconSz + dip(9);
+    }
+
+    int buttonsLeft = clientW - btnWidthPx() * 3;
+
+    // Title
+    const std::wstring titleText = L"南航统一身份认证";
+    HGDIOBJ oldFont = SelectObject(hdc, titleFont_);
+    SIZE titleSz{};
+    GetTextExtentPoint32W(hdc, titleText.c_str(), static_cast<int>(titleText.size()), &titleSz);
+    SetTextColor(hdc, titleColor);
+    RECT titleRc{leftX, 0, std::max(leftX, buttonsLeft - dip(12)), barH};
+    DrawTextW(hdc, titleText.c_str(), static_cast<int>(titleText.size()), &titleRc,
+              DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
+    leftX += titleSz.cx;
+
+    // Hint (right side before control buttons)
+    SelectObject(hdc, subFont_);
+    SIZE hintSz{};
+    GetTextExtentPoint32W(hdc, hintText_.c_str(), static_cast<int>(hintText_.size()), &hintSz);
+    int hintRight = buttonsLeft - dip(14);
+    int hintLeft = std::max(leftX + dip(16), hintRight - std::min<int>(static_cast<int>(hintSz.cx) + dip(4), dip(260)));
+
+    // Muted subtitle if there is enough room
+    const std::wstring subText = L"· 仅提交至学校官方认证页";
+    SIZE subSz{};
+    GetTextExtentPoint32W(hdc, subText.c_str(), static_cast<int>(subText.size()), &subSz);
+    SetTextColor(hdc, subColor);
+    if (hintLeft - (leftX + dip(8)) >= subSz.cx + dip(12)) {
+        RECT subRc{leftX + dip(8), 0, hintLeft - dip(10), barH};
+        DrawTextW(hdc, subText.c_str(), static_cast<int>(subText.size()), &subRc,
+                  DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
+    }
+
+    if (hintRight > leftX + dip(40) && !hintText_.empty()) {
+        RECT hintRc{std::max(leftX + dip(12), hintLeft), 0, hintRight, barH};
+        DrawTextW(hdc, hintText_.c_str(), static_cast<int>(hintText_.size()), &hintRc,
+                  DT_RIGHT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
+    }
+
+    SelectObject(hdc, oldFont);
+
+    // Draw standard Win11 vector window buttons
+    auto drawBtnBg = [&](ChromeBtn btn, bool isClose) {
+        if (hoveredBtn_ != btn) return;
+        RECT br = buttonRect(btn, clientW);
+        br.bottom = std::max<LONG>(br.top, static_cast<LONG>(barH - 1));
+        HBRUSH hbr = CreateSolidBrush(isClose ? RGB(232, 17, 35) : hoverBg);
+        FillRect(hdc, &br, hbr);
+        DeleteObject(hbr);
+    };
+
+    int penW = std::max(1, dip(1));
+    int glyphHalf = dip(5);
+    bool zoomed = IsZoomed(hwnd_) != FALSE;
+
+    // Minimize
+    drawBtnBg(ChromeBtn::Minimize, false);
+    {
+        RECT br = buttonRect(ChromeBtn::Minimize, clientW);
+        int cx = (br.left + br.right) / 2;
+        int cy = (br.top + br.bottom) / 2;
+        HPEN pen = CreatePen(PS_SOLID, penW, glyphColor);
+        HGDIOBJ oldPen = SelectObject(hdc, pen);
+        MoveToEx(hdc, cx - glyphHalf, cy, nullptr);
+        LineTo(hdc, cx + glyphHalf + 1, cy);
+        SelectObject(hdc, oldPen);
+        DeleteObject(pen);
+    }
+
+    // Maximize / Restore
+    drawBtnBg(ChromeBtn::Maximize, false);
+    {
+        RECT br = buttonRect(ChromeBtn::Maximize, clientW);
+        int cx = (br.left + br.right) / 2;
+        int cy = (br.top + br.bottom) / 2;
+        HPEN pen = CreatePen(PS_SOLID, penW, glyphColor);
+        HGDIOBJ oldPen = SelectObject(hdc, pen);
+        HGDIOBJ oldBrush = SelectObject(hdc, GetStockObject(NULL_BRUSH));
+        if (zoomed) {
+            int off = dip(2);
+            Rectangle(hdc, cx - glyphHalf + off, cy - glyphHalf - off + 1, cx + glyphHalf + off, cy + glyphHalf - off + 1);
+            HBRUSH cover = CreateSolidBrush(hoveredBtn_ == ChromeBtn::Maximize ? hoverBg : bgColor);
+            RECT front{cx - glyphHalf - 1, cy - glyphHalf + off - 1, cx + glyphHalf - off + 1, cy + glyphHalf + 1};
+            FillRect(hdc, &front, cover);
+            DeleteObject(cover);
+            Rectangle(hdc, cx - glyphHalf, cy - glyphHalf + off, cx + glyphHalf - off, cy + glyphHalf);
+        } else {
+            Rectangle(hdc, cx - glyphHalf, cy - glyphHalf, cx + glyphHalf + 1, cy + glyphHalf + 1);
+        }
+        SelectObject(hdc, oldBrush);
+        SelectObject(hdc, oldPen);
+        DeleteObject(pen);
+    }
+
+    // Close
+    drawBtnBg(ChromeBtn::Close, true);
+    {
+        RECT br = buttonRect(ChromeBtn::Close, clientW);
+        int cx = (br.left + br.right) / 2;
+        int cy = (br.top + br.bottom) / 2;
+        COLORREF closeGlyph = (hoveredBtn_ == ChromeBtn::Close) ? RGB(255, 255, 255) : glyphColor;
+        HPEN pen = CreatePen(PS_SOLID, penW, closeGlyph);
+        HGDIOBJ oldPen = SelectObject(hdc, pen);
+        MoveToEx(hdc, cx - glyphHalf, cy - glyphHalf, nullptr);
+        LineTo(hdc, cx + glyphHalf + 1, cy + glyphHalf + 1);
+        MoveToEx(hdc, cx + glyphHalf, cy - glyphHalf, nullptr);
+        LineTo(hdc, cx - glyphHalf - 1, cy + glyphHalf + 1);
+        SelectObject(hdc, oldPen);
+        DeleteObject(pen);
+    }
+
+    BitBlt(targetDc, 0, 0, clientW, barH, hdc, 0, 0, SRCCOPY);
+    SelectObject(hdc, oldBmp);
+    DeleteObject(memBmp);
+    DeleteDC(hdc);
+}
+
+void LoginWindow::applyWebViewBackgroundColor() {
+    if (!controller_) return;
+    ICoreWebView2Controller2* ctrl2 = nullptr;
+    if (SUCCEEDED(controller_->QueryInterface(IID_ICoreWebView2Controller2, reinterpret_cast<void**>(&ctrl2))) && ctrl2) {
+        COREWEBVIEW2_COLOR bg{};
+        bg.A = 255;
+        if (darkMode_) {
+            bg.R = 18; bg.G = 20; bg.B = 26;
+        } else {
+            bg.R = 250; bg.G = 249; bg.B = 253;
+        }
+        ctrl2->put_DefaultBackgroundColor(bg);
+        ctrl2->Release();
+    }
+}
+
+void LoginWindow::applyWebViewBounds() {
+    if (!controller_ || !hwnd_) return;
     RECT rc{};
     GetClientRect(hwnd_, &rc);
     int cw = rc.right - rc.left;
     int ch = rc.bottom - rc.top;
-    int hintW = 240;
-    if (statusLabel_) MoveWindow(statusLabel_, 16, 0, std::max(100, cw - hintW - 36), kBarHeight, TRUE);
-    if (hintLabel_) MoveWindow(hintLabel_, std::max(16, cw - hintW - 16), 0, hintW, kBarHeight, TRUE);
-    if (controller_) {
-        RECT bounds{0, kBarHeight + 1, cw, std::max(kBarHeight + 1, ch)};
+    int barH = barHeightPx();
+    int webH = std::max(0, ch - barH);
+    RECT bounds{0, barH, cw, barH + webH};
+    if (!EqualRect(&bounds, &lastWebBounds_)) {
+        lastWebBounds_ = bounds;
         controller_->put_Bounds(bounds);
     }
 }
 
+void LoginWindow::scheduleWebViewBounds() {
+    if (!controller_ || !hwnd_) return;
+    if (!inSizeMove_) {
+        applyWebViewBounds();
+        updateWebViewZoom();
+        return;
+    }
+    ULONGLONG now = GetTickCount64();
+    if (now - lastResizeTick_ >= 16) {
+        lastResizeTick_ = now;
+        KillTimer(hwnd_, kLoginResizeTimerId);
+        applyWebViewBounds();
+    } else {
+        SetTimer(hwnd_, kLoginResizeTimerId, 16, nullptr);
+    }
+}
+
+void LoginWindow::updateWebViewZoom() {
+    if (!controller_ || !hwnd_ || inSizeMove_) return;
+    RECT rc{};
+    GetClientRect(hwnd_, &rc);
+    int cw = rc.right - rc.left;
+    int ch = rc.bottom - rc.top;
+    int barH = barHeightPx();
+    int webH = std::max(0, ch - barH);
+    double scale = static_cast<double>(dpi_ > 0 ? dpi_ : 96) / 96.0;
+    double logicalW = static_cast<double>(cw) / scale;
+    double logicalH = static_cast<double>(webH) / scale;
+    double fitZoom = computeLoginWebViewZoom(logicalW, logicalH);
+    if (std::abs(fitZoom - lastZoom_) > 0.01) {
+        controller_->put_ZoomFactor(fitZoom);
+        lastZoom_ = fitZoom;
+    }
+}
+
+void LoginWindow::layout() {
+    if (!hwnd_) return;
+    scheduleWebViewBounds();
+    RECT rc{};
+    GetClientRect(hwnd_, &rc);
+    RECT barRect{0, 0, rc.right - rc.left, barHeightPx()};
+    InvalidateRect(hwnd_, &barRect, FALSE);
+}
+
 void LoginWindow::setHint(const std::wstring& text) {
-    if (hintLabel_) SetWindowTextW(hintLabel_, text.c_str());
+    if (hintText_ == text) return;
+    hintText_ = text;
+    if (hwnd_) {
+        RECT rc{};
+        GetClientRect(hwnd_, &rc);
+        RECT barRect{0, 0, rc.right, barHeightPx()};
+        InvalidateRect(hwnd_, &barRect, FALSE);
+    }
 }
 
 void LoginWindow::attachWebView() {
@@ -177,6 +494,11 @@ void LoginWindow::attachWebView() {
                 controller_ = ctrl;
                 controller_->AddRef();
                 controller_->get_CoreWebView2(&webView_);
+                applyWebViewBackgroundColor();
+                lastWebBounds_ = RECT{0, 0, 0, 0};
+                lastZoom_ = -1.0;
+                applyWebViewBounds();
+                updateWebViewZoom();
                 layout();
 
                 if (webView_) {
@@ -242,7 +564,7 @@ void LoginWindow::syncCookiesAndVerify() {
     if (FAILED(hr) || !cm) return;
 
     checking_ = true;
-    setHint(lastVerifyHint_.empty() ? L"正在同步登录状态..." : lastVerifyHint_);
+    setHint(L"正在同步登录状态…");
 
     auto alive = alive_;
     // Empty URI returns ALL cookies across ALL paths and *.nuaa.edu.cn subdomains (matching macOS getAllCookies)
@@ -311,7 +633,6 @@ void LoginWindow::syncCookiesAndVerify() {
                     std::string cookie = CookieStore::shared().headerForUrl("ft.nuaa.edu.cn", "/jy-application-resourcemanage/v1/currentuser", true);
                     diag += "headerEmpty=" + std::string(cookie.empty() ? "1" : "0") + "\n";
                     if (!cookie.empty()) {
-                        // Follow redirects (matching macOS URLSession.shared)
                         SimpleHttpResponse res = winHttpRequest(
                             "GET",
                             "https://ft.nuaa.edu.cn/jy-application-resourcemanage/v1/currentuser",
@@ -340,19 +661,12 @@ void LoginWindow::syncCookiesAndVerify() {
                                 json j = json::parse(res.body);
                                 if (j.contains("data") && j["data"].is_object() && j["data"].contains("id") && !j["data"]["id"].is_null()) {
                                     ok = true;
-                                } else {
-                                    failHint = L"等待登录验证 (data缺失)";
                                 }
-                            } catch (...) {
-                                failHint = L"等待登录验证 (响应非JSON)";
-                            }
+                            } catch (...) {}
                         } else if (!res.ok) {
-                            failHint = L"等待登录验证 (" + utf8ToWide(res.error) + L")";
-                        } else {
-                            failHint = L"等待登录验证 (HTTP " + std::to_wstring(res.status) + L")";
+                            // Show a calm message only for real transport/network errors; normal HTTP 401 before login stays quiet.
+                            failHint = L"网络异常，请检查校园网或代理";
                         }
-                    } else {
-                        failHint = L"等待学校会话 Cookie...";
                     }
                     diag += "result=" + std::string(ok ? "OK" : "WAIT") + "\n";
                     writeLoginDebugLog(diag);
@@ -387,42 +701,201 @@ LRESULT CALLBACK LoginWindow::wndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
 
 LRESULT LoginWindow::handleMessage(UINT msg, WPARAM wp, LPARAM lp) {
     switch (msg) {
+    case WM_NCCALCSIZE:
+        if (wp == TRUE) {
+            if (IsZoomed(hwnd_)) {
+                auto* params = reinterpret_cast<NCCALCSIZE_PARAMS*>(lp);
+                UINT dpi = GetDpiForWindow(hwnd_);
+                int bx = GetSystemMetricsForDpi(SM_CXFRAME, dpi) + GetSystemMetricsForDpi(SM_CXPADDEDBORDER, dpi);
+                int by = GetSystemMetricsForDpi(SM_CYFRAME, dpi) + GetSystemMetricsForDpi(SM_CXPADDEDBORDER, dpi);
+                params->rgrc[0].left += bx;
+                params->rgrc[0].right -= bx;
+                params->rgrc[0].top += by;
+                params->rgrc[0].bottom -= by;
+            }
+            return 0;
+        }
+        return DefWindowProcW(hwnd_, msg, wp, lp);
+
+    case WM_NCHITTEST: {
+        POINT screenPt{static_cast<short>(LOWORD(lp)), static_cast<short>(HIWORD(lp))};
+        if (!IsZoomed(hwnd_)) {
+            RECT wr{};
+            GetWindowRect(hwnd_, &wr);
+            int border = std::max(5, dip(6));
+            bool left = screenPt.x >= wr.left && screenPt.x < wr.left + border;
+            bool right = screenPt.x < wr.right && screenPt.x >= wr.right - border;
+            bool top = screenPt.y >= wr.top && screenPt.y < wr.top + border;
+            bool bottom = screenPt.y < wr.bottom && screenPt.y >= wr.bottom - border;
+            if (top && left) return HTTOPLEFT;
+            if (top && right) return HTTOPRIGHT;
+            if (bottom && left) return HTBOTTOMLEFT;
+            if (bottom && right) return HTBOTTOMRIGHT;
+            if (left) return HTLEFT;
+            if (right) return HTRIGHT;
+            if (top) return HTTOP;
+            if (bottom) return HTBOTTOM;
+        }
+        POINT clientPt = screenPt;
+        ScreenToClient(hwnd_, &clientPt);
+        if (clientPt.y >= 0 && clientPt.y < barHeightPx()) {
+            if (hitTestButton(clientPt.x, clientPt.y) != ChromeBtn::None) {
+                return HTCLIENT;
+            }
+            return HTCAPTION;
+        }
+        return HTCLIENT;
+    }
+
+    case WM_MOUSEMOVE: {
+        int x = static_cast<short>(LOWORD(lp));
+        int y = static_cast<short>(HIWORD(lp));
+        if (!trackingMouse_) {
+            TRACKMOUSEEVENT tme{};
+            tme.cbSize = sizeof(tme);
+            tme.dwFlags = TME_LEAVE;
+            tme.hwndTrack = hwnd_;
+            TrackMouseEvent(&tme);
+            trackingMouse_ = true;
+        }
+        ChromeBtn next = hitTestButton(x, y);
+        if (next != hoveredBtn_) {
+            hoveredBtn_ = next;
+            RECT rc{};
+            GetClientRect(hwnd_, &rc);
+            RECT barRect{0, 0, rc.right, barHeightPx()};
+            InvalidateRect(hwnd_, &barRect, FALSE);
+        }
+        return 0;
+    }
+
+    case WM_MOUSELEAVE:
+        trackingMouse_ = false;
+        if (hoveredBtn_ != ChromeBtn::None) {
+            hoveredBtn_ = ChromeBtn::None;
+            RECT rc{};
+            GetClientRect(hwnd_, &rc);
+            RECT barRect{0, 0, rc.right, barHeightPx()};
+            InvalidateRect(hwnd_, &barRect, FALSE);
+        }
+        return 0;
+
+    case WM_LBUTTONDOWN: {
+        int x = static_cast<short>(LOWORD(lp));
+        int y = static_cast<short>(HIWORD(lp));
+        pressedBtn_ = hitTestButton(x, y);
+        if (pressedBtn_ != ChromeBtn::None) {
+            SetCapture(hwnd_);
+            return 0;
+        }
+        return DefWindowProcW(hwnd_, msg, wp, lp);
+    }
+
+    case WM_LBUTTONUP: {
+        ChromeBtn down = pressedBtn_;
+        pressedBtn_ = ChromeBtn::None;
+        if (down != ChromeBtn::None) {
+            ReleaseCapture();
+            int x = static_cast<short>(LOWORD(lp));
+            int y = static_cast<short>(HIWORD(lp));
+            if (hitTestButton(x, y) == down) {
+                if (down == ChromeBtn::Minimize) {
+                    ShowWindow(hwnd_, SW_MINIMIZE);
+                } else if (down == ChromeBtn::Maximize) {
+                    ShowWindow(hwnd_, IsZoomed(hwnd_) ? SW_RESTORE : SW_MAXIMIZE);
+                } else if (down == ChromeBtn::Close) {
+                    PostMessageW(hwnd_, WM_CLOSE, 0, 0);
+                }
+            }
+            return 0;
+        }
+        return DefWindowProcW(hwnd_, msg, wp, lp);
+    }
+
+    case WM_ENTERSIZEMOVE:
+        inSizeMove_ = true;
+        return 0;
+
+    case WM_EXITSIZEMOVE:
+        inSizeMove_ = false;
+        KillTimer(hwnd_, kLoginResizeTimerId);
+        lastResizeTick_ = GetTickCount64();
+        applyWebViewBounds();
+        updateWebViewZoom();
+        return 0;
+
     case WM_SIZE:
         layout();
         return 0;
 
-    case WM_GETMINMAXINFO: {
-        auto* mmi = reinterpret_cast<MINMAXINFO*>(lp);
-        mmi->ptMinTrackSize.x = 720;
-        mmi->ptMinTrackSize.y = 540;
+    case WM_DPICHANGED: {
+        UINT newDpi = HIWORD(wp);
+        recreateResourcesForDpi(newDpi);
+        lastZoom_ = -1.0;
+        auto* suggested = reinterpret_cast<const RECT*>(lp);
+        if (suggested) {
+            SetWindowPos(
+                hwnd_, nullptr,
+                suggested->left, suggested->top,
+                suggested->right - suggested->left,
+                suggested->bottom - suggested->top,
+                SWP_NOZORDER | SWP_NOACTIVATE
+            );
+        }
+        layout();
         return 0;
     }
 
-    case WM_CTLCOLORSTATIC: {
-        HDC hdc = reinterpret_cast<HDC>(wp);
-        SetTextColor(hdc, darkMode_ ? RGB(195, 198, 212) : RGB(85, 88, 102));
-        SetBkColor(hdc, darkMode_ ? RGB(20, 22, 28) : RGB(246, 246, 250));
-        static HBRUSH darkBr = CreateSolidBrush(RGB(20, 22, 28));
-        static HBRUSH lightBr = CreateSolidBrush(RGB(246, 246, 250));
-        return reinterpret_cast<LRESULT>(darkMode_ ? darkBr : lightBr);
+    case WM_GETMINMAXINFO: {
+        auto* mmi = reinterpret_cast<MINMAXINFO*>(lp);
+        UINT dpi = hwnd_ ? GetDpiForWindow(hwnd_) : dpi_;
+        float scale = (dpi > 0) ? (static_cast<float>(dpi) / 96.0f) : 1.0f;
+        MONITORINFO mi{};
+        mi.cbSize = sizeof(mi);
+        RECT work{};
+        if (hwnd_ && GetMonitorInfoW(MonitorFromWindow(hwnd_, MONITOR_DEFAULTTONEAREST), &mi)) {
+            work = mi.rcWork;
+            mmi->ptMaxPosition.x = mi.rcWork.left - mi.rcMonitor.left;
+            mmi->ptMaxPosition.y = mi.rcWork.top - mi.rcMonitor.top;
+            mmi->ptMaxSize.x = mi.rcWork.right - mi.rcWork.left;
+            mmi->ptMaxSize.y = mi.rcWork.bottom - mi.rcWork.top;
+        } else {
+            SystemParametersInfoW(SPI_GETWORKAREA, 0, &work, 0);
+        }
+        int workW = std::max(1, static_cast<int>(work.right - work.left));
+        int workH = std::max(1, static_cast<int>(work.bottom - work.top));
+        mmi->ptMinTrackSize.x = std::min<LONG>(static_cast<LONG>(760 * scale), std::max<LONG>(std::min(600, workW), workW - 24));
+        mmi->ptMinTrackSize.y = std::min<LONG>(static_cast<LONG>(560 * scale), std::max<LONG>(std::min(420, workH), workH - 24));
+        return 0;
     }
 
-    case WM_ERASEBKGND: {
-        HDC hdc = reinterpret_cast<HDC>(wp);
+    case WM_ERASEBKGND:
+        return 1;
+
+    case WM_PAINT: {
+        PAINTSTRUCT ps{};
+        HDC hdc = BeginPaint(hwnd_, &ps);
         RECT rc{};
         GetClientRect(hwnd_, &rc);
-        RECT bar{0, 0, rc.right, kBarHeight};
-        HBRUSH bg = CreateSolidBrush(darkMode_ ? RGB(20, 22, 28) : RGB(246, 246, 250));
-        FillRect(hdc, &bar, bg);
-        DeleteObject(bg);
-        RECT sep{0, kBarHeight, rc.right, kBarHeight + 1};
-        HBRUSH sp = CreateSolidBrush(darkMode_ ? RGB(45, 48, 58) : RGB(218, 220, 228));
-        FillRect(hdc, &sep, sp);
-        DeleteObject(sp);
-        return 1;
+        paintTitleBar(hdc, rc.right - rc.left);
+        int barH = barHeightPx();
+        if (rc.bottom > barH) {
+            RECT webBg{0, barH, rc.right, rc.bottom};
+            HBRUSH br = CreateSolidBrush(darkMode_ ? RGB(18, 20, 26) : RGB(250, 249, 253));
+            FillRect(hdc, &webBg, br);
+            DeleteObject(br);
+        }
+        EndPaint(hwnd_, &ps);
+        return 0;
     }
 
     case WM_TIMER:
+        if (wp == kLoginResizeTimerId) {
+            KillTimer(hwnd_, kLoginResizeTimerId);
+            lastResizeTick_ = GetTickCount64();
+            applyWebViewBounds();
+            return 0;
+        }
         if (wp == kPollTimerId && !didFinishLogin_ && webView_) {
             LPWSTR src = nullptr;
             if (SUCCEEDED(webView_->get_Source(&src)) && src) {
@@ -449,10 +922,9 @@ LRESULT LoginWindow::handleMessage(UINT msg, WPARAM wp, LPARAM lp) {
             if (cb) cb();
         } else if (!didFinishLogin_) {
             if (hintPtr && !hintPtr->empty()) {
-                lastVerifyHint_ = *hintPtr;
-                setHint(lastVerifyHint_);
+                setHint(*hintPtr);
             } else {
-                setHint(L"登录成功后将自动跳转");
+                setHint(L"登录成功后自动跳转");
             }
         }
         return 0;

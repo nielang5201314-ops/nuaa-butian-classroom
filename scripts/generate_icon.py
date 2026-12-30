@@ -2,7 +2,10 @@
 """Generate a sculpted 1024x1024 macOS squircle AppIcon.icns for 补天云课堂 using native CoreGraphics."""
 
 import pathlib
+import shutil
+import struct
 import subprocess
+import sys
 import tempfile
 
 SWIFT_ICON_SRC = r'''
@@ -292,69 +295,141 @@ try pngData.write(to: URL(fileURLWithPath: outPath))
 '''
 
 
-def main() -> None:
-    import shutil
+# Apple icon type, filename and physical pixel width. Retina and 1x slots
+# sharing the same width still require different ICNS element types.
+ICON_SLOTS = (
+    (b"icp4", "icon_16x16.png", 16),
+    (b"ic11", "icon_16x16@2x.png", 32),
+    (b"icp5", "icon_32x32.png", 32),
+    (b"ic12", "icon_32x32@2x.png", 64),
+    (b"ic07", "icon_128x128.png", 128),
+    (b"ic13", "icon_128x128@2x.png", 256),
+    (b"ic08", "icon_256x256.png", 256),
+    (b"ic14", "icon_256x256@2x.png", 512),
+    (b"ic09", "icon_512x512.png", 512),
+    (b"ic10", "icon_512x512@2x.png", 1024),
+)
 
+# Decode both the current run's inputs and the finished container with ImageIO.
+# Comparing premultiplied RGBA handles different compression and frame order.
+SWIFT_VERIFY_SRC = r'''
+import Foundation
+import ImageIO
+import CoreGraphics
+
+func fail(_ msg: String) -> Never {
+    fputs("Invalid icon: \(msg)\n", stderr)
+    exit(1)
+}
+func open(_ path: String, _ type: String, _ count: Int) -> CGImageSource {
+    let url = URL(fileURLWithPath: path)
+    guard let source = CGImageSourceCreateWithURL(url as CFURL, nil),
+          CGImageSourceGetType(source) as String? == type,
+          CGImageSourceGetCount(source) == count else { fail(path) }
+    return source
+}
+func decode(_ source: CGImageSource, _ i: Int) -> CGImage {
+    guard let image = CGImageSourceCreateImageAtIndex(source, i,
+        [kCGImageSourceShouldCacheImmediately: true] as CFDictionary),
+          CGImageSourceGetStatusAtIndex(source, i) == .statusComplete,
+          image.width == image.height, image.bitsPerComponent == 8,
+          [.first, .last, .premultipliedFirst, .premultipliedLast].contains(image.alphaInfo)
+        else { fail("frame \(i)") }
+    return image
+}
+func pixels(_ image: CGImage) -> Data {
+    let n = image.width
+    guard let ctx = CGContext(data: nil, width: n, height: n,
+        bitsPerComponent: 8, bytesPerRow: 4 * n, space: CGColorSpace(name: CGColorSpace.sRGB)!,
+        bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue), let data = ctx.data
+        else { fail("image context") }
+    ctx.draw(image, in: CGRect(x: 0, y: 0, width: n, height: n))
+    let rgba = Data(bytes: data, count: 4 * n * n)
+    guard rgba[3] == 0 && rgba[4 * (n / 2 * n + n / 2) + 3] == 255 else { fail("alpha \(n)") }
+    return rgba
+}
+let args = CommandLine.arguments
+let count = (args.count - 2) / 2
+let icns = open(args[1], "com.apple.icns", count)
+var expected: [Int: [Data]] = [:]
+for i in 0..<count {
+    let path = args[2 + 2 * i]
+    let png = decode(open(path, "public.png", 1), 0)
+    guard png.width == Int(args[3 + 2 * i]) else { fail(path) }
+    expected[png.width, default: []].append(pixels(png))
+}
+for i in 0..<count {
+    let frame = decode(icns, i)
+    guard let match = expected[frame.width]?.firstIndex(of: pixels(frame))
+        else { fail("unexpected or modified ICNS frame \(i) (\(frame.width) px)") }
+    expected[frame.width]?.remove(at: match)
+}
+'''
+
+
+def png_icns(iconset: pathlib.Path) -> bytes:
+    """Wrap the current RGBA PNGs losslessly in standard big-endian ICNS elements."""
+    def block(tag: bytes, data: bytes) -> bytes:
+        return struct.pack(">4sI", tag, 8 + len(data)) + data
+
+    elements = []
+    for tag, name, size in ICON_SLOTS:
+        data = (iconset / name).read_bytes()
+        header = struct.pack(">8sI4sIIBB", b"\x89PNG\r\n\x1a\n", 13, b"IHDR", size, size, 8, 6)
+        if not data.startswith(header):
+            raise RuntimeError(f"Expected an 8-bit RGBA PNG of {size}x{size}: {name}")
+        elements.append(block(tag, data))
+    return block(b"icns", b"".join(elements))
+
+
+def main() -> None:
     root = pathlib.Path(__file__).resolve().parent.parent
     build_dir = root / "build"
-    build_dir.mkdir(parents=True, exist_ok=True)
-    master_png = build_dir / "icon_1024.png"
     icns_out = build_dir / "AppIcon.icns"
 
     with tempfile.TemporaryDirectory(prefix="butian_icon_") as td:
         td_path = pathlib.Path(td)
         swift_path = td_path / "gen_icon.swift"
         swift_path.write_text(SWIFT_ICON_SRC, encoding="utf-8")
-
         tmp_master = td_path / "icon_1024.png"
         subprocess.run(["swift", str(swift_path), str(tmp_master)], check=True)
-        shutil.copy2(tmp_master, master_png)
 
-        # Build iconset strictly inside a clean temp directory so .DS_Store / AppleDouble / stale files
-        # on external volumes can NEVER trigger `iconutil: Invalid Iconset`.
         iconset = td_path / "AppIcon.iconset"
-        iconset.mkdir(parents=True, exist_ok=True)
-
-        sizes = [
-            ("icon_16x16.png", 16),
-            ("icon_16x16@2x.png", 32),
-            ("icon_32x32.png", 32),
-            ("icon_32x32@2x.png", 64),
-            ("icon_128x128.png", 128),
-            ("icon_128x128@2x.png", 256),
-            ("icon_256x256.png", 256),
-            ("icon_256x256@2x.png", 512),
-            ("icon_512x512.png", 512),
-            ("icon_512x512@2x.png", 1024),
-        ]
-        for name, sz in sizes:
+        iconset.mkdir()
+        verify_args = []
+        for _, name, size in ICON_SLOTS:
             dest = iconset / name
             subprocess.run(
-                ["sips", "-s", "format", "png", "-z", str(sz), str(sz), str(tmp_master), "--out", str(dest)],
+                ["sips", "-s", "format", "png", "-z", str(size), str(size), str(tmp_master), "--out", str(dest)],
                 check=True,
                 stdout=subprocess.DEVNULL,
-                stderr=subprocess.PIPE,
             )
-            if not dest.is_file() or dest.stat().st_size == 0:
-                raise RuntimeError(f"Failed to generate icon PNG: {name}")
+            verify_args.extend([str(dest), str(size)])
 
         tmp_icns = td_path / "AppIcon.icns"
-        res = subprocess.run(
+        result = subprocess.run(
             ["iconutil", "-c", "icns", str(iconset), "-o", str(tmp_icns)],
-            capture_output=True,
-            text=True,
+            capture_output=True, text=True,
         )
-        if res.returncode != 0 or not tmp_icns.is_file() or tmp_icns.stat().st_size == 0:
-            raise RuntimeError(f"iconutil failed (code {res.returncode}): {res.stderr.strip() or res.stdout.strip()}")
+        if result.returncode != 0:
+            reason = result.stderr.strip() or result.stdout.strip()
+            print(f"iconutil failed ({result.returncode}): {reason}\nTrying lossless PNG ICNS packaging.", file=sys.stderr)
+            tmp_icns.write_bytes(png_icns(iconset))
 
-        shutil.copy2(tmp_icns, icns_out)
-        # Keep build/AppIcon.iconset cleanly refreshed if present
+        # Neither packaging path can publish a partial, opaque or unreadable icon.
+        verifier = td_path / "verify_icon.swift"
+        verifier.write_text(SWIFT_VERIFY_SRC, encoding="utf-8")
+        subprocess.run(["swift", str(verifier), str(tmp_icns), *verify_args], check=True)
+
+        build_dir.mkdir(parents=True, exist_ok=True)
+        shutil.copy2(tmp_master, build_dir / "icon_1024.png")
         out_iconset = build_dir / "AppIcon.iconset"
         if out_iconset.exists():
-            shutil.rmtree(out_iconset, ignore_errors=True)
+            shutil.rmtree(out_iconset)
         shutil.copytree(iconset, out_iconset)
+        shutil.copy2(tmp_icns, icns_out)
 
-    print(f"Generated {icns_out} ({icns_out.stat().st_size} bytes)")
+    print(f"Generated {icns_out} ({icns_out.stat().st_size} bytes, {len(ICON_SLOTS)} verified frames)")
 
 
 if __name__ == "__main__":

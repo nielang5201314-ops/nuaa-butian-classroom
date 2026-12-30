@@ -59,6 +59,20 @@ export class AuthRequiredError extends Error {
   }
 }
 
+export class ForbiddenError extends Error {
+  constructor(message = '当前账号无权访问此资源 (403)') {
+    super(message);
+    this.name = 'ForbiddenError';
+  }
+}
+
+export class InvalidResponseError extends Error {
+  constructor(message = '服务器响应格式异常') {
+    super(message);
+    this.name = 'InvalidResponseError';
+  }
+}
+
 export class NetworkUnavailableError extends Error {
   constructor(message = '当前无法连接校园网或服务器') {
     super(message);
@@ -103,9 +117,56 @@ export const DEFAULT_PREFS: AppPrefs = {
 
 // Lightweight 10-minute in-memory API cache for instant lecture switching
 const sessionCache = new Map<string, { expires: number; value: unknown }>();
+let sessionCacheEpoch = 0;
+let activeAccount: { userId: string; sessionId: string } | null = null;
+let bindingQueue = Promise.resolve();
 const CACHE_TTL_MS = 10 * 60 * 1000;
 
+export function getLocalAuthToken(): string {
+  if (typeof window === 'undefined') return '';
+  const tok = (window as unknown as { __feitianLocalToken?: unknown }).__feitianLocalToken;
+  return typeof tok === 'string' ? tok.trim() : '';
+}
+
+export function decorateLocalMediaUrl(rawUrl: string): string {
+  if (!rawUrl) return '';
+  const hashIdx = rawUrl.indexOf('#');
+  const hash = hashIdx >= 0 ? rawUrl.slice(hashIdx) : '';
+  const noHash = hashIdx >= 0 ? rawUrl.slice(0, hashIdx) : rawUrl;
+  const qIdx = noHash.indexOf('?');
+  const path = qIdx >= 0 ? noHash.slice(0, qIdx) : noHash;
+  const query = qIdx >= 0 ? noHash.slice(qIdx + 1) : '';
+
+  const isProxyMedia = path === '/media' || path.startsWith('/media/');
+  const isProtectedLocalAsset =
+    path.startsWith('/local/note-image/') || path.startsWith('/local/offline-video/');
+  if (!isProxyMedia && !isProtectedLocalAsset) return rawUrl;
+
+  const params = new URLSearchParams(query);
+  let changed = false;
+  const tok = getLocalAuthToken();
+  if (tok && params.get('token') !== tok) {
+    params.set('token', tok);
+    changed = true;
+  }
+  if (isProtectedLocalAsset && activeAccount) {
+    if (!params.get('account')) {
+      params.set('account', activeAccount.userId);
+      changed = true;
+    }
+    if (!params.get('session')) {
+      params.set('session', activeAccount.sessionId);
+      changed = true;
+    }
+  }
+  if (!changed) return rawUrl;
+  const qs = params.toString();
+  return `${path}${qs ? `?${qs}` : ''}${hash}`;
+}
+
 export function clearSessionCache(): void {
+  activeAccount = null;
+  sessionCacheEpoch += 1;
   sessionCache.clear();
 }
 
@@ -119,16 +180,22 @@ function getCached<T>(key: string): T | undefined {
   return entry.value as T;
 }
 
-function setCached(key: string, value: unknown): void {
+function setCached(key: string, value: unknown, epoch: number): void {
+  if (epoch !== sessionCacheEpoch) return;
   sessionCache.set(key, { expires: Date.now() + CACHE_TTL_MS, value });
 }
 
 function unwrapPayload<T>(raw: unknown): T | null {
   if (raw == null || typeof raw !== 'object') return raw as T;
   const obj = raw as Record<string, unknown>;
-  // Some NUAA endpoints wrap errors as HTTP 200 with { status: 500, message: "暂无数据" }
-  if (typeof obj.status === 'number' && obj.status >= 400) {
-    return null;
+  // The campus API sometimes wraps errors and "no data" in HTTP 200.
+  const code = Number(obj.status ?? obj.code);
+  const message = String(obj.message ?? obj.msg ?? '').trim();
+  if (code === 401) throw new AuthRequiredError(message || undefined);
+  if (code === 403) throw new ForbiddenError(message || undefined);
+  if (code >= 400 && code < 600) {
+    if (code === 500 && message === '暂无数据') return null;
+    throw new InvalidResponseError(message || `服务返回错误 (${code})`);
   }
   if ('data' in obj && obj.data !== undefined) {
     return obj.data as T;
@@ -136,19 +203,44 @@ function unwrapPayload<T>(raw: unknown): T | null {
   return raw as T;
 }
 
-async function fetchJson<T>(url: string, init?: RequestInit): Promise<T> {
+function localFetch(url: string, init: RequestInit, expectedAccountId?: string | null): Promise<Response> {
+  const headers = new Headers(init.headers);
+  const tok = getLocalAuthToken();
+  if (tok) {
+    headers.set('X-Feitian-Token', tok);
+  }
+  if (url !== '/local/account' && expectedAccountId !== null) {
+    if (expectedAccountId && expectedAccountId !== activeAccount?.userId) {
+      return Promise.reject(new LocalStorageError('账号已切换', 409, 'account_mismatch'));
+    }
+    if (activeAccount) {
+      headers.set('X-Feitian-Account', activeAccount.userId);
+      headers.set('X-Feitian-Session', activeAccount.sessionId);
+    }
+  }
+  return fetch(url, { ...init, headers });
+}
+
+async function fetchJson<T>(url: string, init?: RequestInit, expectedAccountId?: string | null): Promise<T> {
+  const isLocal = url.startsWith('/local/');
+  const needsLocalToken = isLocal || url.startsWith('/api/') || url === '/api' || url.startsWith('/media');
   let res: Response;
   try {
-    res = await fetch(url, {
+    const tok = needsLocalToken ? getLocalAuthToken() : '';
+    const options: RequestInit = {
+      ...init,
       credentials: 'same-origin',
       headers: {
         Accept: 'application/json',
         ...(init?.body ? { 'Content-Type': 'application/json' } : {}),
+        ...(tok ? { 'X-Feitian-Token': tok } : {}),
         ...(init?.headers ?? {}),
       },
-      ...init,
-    });
+    };
+    res = await (isLocal ? localFetch(url, options, expectedAccountId) : fetch(url, options));
   } catch (err) {
+    if (err instanceof LocalStorageError) throw err;
+    if (isLocal) throw new LocalStorageError('本地服务连接失败');
     throw new NetworkUnavailableError(err instanceof Error ? err.message : '网络请求失败');
   }
 
@@ -156,7 +248,19 @@ async function fetchJson<T>(url: string, init?: RequestInit): Promise<T> {
     throw new AuthRequiredError();
   }
 
-  if (res.status === 502 || res.status === 503 || res.status === 504) {
+  if (res.status === 403 && !isLocal) {
+    const txt = await res.text().catch(() => '');
+    let msg = '当前账号无权访问该资源 (403)';
+    try {
+      const parsed = JSON.parse(txt) as { error?: string; message?: string };
+      if (parsed.error || parsed.message) msg = parsed.error || parsed.message || msg;
+    } catch {
+      // ignore
+    }
+    throw new ForbiddenError(msg);
+  }
+
+  if (!isLocal && (res.status === 502 || res.status === 503 || res.status === 504)) {
     const txt = await res.text().catch(() => '');
     let msg = `服务器暂时不可达 (${res.status})`;
     try {
@@ -179,7 +283,7 @@ async function fetchJson<T>(url: string, init?: RequestInit): Promise<T> {
     } catch {
       // ignore
     }
-    if (url.startsWith('/local/')) {
+    if (isLocal) {
       throw new LocalStorageError(msg, res.status, code);
     }
     throw new Error(msg);
@@ -187,13 +291,19 @@ async function fetchJson<T>(url: string, init?: RequestInit): Promise<T> {
 
   const text = await res.text();
   if (!text) return {} as T;
-  return JSON.parse(text) as T;
+  try {
+    return JSON.parse(text) as T;
+  } catch {
+    throw new InvalidResponseError('服务器返回的 JSON 数据已损坏');
+  }
 }
 
 function rewriteMediaUrl(rawUrl: string): string {
   if (!rawUrl) return '';
-  if (rawUrl.startsWith('/media?') || rawUrl.startsWith('/local/')) return rawUrl;
-  return `/media?url=${encodeURIComponent(rawUrl)}`;
+  if (rawUrl.startsWith('/media?') || rawUrl.startsWith('/local/')) {
+    return decorateLocalMediaUrl(rawUrl);
+  }
+  return decorateLocalMediaUrl(`/media?url=${encodeURIComponent(rawUrl)}`);
 }
 
 // =========================================================================
@@ -285,10 +395,16 @@ export async function getCourseList(
   });
 }
 
-export async function getAllTermsCourseList(
+export interface AllTermsCourseResult {
+  courses: CourseItem[];
+  succeededTerms: TermInfo[];
+  failedTerms: Array<{ term: TermInfo; error: string }>;
+}
+
+export async function getAllTermsCourseListDetailed(
   terms: TermInfo[],
   progressMap: Record<string, WatchProgressEntry>
-): Promise<CourseItem[]> {
+): Promise<AllTermsCourseResult> {
   const realTerms = terms
     .filter((t) => t.id && t.id !== 'ALL')
     .sort((a, b) => {
@@ -296,23 +412,42 @@ export async function getAllTermsCourseList(
       if (yearCmp !== 0) return yearCmp;
       return (b.acteTerm || 0) - (a.acteTerm || 0);
     });
-  if (!realTerms.length) return [];
+  if (!realTerms.length) return { courses: [], succeededTerms: [], failedTerms: [] };
 
-  const settled = await Promise.allSettled(
-    realTerms.map((t) => getCourseList(t.id, progressMap))
-  );
+  const settled = await Promise.all(realTerms.map(async term => {
+    try {
+      return { term, courses: await getCourseList(term.id, progressMap) };
+    } catch (err) {
+      if (err instanceof AuthRequiredError) throw err;
+      return { term, error: err instanceof Error ? err.message : '请求失败' };
+    }
+  }));
 
   const seen = new Set<string>();
   const merged: CourseItem[] = [];
-  for (const res of settled) {
-    if (res.status !== 'fulfilled') continue;
-    for (const course of res.value) {
+  const succeededTerms: TermInfo[] = [];
+  const failedTerms: Array<{ term: TermInfo; error: string }> = [];
+  settled.forEach(({ term, courses, error }) => {
+    if (!courses) {
+      failedTerms.push({ term, error: error || '请求失败' });
+      return;
+    }
+    succeededTerms.push(term);
+    for (const course of courses) {
       if (!course.teclId || seen.has(course.teclId)) continue;
       seen.add(course.teclId);
       merged.push(course);
     }
-  }
-  return merged;
+  });
+  return { courses: merged, succeededTerms, failedTerms };
+}
+
+export async function getAllTermsCourseList(
+  terms: TermInfo[],
+  progressMap: Record<string, WatchProgressEntry>
+): Promise<CourseItem[]> {
+  const res = await getAllTermsCourseListDetailed(terms, progressMap);
+  return res.courses;
 }
 
 export async function getRecentWatchRecords(): Promise<WatchProgressEntry[]> {
@@ -373,6 +508,7 @@ export async function getLectures(teclId: string): Promise<LectureItem[]> {
   const cacheKey = `lectures:${teclId}`;
   const cached = getCached<LectureItem[]>(cacheKey);
   if (cached) return cached;
+  const epoch = sessionCacheEpoch;
 
   const params = new URLSearchParams({
     'page.pageIndex': '1',
@@ -421,7 +557,7 @@ export async function getLectures(teclId: string): Promise<LectureItem[]> {
       hasPpt: Number(r.coursePptSliceStatus ?? 0) > 0,
     };
   });
-  setCached(cacheKey, result);
+  setCached(cacheKey, result, epoch);
   return result;
 }
 
@@ -429,6 +565,7 @@ export async function getVodDetail(courId: string, fallbackTeacher = ''): Promis
   const cacheKey = `vod:${courId}`;
   const cached = getCached<VodDetail>(cacheKey);
   if (cached) return cached;
+  const epoch = sessionCacheEpoch;
 
   const raw = await fetchJson<unknown>(`/api/v1/course_vod_urls_new?courseId=${encodeURIComponent(courId)}`);
   const d = unwrapPayload<Record<string, unknown>>(raw);
@@ -491,7 +628,7 @@ export async function getVodDetail(courId: string, fallbackTeacher = ''): Promis
     hasAiTranscript: Boolean(d.coureseTransferFlag ?? d.courTransferFlag),
     streams,
   };
-  setCached(cacheKey, result);
+  setCached(cacheKey, result, epoch);
   return result;
 }
 
@@ -510,6 +647,7 @@ export async function fetchTranscriptDataResult(courId: string): Promise<ApiResu
   const cacheKey = `trdata:${courId}`;
   const cached = getCached<TranscriptData>(cacheKey);
   if (cached) return { ok: true, data: cached };
+  const epoch = sessionCacheEpoch;
   try {
     const raw = await fetchJson<unknown>(
       `/api/v1/course/ai/translate/${encodeURIComponent(courId)}?useOriginal=true`
@@ -531,7 +669,7 @@ export async function fetchTranscriptDataResult(courId: string): Promise<ApiResu
       paragraphs: paragraphs.length > 0 ? paragraphs : rawCues,
       cues: rawCues.length > 0 ? rawCues : paragraphs,
     };
-    setCached(cacheKey, result);
+    setCached(cacheKey, result, epoch);
     return { ok: true, data: result };
   } catch (err) {
     if (err instanceof AuthRequiredError) {
@@ -555,6 +693,7 @@ export async function getHeatmap(courId: string): Promise<HeatmapPoint[]> {
   const cacheKey = `hm:${courId}`;
   const cached = getCached<HeatmapPoint[]>(cacheKey);
   if (cached) return cached;
+  const epoch = sessionCacheEpoch;
   try {
     const raw = await fetchJson<unknown>('/api/v1/data/getHeatmap', {
       method: 'POST',
@@ -571,7 +710,7 @@ export async function getHeatmap(courId: string): Promise<HeatmapPoint[]> {
         norm: Math.min(1, count / maxCount),
       };
     });
-    setCached(cacheKey, result);
+    setCached(cacheKey, result, epoch);
     return result;
   } catch {
     return [];
@@ -801,12 +940,13 @@ export async function fetchAiSummaryResult(courId: string): Promise<ApiResult<Su
   const cacheKey = `sum:${courId}`;
   const cached = getCached<SummarySection[]>(cacheKey);
   if (cached) return { ok: true, data: cached };
+  const epoch = sessionCacheEpoch;
   try {
     const raw = await fetchJson<unknown>(`/api/v1/course/ai/textSummary/${encodeURIComponent(courId)}`);
     const d = unwrapPayload<unknown>(raw);
     if (!d) return { ok: true, data: [] };
     const result = extractSummarySections(d);
-    setCached(cacheKey, result);
+    setCached(cacheKey, result, epoch);
     return { ok: true, data: result };
   } catch (err) {
     if (err instanceof AuthRequiredError) {
@@ -825,8 +965,10 @@ export async function getCourseware(courId: string): Promise<CoursewareFile[]> {
   const files: CoursewareFile[] = [];
   // Check AI PPT PDF availability (safe probe via JSON metadata)
   try {
+    const tok = getLocalAuthToken();
     const res = await fetch(`/api/v1/course/ai/ppt/download/pdf?courseId=${encodeURIComponent(courId)}`, {
       method: 'HEAD',
+      ...(tok ? { headers: { 'X-Feitian-Token': tok } } : {}),
     });
     const ct = res.headers.get('content-type') || '';
     if (res.ok && ct.includes('pdf')) {
@@ -862,9 +1004,13 @@ export async function getCourseware(courId: string): Promise<CoursewareFile[]> {
 
 export async function sendKeepAlive(courId: string): Promise<void> {
   try {
+    const tok = getLocalAuthToken();
     await fetch('/api/v1/vod/keepAlive', {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+      headers: {
+        'Content-Type': 'application/json',
+        ...(tok ? { 'X-Feitian-Token': tok } : {}),
+      },
       body: JSON.stringify({ courseId: courId }),
     });
   } catch {
@@ -878,30 +1024,78 @@ export async function sendKeepAlive(courId: string): Promise<void> {
 
 export async function getNativeAccountState(): Promise<NativeAccountState | null> {
   try {
+    await bindingQueue;
     return await fetchJson<NativeAccountState>('/local/account');
   } catch {
     return null;
   }
 }
 
-export async function setNativeAccount(payload: {
+interface AccountBinding {
   userId: string | null;
   userName?: string;
   orgaName?: string;
   persistLastActive?: boolean;
   clearLastActive?: boolean;
-}): Promise<NativeAccountState | null> {
+}
+
+// Serialize changes to the process-wide native binding. A late response must
+// never install a previous account or revive a cancelled frontend session.
+export function setNativeAccount(payload: AccountBinding): Promise<NativeAccountState> {
+  const epoch = sessionCacheEpoch;
+  const checkCurrent = () => {
+    if (epoch !== sessionCacheEpoch) throw new LocalStorageError('账号已切换', 409, 'account_mismatch');
+  };
+  const operation = bindingQueue.then(async () => {
+    checkCurrent();
+    activeAccount = null;
+    const state = await bindAccount(payload);
+    checkCurrent();
+    if (state.activeUserId && state.sessionId) activeAccount = { userId: state.activeUserId, sessionId: state.sessionId };
+    return state;
+  });
+  bindingQueue = operation.then(() => {}, () => {});
+  return operation;
+}
+
+async function bindAccount(payload: AccountBinding): Promise<NativeAccountState> {
   try {
-    return await fetchJson<NativeAccountState>('/local/account', {
+    const state = await fetchJson<NativeAccountState>('/local/account', {
       method: 'POST',
       body: JSON.stringify(payload),
     });
-  } catch {
-    return null;
+    const expected = payload.userId && payload.userId.trim() ? payload.userId.trim() : null;
+    if (state?.activeUserId !== expected || typeof state.sessionId !== 'string' || !state.sessionId.trim()) {
+      throw new LocalStorageError('原生账号绑定结果不一致', 409, 'account_mismatch');
+    }
+    return state;
+  } catch (err) {
+    if (isNativeHost() || (err instanceof LocalStorageError && err.errorCode === 'account_mismatch')) {
+      throw new LocalStorageError('本地账号切换失败，请重试');
+    }
+    // Pure browser Vite dev fallback (no local native server)
+    const fallback: NativeAccountState = {
+      activeUserId: payload.userId,
+      sessionId: 'preview',
+      lastActiveAccount: payload.clearLastActive
+        ? null
+        : payload.userId && payload.persistLastActive
+          ? { id: payload.userId, userName: payload.userName || '', orgaName: payload.orgaName || '' }
+          : null,
+      knownAccounts: [],
+      legacyData: {
+        hasUnclaimed: false,
+        notesCount: 0,
+        offlineCount: 0,
+        searchIndexCount: 0,
+        hasLearningPrefs: false,
+      },
+    };
+    return fallback;
   }
 }
 
-export async function claimLegacyData(): Promise<{ claimed: boolean; backupDir?: string; legacyData?: NativeAccountState['legacyData'] }> {
+export async function claimLegacyData(): Promise<{ claimed: boolean; backupDir?: string; legacyData?: NativeAccountState['legacyData']; failedItems?: string[] }> {
   return await fetchJson('/local/legacy-data/claim', { method: 'POST' });
 }
 
@@ -912,6 +1106,31 @@ export async function dismissLegacyData(): Promise<boolean> {
   } catch {
     return false;
   }
+}
+
+const sharedPrefKeys = ['theme', 'defaultSpeed', 'subtitleEnabled', 'sidebarOpen', 'layoutMode',
+  'videoFit', 'enhanceLevel', 'audioEnhance', 'onboardingCompleted'] as const;
+
+function sharedPreferences(prefs: Partial<AppPrefs>): Partial<AppPrefs> {
+  return Object.fromEntries(sharedPrefKeys.filter(key => prefs[key] !== undefined).map(key => [key, prefs[key]]));
+}
+
+export async function loadSharedPrefs(): Promise<AppPrefs> {
+  let prefs: Partial<AppPrefs> = {};
+  try {
+    prefs = await fetchJson<Partial<AppPrefs>>('/local/prefs?sharedOnly=1', undefined, null);
+  } catch (err) {
+    if (isNativeHost()) throw err;
+    try {
+      prefs = JSON.parse(localStorage.getItem('feitian_prefs_v2') || '{}');
+    } catch {
+      // A browser preview may not provide storage.
+    }
+  }
+  return {
+    ...DEFAULT_PREFS, ...sharedPreferences(prefs ?? {}),
+    favorites: [], favoriteLectures: [], courseRemarks: {}, watchProgress: {},
+  };
 }
 
 export async function loadPrefs(): Promise<AppPrefs> {
@@ -943,10 +1162,7 @@ export async function loadPrefs(): Promise<AppPrefs> {
 }
 
 export async function saveSharedPrefs(prefs: Partial<AppPrefs>): Promise<boolean> {
-  const shared: Record<string, unknown> = {};
-  for (const k of ['theme', 'defaultSpeed', 'subtitleEnabled', 'sidebarOpen', 'layoutMode', 'videoFit', 'enhanceLevel', 'audioEnhance', 'onboardingCompleted'] as const) {
-    if (prefs[k] !== undefined) shared[k] = prefs[k];
-  }
+  const shared = sharedPreferences(prefs);
   if (!isNativeHost()) {
     try {
       const saved = localStorage.getItem('feitian_prefs_v2');
@@ -957,7 +1173,7 @@ export async function saveSharedPrefs(prefs: Partial<AppPrefs>): Promise<boolean
     }
   }
   try {
-    const res = await fetch('/local/prefs', {
+    const res = await localFetch('/local/prefs', {
       method: 'PUT',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(shared),
@@ -977,7 +1193,7 @@ export async function savePrefs(prefs: AppPrefs): Promise<boolean> {
     }
   }
   try {
-    const res = await fetch('/local/prefs', {
+    const res = await localFetch('/local/prefs', {
       method: 'PUT',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(prefs),
@@ -1040,13 +1256,18 @@ export async function createNote(
     teclId?: string;
     teacherName?: string;
     imageDataUrl?: string;
-  }
+  },
+  expectedAccountId?: string | null
 ): Promise<LectureNote> {
   try {
-    const data = await fetchJson<{ note: LectureNote }>(`/local/notes/${encodeURIComponent(courId)}`, {
-      method: 'POST',
-      body: JSON.stringify(payload),
-    });
+    const data = await fetchJson<{ note: LectureNote }>(
+      `/local/notes/${encodeURIComponent(courId)}`,
+      {
+        method: 'POST',
+        body: JSON.stringify(payload),
+      },
+      expectedAccountId
+    );
     if (!data.note || !data.note.id) {
       throw new LocalStorageError('笔记保存响应异常', 500, 'invalid_response');
     }
@@ -1075,12 +1296,21 @@ export async function createNote(
   }
 }
 
-export async function updateNote(courId: string, noteId: string, text: string): Promise<boolean> {
+export async function updateNote(
+  courId: string,
+  noteId: string,
+  text: string,
+  expectedAccountId?: string | null
+): Promise<boolean> {
   try {
-    await fetchJson<{ note: LectureNote }>(`/local/notes/${encodeURIComponent(courId)}`, {
-      method: 'PATCH',
-      body: JSON.stringify({ id: noteId, text }),
-    });
+    await fetchJson<{ note: LectureNote }>(
+      `/local/notes/${encodeURIComponent(courId)}`,
+      {
+        method: 'PATCH',
+        body: JSON.stringify({ id: noteId, text }),
+      },
+      expectedAccountId
+    );
     return true;
   } catch (err) {
     if (isNativeHost() || err instanceof LocalStorageError) {
@@ -1097,11 +1327,19 @@ export async function updateNote(courId: string, noteId: string, text: string): 
   }
 }
 
-export async function deleteNote(courId: string, noteId: string): Promise<void> {
+export async function deleteNote(
+  courId: string,
+  noteId: string,
+  expectedAccountId?: string | null
+): Promise<void> {
   try {
-    await fetchJson<{ ok?: boolean }>(`/local/notes/${encodeURIComponent(courId)}?id=${encodeURIComponent(noteId)}`, {
-      method: 'DELETE',
-    });
+    await fetchJson<{ ok?: boolean }>(
+      `/local/notes/${encodeURIComponent(courId)}?id=${encodeURIComponent(noteId)}`,
+      {
+        method: 'DELETE',
+      },
+      expectedAccountId
+    );
   } catch (err) {
     if (isNativeHost() || err instanceof LocalStorageError) {
       throw err instanceof Error ? err : new LocalStorageError('删除笔记失败');
@@ -1118,7 +1356,7 @@ export async function exportTextFile(
   title = '导出字幕文件'
 ): Promise<boolean> {
   try {
-    const res = await fetch('/local/export-text', {
+    const res = await localFetch('/local/export-text', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ filename, content, title }),
@@ -1141,7 +1379,7 @@ export async function exportTextFile(
 
 export async function openOfflineFolder(fileName?: string): Promise<boolean> {
   try {
-    const res = await fetch('/local/offline/open-folder', {
+    const res = await localFetch('/local/offline/open-folder', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(fileName ? { fileName } : {}),
@@ -1160,7 +1398,7 @@ export async function exportMarkdownFile(
   imageNames: string[] = []
 ): Promise<MarkdownExportResult> {
   try {
-    const res = await fetch('/local/export-markdown', {
+    const res = await localFetch('/local/export-markdown', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ filename, content, imageNames }),
@@ -1197,7 +1435,7 @@ export async function exportNotesPdfFile(payload: {
   notes: LectureNote[];
 }): Promise<boolean> {
   try {
-    const res = await fetch('/local/export-pdf', {
+    const res = await localFetch('/local/export-pdf', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(payload),
@@ -1216,7 +1454,7 @@ export async function exportTextBatchFiles(payload: {
   files: Array<{ filename: string; content: string }>;
 }): Promise<number> {
   try {
-    const res = await fetch('/local/export-text-batch', {
+    const res = await localFetch('/local/export-text-batch', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(payload),
@@ -1237,7 +1475,7 @@ export async function exportNotesHtmlFile(payload: {
   notes: LectureNote[];
 }): Promise<boolean> {
   try {
-    const res = await fetch('/local/export-html', {
+    const res = await localFetch('/local/export-html', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(payload),
@@ -1251,52 +1489,70 @@ export async function exportNotesHtmlFile(payload: {
 }
 
 export async function downloadPdfFile(url: string, filename: string): Promise<boolean> {
+  let res: Response;
   try {
-    const res = await fetch('/local/download-pdf', {
+    res = await localFetch('/local/download-pdf', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ url, filename }),
     });
-    if (!res.ok) return false;
-    const d = (await res.json()) as { saved?: boolean };
-    return Boolean(d.saved);
-  } catch {
-    return false;
+  } catch (err) {
+    if (err instanceof LocalStorageError) throw err;
+    throw new LocalStorageError('本地服务连接失败');
   }
+  if (!res.ok) {
+    const txt = await res.text().catch(() => '');
+    let msg = `课件下载失败 (${res.status})`;
+    let code: string | undefined;
+    try {
+      const parsed = JSON.parse(txt) as { error?: string; errorCode?: string };
+      if (parsed.error) msg = parsed.error;
+      if (parsed.errorCode) code = parsed.errorCode;
+    } catch {
+      // ignore
+    }
+    throw new LocalStorageError(msg, res.status, code);
+  }
+  const d = (await res.json()) as { saved?: boolean };
+  return Boolean(d.saved);
 }
 
 export async function getOfflineRecords(): Promise<OfflineRecord[]> {
   try {
     const data = await fetchJson<{ records?: OfflineRecord[] }>('/local/offline');
     return Array.isArray(data.records) ? data.records : [];
-  } catch {
+  } catch (err) {
+    if (isNativeHost() || err instanceof LocalStorageError) throw err;
     return [];
   }
 }
 
-export async function startOfflineDownload(payload: {
-  courId: string;
-  teclId: string;
-  courseName: string;
-  lectureTitle: string;
-  teacherName: string;
-  primaryUrl: string;
-  secondaryUrl?: string;
-  teacherAudioUrl?: string;
-  courBeginTime?: string;
-  durationSec?: number;
-  viewMode: OfflineViewMode;
-  quality: OfflineQuality;
-}): Promise<OfflineRecord | null> {
-  try {
-    const res = await fetchJson<{ record: OfflineRecord }>('/local/offline/download', {
+export async function startOfflineDownload(
+  payload: {
+    courId: string;
+    teclId: string;
+    courseName: string;
+    lectureTitle: string;
+    teacherName: string;
+    primaryUrl: string;
+    secondaryUrl?: string;
+    teacherAudioUrl?: string;
+    courBeginTime?: string;
+    durationSec?: number;
+    viewMode: OfflineViewMode;
+    quality: OfflineQuality;
+  },
+  expectedAccountId?: string | null
+): Promise<OfflineRecord | null> {
+  const res = await fetchJson<{ record: OfflineRecord }>(
+    '/local/offline/download',
+    {
       method: 'POST',
       body: JSON.stringify(payload),
-    });
-    return res.record;
-  } catch {
-    return null;
-  }
+    },
+    expectedAccountId
+  );
+  return res.record;
 }
 
 export async function retryOfflineDownload(courId: string): Promise<OfflineRecord | null> {
@@ -1308,35 +1564,23 @@ export async function retryOfflineDownload(courId: string): Promise<OfflineRecor
 }
 
 export async function pauseOfflineDownload(courId: string): Promise<OfflineRecord | null> {
-  try {
-    const res = await fetchJson<{ record: OfflineRecord }>('/local/offline/pause', {
-      method: 'POST',
-      body: JSON.stringify({ courId }),
-    });
-    return res.record;
-  } catch {
-    return null;
-  }
+  const res = await fetchJson<{ record: OfflineRecord }>('/local/offline/pause', {
+    method: 'POST',
+    body: JSON.stringify({ courId }),
+  });
+  return res.record;
 }
 
 export async function resumeOfflineDownload(courId: string): Promise<OfflineRecord | null> {
-  try {
-    const res = await fetchJson<{ record: OfflineRecord }>('/local/offline/resume', {
-      method: 'POST',
-      body: JSON.stringify({ courId }),
-    });
-    return res.record;
-  } catch {
-    return null;
-  }
+  const res = await fetchJson<{ record: OfflineRecord }>('/local/offline/resume', {
+    method: 'POST',
+    body: JSON.stringify({ courId }),
+  });
+  return res.record;
 }
 
 export async function removeOfflineRecord(courId: string): Promise<void> {
-  try {
-    await fetch(`/local/offline/${encodeURIComponent(courId)}`, { method: 'DELETE' });
-  } catch {
-    // ignore
-  }
+  await fetchJson(`/local/offline/${encodeURIComponent(courId)}`, { method: 'DELETE' });
 }
 
 export async function loadSearchIndex(): Promise<Record<string, CourseKnowledgeIndex>> {
@@ -1374,7 +1618,7 @@ export async function saveCourseSearchIndex(
     }
   }
   try {
-    const res = await fetch(`/local/search-index/${encodeURIComponent(teclId)}`, {
+    const res = await localFetch(`/local/search-index/${encodeURIComponent(teclId)}`, {
       method: 'PUT',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(index),
@@ -1394,7 +1638,7 @@ export async function clearSearchIndex(): Promise<boolean> {
     }
   }
   try {
-    const res = await fetch('/local/search-index', { method: 'DELETE' });
+    const res = await localFetch('/local/search-index', { method: 'DELETE' });
     return res.ok;
   } catch {
     return !isNativeHost();

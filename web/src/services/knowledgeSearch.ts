@@ -13,6 +13,7 @@ export interface IndexedLectureKnowledge {
   courBeginTime: string;
   hasAi: boolean;
   status?: LectureIndexStatus;
+  sourcesChecked?: boolean;
   error?: string;
   summary: Array<{ title: string; content: string; timeSec: number }>;
   transcript: Array<{ timeSec: number; text: string }>;
@@ -314,7 +315,8 @@ export function searchKnowledgeIndex(
 export function computeIndexStats(
   courses: CourseItem[],
   indices: Record<string, CourseKnowledgeIndex>,
-  teclId?: string
+  teclId?: string,
+  opts?: { scopeToCourses?: boolean }
 ): IndexStats {
   const tallyLectures = (idx?: CourseKnowledgeIndex) => {
     let complete = 0;
@@ -350,12 +352,14 @@ export function computeIndexStats(
   let indexedLectures = 0;
   let totalLectures = 0;
   let indexedCourses = 0;
+  let extraCourses = 0;
   let emptyLectures = 0;
   let partialLectures = 0;
   let failedLectures = 0;
   const counted = new Set<string>();
 
   for (const c of courses) {
+    if (!c.teclId || counted.has(c.teclId)) continue;
     counted.add(c.teclId);
     const t = tallyLectures(indices[c.teclId]);
     indexedLectures += t.complete;
@@ -366,25 +370,35 @@ export function computeIndexStats(
     if (t.complete > 0) indexedCourses++;
   }
 
-  for (const [id, idx] of Object.entries(indices)) {
-    if (counted.has(id)) continue;
-    const t = tallyLectures(idx);
-    const allCount = t.complete + t.partial + t.failed;
-    if (allCount > 0) {
-      indexedLectures += t.complete;
-      emptyLectures += t.empty;
-      partialLectures += t.partial;
-      failedLectures += t.failed;
-      totalLectures += allCount;
-      if (t.complete > 0) indexedCourses++;
+  if (!opts?.scopeToCourses) {
+    for (const [id, idx] of Object.entries(indices)) {
+      if (counted.has(id)) continue;
+      const t = tallyLectures(idx);
+      const allCount = t.complete + t.partial + t.failed;
+      if (allCount > 0) {
+        counted.add(id);
+        extraCourses++;
+        indexedLectures += t.complete;
+        emptyLectures += t.empty;
+        partialLectures += t.partial;
+        failedLectures += t.failed;
+        totalLectures += allCount;
+        if (t.complete > 0) indexedCourses++;
+      }
     }
   }
+
+  const totalCourses = opts?.scopeToCourses
+    ? counted.size
+    : counted.size > 0
+      ? counted.size
+      : extraCourses;
 
   return {
     indexedLectures,
     totalLectures,
     indexedCourses,
-    totalCourses: courses.length || indexedCourses,
+    totalCourses,
     emptyLectures,
     partialLectures,
     failedLectures,
@@ -402,6 +416,7 @@ export function upsertLectureInIndex(
     courBeginTime: string;
     hasAi: boolean;
     status?: LectureIndexStatus;
+    sourcesChecked?: boolean;
     error?: string;
   },
   transcript: TranscriptLine[],
@@ -441,6 +456,7 @@ export function upsertLectureInIndex(
     courBeginTime: meta.courBeginTime || prevLec?.courBeginTime || '',
     hasAi: meta.hasAi || mergedSummary.length > 0 || mergedTranscript.length > 0 || Boolean(prevLec?.hasAi),
     status: computedStatus,
+    ...(meta.sourcesChecked ? { sourcesChecked: true } : {}),
     ...(meta.error ? { error: meta.error } : {}),
     summary: mergedSummary,
     transcript: mergedTranscript,

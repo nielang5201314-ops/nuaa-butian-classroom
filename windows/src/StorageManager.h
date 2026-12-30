@@ -1,6 +1,7 @@
 #pragma once
 
 #include <windows.h>
+#include "StorageLogic.h"
 #include <atomic>
 #include <cstdint>
 #include <functional>
@@ -79,34 +80,34 @@ public:
 
     // Account context & legacy migration (P1-01)
     nlohmann::json getAccountState();
-    nlohmann::json setActiveAccount(
+    StorageApiResult setActiveAccount(
         const std::string& userId,
         const std::string& userName,
         const std::string& orgaName,
         bool persistLastActive,
         bool clearLastActive
     );
-    StorageApiResult claimLegacyData();
-    bool dismissLegacyData();
+    StorageApiResult claimLegacyData(const AccountSession& expected);
+    StorageApiResult dismissLegacyData(const AccountSession& expected);
 
     // Prefs & user data
-    std::string readPrefs();
-    StorageApiResult writePrefs(const std::string& data);
-    StorageApiResult readUserData();
-    StorageApiResult writeUserData(const std::string& data);
+    StorageApiResult readPrefs(const AccountSession& expected, bool sharedOnly = false);
+    StorageApiResult writePrefs(const AccountSession& expected, const std::string& data);
+    StorageApiResult readUserData(const AccountSession& expected);
+    StorageApiResult writeUserData(const AccountSession& expected, const std::string& data);
 
     // Search Index
-    std::string readAllSearchIndices();
-    StorageApiResult writeSearchIndex(const std::string& teclId, const std::string& data);
-    StorageApiResult clearAllSearchIndices();
+    StorageApiResult readAllSearchIndices(const AccountSession& expected);
+    StorageApiResult writeSearchIndex(const AccountSession& expected, const std::string& teclId, const std::string& data);
+    StorageApiResult clearAllSearchIndices(const AccountSession& expected);
 
     // Notes (P1-02 strict error handling)
-    StorageApiResult listNotes(const std::string& courId);
-    nlohmann::json listAllNotes();
-    StorageApiResult createNote(const std::string& courId, const nlohmann::json& payload);
-    StorageApiResult updateNote(const std::string& courId, const std::string& noteId, const std::string& text);
-    StorageApiResult deleteNote(const std::string& courId, const std::string& noteId);
-    std::wstring noteImagePath(const std::string& fileName);
+    StorageApiResult listNotes(const AccountSession& expected, const std::string& courId);
+    StorageApiResult listAllNotes(const AccountSession& expected);
+    StorageApiResult createNote(const AccountSession& expected, const std::string& courId, const nlohmann::json& payload);
+    StorageApiResult updateNote(const AccountSession& expected, const std::string& courId, const std::string& noteId, const std::string& text);
+    StorageApiResult deleteNote(const AccountSession& expected, const std::string& courId, const std::string& noteId);
+    bool noteImagePath(const AccountSession& expected, const std::string& fileName, std::wstring& outPath, StorageApiResult& outErr);
 
     // Exports & Dialogs
     bool saveTextFileWithDialog(const std::string& defaultName, const std::string& content, const std::string& title);
@@ -115,36 +116,39 @@ public:
         const std::vector<std::pair<std::string, std::string>>& files,
         const std::string& title
     );
-    nlohmann::json saveMarkdownBundleWithDialog(
+    StorageApiResult saveMarkdownBundleWithDialog(
+        const AccountSession& expected,
         const std::string& defaultName,
         const std::string& content,
         const std::vector<std::string>& imageNames
     );
-    bool exportNotesHTMLWithDialog(
+    StorageApiResult exportNotesHTMLWithDialog(
+        const AccountSession& expected,
         const std::string& defaultName,
         const std::string& courseName,
         const std::string& lectureTitle,
         const std::string& teacherName,
         const nlohmann::json& notes
     );
-    bool exportNotesPDFWithDialog(
+    StorageApiResult exportNotesPDFWithDialog(
+        const AccountSession& expected,
         const std::string& defaultName,
         const std::string& courseName,
         const std::string& lectureTitle,
         const std::string& teacherName,
         const nlohmann::json& notes
     );
-    bool downloadAndSavePDF(const std::string& urlString, const std::string& defaultName);
-    bool openOfflineFolder(const std::string& fileName);
+    StorageApiResult downloadAndSavePDF(const AccountSession& expected, const std::string& urlString, const std::string& defaultName);
+    StorageApiResult openOfflineFolder(const AccountSession& expected, const std::string& fileName);
 
     // Offline Video Downloads
-    std::vector<OfflineRecord> listOffline();
-    StorageApiResult startOfflineDownload(const nlohmann::json& payload);
-    StorageApiResult pauseOffline(const std::string& courId);
-    StorageApiResult resumeOffline(const std::string& courId);
-    StorageApiResult retryOffline(const std::string& courId);
-    StorageApiResult deleteOffline(const std::string& courId);
-    std::wstring offlineVideoPath(const std::string& fileName);
+    StorageApiResult listOffline(const AccountSession& expected);
+    StorageApiResult startOfflineDownload(const AccountSession& expected, const nlohmann::json& payload);
+    StorageApiResult pauseOffline(const AccountSession& expected, const std::string& courId);
+    StorageApiResult resumeOffline(const AccountSession& expected, const std::string& courId);
+    StorageApiResult retryOffline(const AccountSession& expected, const std::string& courId);
+    StorageApiResult deleteOffline(const AccountSession& expected, const std::string& courId);
+    bool offlineVideoPath(const AccountSession& expected, const std::string& fileName, std::wstring& outPath, StorageApiResult& outErr);
 
 private:
     StorageManager();
@@ -174,7 +178,8 @@ private:
         std::atomic<bool> completed{false};
         std::atomic<bool> deleted{false};
         std::atomic<bool> failed{false};
-        std::mutex workerMu; // serializes workers & final file cleanup per job
+        std::shared_ptr<std::mutex> workerMu; // shared across all runs using the same file paths
+        bool fresh = false;
         std::mutex mu;
         bool primaryDone = false;
         bool secondaryDone = false;
@@ -222,7 +227,10 @@ private:
     std::string backupCorruptNotesFileLocked(const std::wstring& path) const;
 
     void loadOfflineIndexLocked(const std::string& userId);
-    void saveOfflineIndexLocked(const std::string& userId) const;
+    bool saveOfflineIndexLocked(const std::string& userId) const;
+    std::map<std::wstring, std::weak_ptr<std::mutex>> workerLocks_;
+    std::shared_ptr<std::mutex> workerLockForLocked(const std::wstring& part);
+    bool currentJobLocked(const std::shared_ptr<JobContext>& ctx, uint64_t runId) const;
     void launchJobWorker(const std::shared_ptr<JobContext>& ctx, uint64_t runId);
     bool downloadFileWithRange(
         const std::shared_ptr<JobContext>& ctx,
@@ -232,14 +240,21 @@ private:
         const std::wstring& partPath,
         std::string& outError
     );
-    void updateOfflineStage(const std::string& courId, const std::string& ownerUserId, const std::string& stage, double progress);
-    void markOfflineError(const std::string& courId, const std::string& ownerUserId, const std::string& message);
+    void updateOfflineStage(const std::shared_ptr<JobContext>& ctx, uint64_t runId, const std::string& stage, double progress);
+    void markOfflineError(const std::shared_ptr<JobContext>& ctx, uint64_t runId, const std::string& message);
 
     bool runOnUiSync(std::function<void()> fn);
     std::wstring showSaveDialog(const std::wstring& defaultName, const std::wstring& title, const std::wstring& filter);
     std::wstring showPickFolderDialog(const std::wstring& title);
     void revealInExplorer(const std::wstring& path);
+    bool resolveExportNotesDirLocked(
+        const AccountSession& expected,
+        bool needsImages,
+        std::wstring& outDir,
+        StorageApiResult& outErr
+    ) const;
     std::string buildNotesHtmlDocument(
+        const std::wstring& notesDir,
         const std::string& courseName,
         const std::string& lectureTitle,
         const std::string& teacherName,
@@ -257,6 +272,9 @@ private:
 
     std::mutex ioMu_;
     std::string activeUserId_;
+    std::string sessionId_;
+    bool legacyDismissed_ = false;
+    StorageApiResult sessionErrorLocked() const;
     std::map<std::string, OfflineRecord> offlineRecords_;
     std::map<std::string, std::shared_ptr<JobContext>> activeJobs_;
 };

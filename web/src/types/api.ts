@@ -173,6 +173,9 @@ export interface LegacyDataSummary {
   hasUnclaimed: boolean;
   claimedBy?: string;
   dismissed?: boolean;
+  canSupplement?: boolean;
+  previousIncomplete?: boolean;
+  failedItems?: string[];
   notesCount: number;
   offlineCount: number;
   searchIndexCount: number;
@@ -187,6 +190,7 @@ export interface NativeAccountInfo {
 }
 
 export interface NativeAccountState {
+  sessionId?: string;
   activeUserId: string | null;
   lastActiveAccount: NativeAccountInfo | null;
   knownAccounts: NativeAccountInfo[];

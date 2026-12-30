@@ -348,6 +348,34 @@ describe('P2-04 knowledge index status & retry tracking', () => {
     expect(stats.failedLectures).toBe(1);
   });
 
+  it('keeps totalCourses >= indexedCourses across terms and supports strict scopeToCourses', () => {
+    const currentTermCourses: CourseItem[] = [
+      { teclId: 't1-c1', latestCourId: 'l1', subjName: '复变函数', teacNames: '张老师', clroName: 'A1', acteId: 't1', courTimes: 10, courPlayCount: 0, hasAiTranscript: true, hasPptSlice: true, coverSeed: 1, updateTime: '', watchedLectures: 0, lastProgressSec: 0, lastDurationSec: 0, lastLectureTitle: '', lastCourId: '' },
+      { teclId: 't1-c2', latestCourId: 'l2', subjName: '线性代数', teacNames: '李老师', clroName: 'A2', acteId: 't1', courTimes: 8, courPlayCount: 0, hasAiTranscript: true, hasPptSlice: true, coverSeed: 2, updateTime: '', watchedLectures: 0, lastProgressSec: 0, lastDurationSec: 0, lastLectureTitle: '', lastCourId: '' },
+    ];
+    const indices: Record<string, CourseKnowledgeIndex> = {};
+    for (const cid of ['t1-c1', 't1-c2', 't0-c1', 't0-c2', 't0-c3']) {
+      upsertLectureInIndex(
+        indices,
+        { teclId: cid, courseName: cid, teacherName: '老师', courId: `${cid}-l1`, lectureTitle: '第1节', courBeginTime: '', hasAi: true, status: 'indexed' },
+        [{ timeSec: 1, bgMs: 1000, edMs: 2000, text: '内容' }],
+        []
+      );
+    }
+
+    const globalStats = computeIndexStats(currentTermCourses, indices);
+    expect(globalStats.indexedCourses).toBe(5);
+    expect(globalStats.totalCourses).toBe(5);
+    expect(globalStats.indexedCourses).toBeLessThanOrEqual(globalStats.totalCourses);
+    expect(globalStats.indexedLectures).toBeLessThanOrEqual(globalStats.totalLectures);
+
+    const scopedStats = computeIndexStats(currentTermCourses, indices, undefined, { scopeToCourses: true });
+    expect(scopedStats.indexedCourses).toBe(2);
+    expect(scopedStats.totalCourses).toBe(2);
+    expect(scopedStats.indexedLectures).toBe(2);
+    expect(scopedStats.totalLectures).toBe(18);
+  });
+
   it('reports network failure and 401 distinctly from empty AI results', async () => {
     g.fetch = vi.fn(async (url: string | URL | Request) => {
       const s = String(url);

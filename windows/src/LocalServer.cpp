@@ -1,13 +1,16 @@
 #include "LocalServer.h"
 #include "Common.h"
 #include "CookieStore.h"
+#include "StorageLogic.h"
 #include "StorageManager.h"
 
 #include <ws2tcpip.h>
 #include <winhttp.h>
+#include <objbase.h>
 #include <nlohmann/json.hpp>
 #include <algorithm>
 #include <cctype>
+#include <cstdio>
 #include <sstream>
 #include <vector>
 
@@ -15,7 +18,47 @@ using json = nlohmann::json;
 
 namespace ft {
 
-LocalServer::LocalServer(std::wstring webRoot) : webRoot_(std::move(webRoot)) {}
+static std::string generateLocalAuthToken() {
+    unsigned char bytes[32]{};
+    GUID g1{};
+    GUID g2{};
+    if (SUCCEEDED(CoCreateGuid(&g1)) && SUCCEEDED(CoCreateGuid(&g2))) {
+        memcpy(bytes, &g1, 16);
+        memcpy(bytes + 16, &g2, 16);
+    } else {
+        // Fallback if COM GUID fails unexpectedly
+        uint64_t seed = GetTickCount64() ^ (static_cast<uint64_t>(GetCurrentProcessId()) << 32);
+        for (size_t i = 0; i < sizeof(bytes); ++i) {
+            seed = seed * 6364136223846793005ULL + 1442695040888963407ULL;
+            bytes[i] = static_cast<unsigned char>((seed >> 33) & 0xFF);
+        }
+    }
+    char hex[65]{};
+    for (size_t i = 0; i < sizeof(bytes); ++i) {
+        std::snprintf(hex + i * 2, 3, "%02x", bytes[i]);
+    }
+    return std::string(hex, 64);
+}
+
+LocalServer::LocalServer(std::wstring webRoot)
+    : webRoot_(std::move(webRoot)), authToken_(generateLocalAuthToken()) {}
+
+bool LocalServer::isAuthorized(const HttpRequest& req, const std::string& query, bool allowQueryToken) const {
+    if (auto it = req.headers.find("x-feitian-token"); it != req.headers.end()) {
+        if (timingSafeTokenEquals(authToken_, trimAscii(it->second))) return true;
+    }
+    if (auto it = req.headers.find("authorization"); it != req.headers.end()) {
+        std::string trimmed = trimAscii(it->second);
+        if (trimmed.size() > 7 && toLowerAscii(trimmed.substr(0, 7)) == "bearer ") {
+            if (timingSafeTokenEquals(authToken_, trimAscii(trimmed.substr(7)))) return true;
+        }
+    }
+    if (allowQueryToken) {
+        std::string qTok = urlDecode(queryParam(query, "token"));
+        if (timingSafeTokenEquals(authToken_, qTok)) return true;
+    }
+    return false;
+}
 
 LocalServer::~LocalServer() {
     stop();
@@ -104,23 +147,40 @@ void LocalServer::acceptLoop() {
 void LocalServer::handleClient(SOCKET s) {
     HttpRequest req;
     if (readHttpRequest(s, req)) {
-        std::string path = req.target;
-        std::string query;
-        size_t qpos = req.target.find('?');
-        if (qpos != std::string::npos) {
-            path = req.target.substr(0, qpos);
-            query = req.target.substr(qpos + 1);
-        }
         bool isHead = (req.method == "HEAD");
-
-        if (path == "/api" || path.rfind("/api/", 0) == 0) {
-            handleApiProxy(s, req, path, query);
-        } else if (path == "/media") {
-            handleMediaStream(s, req, query);
-        } else if (path.rfind("/local/", 0) == 0) {
-            handleLocalApi(s, req, path, query);
+        if (req.payloadTooLarge) {
+            sendJson(s, 413, R"({"error":"请求体超过 32 MB 上限","errorCode":"payload_too_large"})", isHead);
         } else {
-            handleStatic(s, path, isHead);
+            std::string path = req.target;
+            std::string query;
+            size_t qpos = req.target.find('?');
+            if (qpos != std::string::npos) {
+                path = req.target.substr(0, qpos);
+                query = req.target.substr(qpos + 1);
+            }
+
+            if (path == "/api" || path.rfind("/api/", 0) == 0) {
+                if (!isAuthorized(req, query, false)) {
+                    sendJson(s, 403, R"({"error":"未授权的本地请求","errorCode":"unauthorized_local"})", isHead);
+                } else {
+                    handleApiProxy(s, req, path, query);
+                }
+            } else if (path == "/media") {
+                if (!isAuthorized(req, query, true)) {
+                    sendJson(s, 403, R"({"error":"未授权的本地请求","errorCode":"unauthorized_local"})", isHead);
+                } else {
+                    handleMediaStream(s, req, query);
+                }
+            } else if (path.rfind("/local/", 0) == 0) {
+                bool allowQueryToken = path.rfind("/local/note-image/", 0) == 0 || path.rfind("/local/offline-video/", 0) == 0;
+                if (!isAuthorized(req, query, allowQueryToken)) {
+                    sendJson(s, 403, R"({"error":"未授权的本地请求","errorCode":"unauthorized_local"})", isHead);
+                } else {
+                    handleLocalApi(s, req, path, query);
+                }
+            } else {
+                handleStatic(s, path, isHead);
+            }
         }
     }
     shutdown(s, SD_SEND);
@@ -176,21 +236,41 @@ bool LocalServer::readHttpRequest(SOCKET s, HttpRequest& outReq) {
     }
 
     if (auto it = outReq.headers.find("content-length"); it != outReq.headers.end()) {
-        size_t cl = 0;
-        try {
-            cl = std::stoull(it->second);
-        } catch (...) {
-            cl = 0;
+        std::string rawCl = trimAscii(it->second);
+        if (!rawCl.empty()) {
+            bool allDigits = std::all_of(rawCl.begin(), rawCl.end(), [](unsigned char c) { return std::isdigit(c) != 0; });
+            if (allDigits) {
+                size_t cl = 0;
+                try {
+                    cl = static_cast<size_t>(std::stoull(rawCl));
+                } catch (...) {
+                    outReq.payloadTooLarge = true;
+                    outReq.body.clear();
+                    return true;
+                }
+                if (!isBodyLengthAllowed(cl)) {
+                    outReq.payloadTooLarge = true;
+                    outReq.body.clear();
+                    return true;
+                }
+                if (outReq.body.size() > kMaxLocalRequestBodyBytes) {
+                    outReq.payloadTooLarge = true;
+                    outReq.body.clear();
+                    return true;
+                }
+                while (outReq.body.size() < cl) {
+                    int toRecv = static_cast<int>(std::min(sizeof(temp), cl - outReq.body.size()));
+                    int n = recv(s, temp, toRecv, 0);
+                    if (n <= 0) break;
+                    outReq.body.append(temp, static_cast<size_t>(n));
+                }
+                if (outReq.body.size() > cl) outReq.body.resize(cl);
+            }
         }
-        const size_t maxBody = 32 * 1024 * 1024;
-        size_t targetLen = std::min(cl, maxBody);
-        while (outReq.body.size() < targetLen) {
-            int toRecv = static_cast<int>(std::min(sizeof(temp), targetLen - outReq.body.size()));
-            int n = recv(s, temp, toRecv, 0);
-            if (n <= 0) break;
-            outReq.body.append(temp, static_cast<size_t>(n));
-        }
-        if (outReq.body.size() > targetLen) outReq.body.resize(targetLen);
+    }
+    if (!isBodyLengthAllowed(outReq.body.size())) {
+        outReq.payloadTooLarge = true;
+        outReq.body.clear();
     }
 
     return true;
@@ -365,7 +445,8 @@ static void sendStorageResult(SOCKET s, const StorageApiResult& res, std::functi
     if (res.ok) {
         sendJsonFn(s, res.statusCode, res.body.dump(), false);
     } else {
-        json err = {{"error", res.errorMessage.empty() ? "操作失败" : res.errorMessage}};
+        json err = res.body.is_object() ? res.body : json::object();
+        err["error"] = res.errorMessage.empty() ? "操作失败" : res.errorMessage;
         if (!res.errorCode.empty()) err["errorCode"] = res.errorCode;
         sendJsonFn(s, res.statusCode, err.dump(), false);
     }
@@ -375,6 +456,11 @@ void LocalServer::handleLocalApi(SOCKET s, const HttpRequest& req, const std::st
     auto& store = StorageManager::shared();
     const std::string& method = req.method;
     bool isHead = (method == "HEAD");
+    auto header = [&](const std::string& key) {
+        auto it = req.headers.find(key);
+        return it != req.headers.end() ? it->second : std::string();
+    };
+    AccountSession expected{header("x-feitian-account"), header("x-feitian-session")};
     auto replyResult = [&](const StorageApiResult& r) {
         sendStorageResult(s, r, [this](SOCKET sock, int st, const std::string& js, bool ih) {
             sendJson(sock, st, js, ih);
@@ -394,7 +480,7 @@ void LocalServer::handleLocalApi(SOCKET s, const HttpRequest& req, const std::st
                 std::string orgaName = obj.value("orgaName", "");
                 bool persistLastActive = obj.value("persistLastActive", !userId.empty());
                 bool clearLastActive = obj.value("clearLastActive", false);
-                sendJson(s, 200, store.setActiveAccount(userId, userName, orgaName, persistLastActive, clearLastActive).dump());
+                replyResult(store.setActiveAccount(userId, userName, orgaName, persistLastActive, clearLastActive));
             } catch (...) {
                 sendJson(s, 400, R"({"error":"invalid json"})");
             }
@@ -403,66 +489,65 @@ void LocalServer::handleLocalApi(SOCKET s, const HttpRequest& req, const std::st
     }
 
     if (path == "/local/legacy-data/claim" && method == "POST") {
-        replyResult(store.claimLegacyData());
+        replyResult(store.claimLegacyData(expected));
         return;
     }
     if (path == "/local/legacy-data/dismiss" && method == "POST") {
-        bool ok = store.dismissLegacyData();
-        sendJson(s, ok ? 200 : 500, json({{"ok", ok}}).dump());
+        replyResult(store.dismissLegacyData(expected));
         return;
     }
 
     if (path == "/local/user-data") {
         if (method == "GET") {
-            replyResult(store.readUserData());
+            replyResult(store.readUserData(expected));
             return;
         }
         if (method == "PUT" || method == "POST") {
-            replyResult(store.writeUserData(req.body));
+            replyResult(store.writeUserData(expected, req.body));
             return;
         }
     }
 
     if (path == "/local/prefs") {
         if (method == "GET") {
-            sendRaw(s, 200, "application/json; charset=utf-8", store.readPrefs());
+            replyResult(store.readPrefs(expected, queryParam(query, "sharedOnly") == "1"));
             return;
         }
         if (method == "PUT" || method == "POST") {
-            replyResult(store.writePrefs(req.body));
+            replyResult(store.writePrefs(expected, req.body));
             return;
         }
     }
 
     if (path == "/local/search-index" && method == "GET") {
-        sendRaw(s, 200, "application/json; charset=utf-8", store.readAllSearchIndices());
+        replyResult(store.readAllSearchIndices(expected));
         return;
     }
     if (path == "/local/search-index" && method == "DELETE") {
-        replyResult(store.clearAllSearchIndices());
+        replyResult(store.clearAllSearchIndices(expected));
         return;
     }
     if (path.rfind("/local/search-index/", 0) == 0 && (method == "PUT" || method == "POST")) {
         std::string teclId = urlDecode(path.substr(std::string("/local/search-index/").size()));
-        replyResult(store.writeSearchIndex(teclId, req.body));
+        replyResult(store.writeSearchIndex(expected, teclId, req.body));
         return;
     }
 
     if (path == "/local/notes" && method == "GET") {
-        sendJson(s, 200, json({{"notes", store.listAllNotes()}}).dump());
+        replyResult(store.listAllNotes(expected));
         return;
     }
 
     if (path.rfind("/local/notes/", 0) == 0) {
         std::string courId = urlDecode(path.substr(std::string("/local/notes/").size()));
         if (method == "GET") {
-            replyResult(store.listNotes(courId));
+            replyResult(store.listNotes(expected, courId));
             return;
         }
         if (method == "POST") {
             try {
                 json payload = json::parse(req.body);
-                replyResult(store.createNote(courId, payload));
+                replyResult(store.createNote(expected, courId, payload));
             } catch (...) {
                 sendJson(s, 400, R"({"error":"invalid json"})");
             }
@@ -473,7 +558,7 @@ void LocalServer::handleLocalApi(SOCKET s, const HttpRequest& req, const std::st
                 json payload = json::parse(req.body);
                 std::string noteId = payload.value("id", "");
                 std::string text = payload.value("text", "");
-                replyResult(store.updateNote(courId, noteId, text));
+                replyResult(store.updateNote(expected, courId, noteId, text));
             } catch (...) {
                 sendJson(s, 400, R"({"error":"invalid json"})");
             }
@@ -481,14 +566,23 @@ void LocalServer::handleLocalApi(SOCKET s, const HttpRequest& req, const std::st
         }
         if (method == "DELETE") {
             std::string noteId = urlDecode(queryParam(query, "id"));
-            replyResult(store.deleteNote(courId, noteId));
+            replyResult(store.deleteNote(expected, courId, noteId));
             return;
         }
     }
 
     if (path.rfind("/local/note-image/", 0) == 0) {
         std::string name = urlDecode(path.substr(std::string("/local/note-image/").size()));
-        std::wstring p = store.noteImagePath(name);
+        AccountSession imgExpected{
+            !expected.userId.empty() ? expected.userId : urlDecode(queryParam(query, "account")),
+            !expected.sessionId.empty() ? expected.sessionId : urlDecode(queryParam(query, "session"))
+        };
+        std::wstring p;
+        StorageApiResult err;
+        if (!store.noteImagePath(imgExpected, name, p, err)) {
+            replyResult(err);
+            return;
+        }
         if (p.empty()) {
             sendJson(s, 404, R"({"error":"not found"})", isHead);
             return;
@@ -540,8 +634,7 @@ void LocalServer::handleLocalApi(SOCKET s, const HttpRequest& req, const std::st
                 if (obj.contains("fileName") && obj["fileName"].is_string()) fileName = obj["fileName"];
             }
         } catch (...) {}
-        bool ok = store.openOfflineFolder(fileName);
-        sendJson(s, 200, json({{"ok", ok}}).dump());
+        replyResult(store.openOfflineFolder(expected, fileName));
         return;
     }
 
@@ -554,9 +647,7 @@ void LocalServer::handleLocalApi(SOCKET s, const HttpRequest& req, const std::st
                     if (x.is_string()) images.push_back(x.get<std::string>());
                 }
             }
-            json result = store.saveMarkdownBundleWithDialog(obj.at("filename"), obj.at("content"), images);
-            bool ok = result.value("saved", false) || result.value("cancelled", false);
-            sendJson(s, ok ? 200 : 500, result.dump());
+            replyResult(store.saveMarkdownBundleWithDialog(expected, obj.at("filename"), obj.at("content"), images));
         } catch (...) {
             sendJson(s, 400, R"({"error":"invalid payload"})");
         }
@@ -566,14 +657,14 @@ void LocalServer::handleLocalApi(SOCKET s, const HttpRequest& req, const std::st
     if (path == "/local/export-pdf" && method == "POST") {
         try {
             json obj = json::parse(req.body);
-            bool saved = store.exportNotesPDFWithDialog(
+            replyResult(store.exportNotesPDFWithDialog(
+                expected,
                 obj.at("filename"),
                 obj.at("courseName"),
                 obj.at("lectureTitle"),
                 obj.value("teacherName", ""),
                 obj.at("notes")
-            );
-            sendJson(s, 200, json({{"saved", saved}}).dump());
+            ));
         } catch (...) {
             sendJson(s, 400, R"({"error":"invalid payload"})");
         }
@@ -583,14 +674,14 @@ void LocalServer::handleLocalApi(SOCKET s, const HttpRequest& req, const std::st
     if (path == "/local/export-html" && method == "POST") {
         try {
             json obj = json::parse(req.body);
-            bool saved = store.exportNotesHTMLWithDialog(
+            replyResult(store.exportNotesHTMLWithDialog(
+                expected,
                 obj.at("filename"),
                 obj.at("courseName"),
                 obj.at("lectureTitle"),
                 obj.value("teacherName", ""),
                 obj.at("notes")
-            );
-            sendJson(s, 200, json({{"saved", saved}}).dump());
+            ));
         } catch (...) {
             sendJson(s, 400, R"({"error":"invalid payload"})");
         }
@@ -600,8 +691,7 @@ void LocalServer::handleLocalApi(SOCKET s, const HttpRequest& req, const std::st
     if (path == "/local/download-pdf" && method == "POST") {
         try {
             json obj = json::parse(req.body);
-            bool saved = store.downloadAndSavePDF(obj.at("url"), obj.at("filename"));
-            sendJson(s, 200, json({{"saved", saved}}).dump());
+            replyResult(store.downloadAndSavePDF(expected, obj.at("url"), obj.at("filename")));
         } catch (...) {
             sendJson(s, 400, R"({"error":"invalid payload"})");
         }
@@ -609,16 +699,14 @@ void LocalServer::handleLocalApi(SOCKET s, const HttpRequest& req, const std::st
     }
 
     if (path == "/local/offline" && method == "GET") {
-        json arr = json::array();
-        for (const auto& r : store.listOffline()) arr.push_back(r.toJson());
-        sendJson(s, 200, json({{"records", std::move(arr)}}).dump());
+        replyResult(store.listOffline(expected));
         return;
     }
 
     if (path == "/local/offline/download" && method == "POST") {
         try {
             json payload = json::parse(req.body);
-            replyResult(store.startOfflineDownload(payload));
+            replyResult(store.startOfflineDownload(expected, payload));
         } catch (...) {
             sendJson(s, 400, R"({"error":"invalid json"})");
         }
@@ -628,7 +716,7 @@ void LocalServer::handleLocalApi(SOCKET s, const HttpRequest& req, const std::st
     if (path == "/local/offline/pause" && method == "POST") {
         try {
             json payload = json::parse(req.body);
-            replyResult(store.pauseOffline(payload.at("courId")));
+            replyResult(store.pauseOffline(expected, payload.at("courId")));
         } catch (...) {
             sendJson(s, 400, R"({"error":"invalid payload"})");
         }
@@ -638,7 +726,7 @@ void LocalServer::handleLocalApi(SOCKET s, const HttpRequest& req, const std::st
     if (path == "/local/offline/resume" && method == "POST") {
         try {
             json payload = json::parse(req.body);
-            replyResult(store.resumeOffline(payload.at("courId")));
+            replyResult(store.resumeOffline(expected, payload.at("courId")));
         } catch (...) {
             sendJson(s, 400, R"({"error":"invalid payload"})");
         }
@@ -648,7 +736,7 @@ void LocalServer::handleLocalApi(SOCKET s, const HttpRequest& req, const std::st
     if (path == "/local/offline/retry" && method == "POST") {
         try {
             json payload = json::parse(req.body);
-            replyResult(store.retryOffline(payload.at("courId")));
+            replyResult(store.retryOffline(expected, payload.at("courId")));
         } catch (...) {
             sendJson(s, 400, R"({"error":"invalid payload"})");
         }
@@ -657,13 +745,22 @@ void LocalServer::handleLocalApi(SOCKET s, const HttpRequest& req, const std::st
 
     if (path.rfind("/local/offline/", 0) == 0 && method == "DELETE") {
         std::string courId = urlDecode(path.substr(std::string("/local/offline/").size()));
-        replyResult(store.deleteOffline(courId));
+        replyResult(store.deleteOffline(expected, courId));
         return;
     }
 
     if (path.rfind("/local/offline-video/", 0) == 0) {
         std::string fileName = urlDecode(path.substr(std::string("/local/offline-video/").size()));
-        std::wstring filePath = store.offlineVideoPath(fileName);
+        AccountSession vidExpected{
+            !expected.userId.empty() ? expected.userId : urlDecode(queryParam(query, "account")),
+            !expected.sessionId.empty() ? expected.sessionId : urlDecode(queryParam(query, "session"))
+        };
+        std::wstring filePath;
+        StorageApiResult err;
+        if (!store.offlineVideoPath(vidExpected, fileName, filePath, err)) {
+            replyResult(err);
+            return;
+        }
         if (filePath.empty()) {
             sendJson(s, 404, R"({"error":"video not found"})", isHead);
             return;
@@ -726,6 +823,7 @@ void LocalServer::serveLocalVideoWithRange(SOCKET s, const std::wstring& filePat
     std::ostringstream oss;
     oss << "HTTP/1.1 " << status << " " << reasonPhrase(status) << "\r\n";
     oss << "Content-Type: video/mp4\r\n";
+    oss << "Cache-Control: no-store\r\n";
     oss << "Accept-Ranges: bytes\r\n";
     oss << "Content-Length: " << contentLength << "\r\n";
     if (status == 206) {
@@ -816,6 +914,8 @@ const char* LocalServer::reasonPhrase(int status) {
     case 403: return "Forbidden";
     case 404: return "Not Found";
     case 409: return "Conflict";
+    case 413: return "Payload Too Large";
+    case 422: return "Unprocessable Entity";
     case 500: return "Internal Server Error";
     case 502: return "Bad Gateway";
     default: return "Status";

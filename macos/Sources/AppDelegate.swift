@@ -49,6 +49,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKSc
 
         let contentController = WKUserContentController()
         contentController.add(self, name: "native")
+        // Inject per-process bearer token only into the main app WebView (never LoginWindow).
+        let tokenScriptSource = "Object.defineProperty(window, '__feitianLocalToken', { value: '\(server.authToken)', writable: false, configurable: false });"
+        let tokenScript = WKUserScript(source: tokenScriptSource, injectionTime: .atDocumentStart, forMainFrameOnly: true)
+        contentController.addUserScript(tokenScript)
 
         let config = WKWebViewConfiguration()
         config.userContentController = contentController
@@ -57,7 +61,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKSc
 
         webView = WKWebView(frame: .zero, configuration: config)
         webView.navigationDelegate = self
-        webView.setValue(false, forKey: "drawsBackground")
 
         let window = NSWindow(
             contentRect: NSRect(x: 0, y: 0, width: 1440, height: 900),
@@ -73,8 +76,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKSc
         window.delegate = self
         window.contentView = webView
         window.center()
-        window.makeKeyAndOrderFront(nil)
         mainWindow = window
+        applyWindowBackground(for: savedThemeMode())
+        window.makeKeyAndOrderFront(nil)
 
         let query = ProcessInfo.processInfo.environment["FEITIAN_START_QUERY"] ?? ""
         let urlStr = query.isEmpty
@@ -85,14 +89,31 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKSc
         }
     }
 
-    private func applySavedAppearance() {
-        let data = StorageManager.shared.readPrefs()
+    private func savedThemeMode() -> String {
+        let data = StorageManager.shared.readPrefs(sharedOnly: true)
         guard let obj = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any],
               let mode = obj["theme"] as? String else {
-            NSApp.appearance = nil
-            return
+            return "system"
         }
-        setAppearance(mode)
+        return mode
+    }
+
+    private func applySavedAppearance() {
+        setAppearance(savedThemeMode())
+    }
+
+    private func applyWindowBackground(for mode: String) {
+        let bg: NSColor
+        switch mode {
+        case "dark":
+            bg = NSColor(srgbRed: 13.0 / 255.0, green: 14.0 / 255.0, blue: 18.0 / 255.0, alpha: 1.0)
+        case "light":
+            bg = NSColor(srgbRed: 251.0 / 255.0, green: 248.0 / 255.0, blue: 254.0 / 255.0, alpha: 1.0)
+        default:
+            bg = NSColor.windowBackgroundColor
+        }
+        mainWindow?.backgroundColor = bg
+        webView?.underPageBackgroundColor = bg
     }
 
     private func setAppearance(_ mode: String) {
@@ -105,6 +126,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKSc
             default:
                 NSApp.appearance = nil
             }
+            self.applyWindowBackground(for: mode)
         }
     }
 

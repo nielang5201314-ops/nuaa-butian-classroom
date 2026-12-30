@@ -76,6 +76,7 @@ export function updateSettingsIndexingUI(
   const pctEl = container.querySelector<HTMLElement>('#setIdxProgressPct');
   const bar = container.querySelector<HTMLElement>('#setIdxProgressBar');
   const buildBtn = container.querySelector<HTMLButtonElement>('#setBuildIdxBtn');
+  const buildIcon = container.querySelector<HTMLElement>('#setBuildIdxIcon');
   const buildLabel = container.querySelector<HTMLElement>('#setBuildIdxLabel');
   const clearBtn = container.querySelector<HTMLButtonElement>('#setClearIdxBtn');
   if (!badge || !wrap || !label || !pctEl || !bar || !buildBtn || !buildLabel || !clearBtn) {
@@ -83,7 +84,7 @@ export function updateSettingsIndexingUI(
   }
 
   const retryCount = indexStats.failedLectures + indexStats.partialLectures;
-  badge.textContent = `已索引 ${indexStats.indexedLectures} / ${indexStats.totalLectures} 节 · ${indexStats.indexedCourses} / ${indexStats.totalCourses} 门课${retryCount > 0 ? ` · ${retryCount} 节待重试` : ''}`;
+  badge.textContent = `全学期已索引 ${indexStats.indexedLectures} / ${indexStats.totalLectures} 节 · ${indexStats.indexedCourses} / ${indexStats.totalCourses} 门课${retryCount > 0 ? ` · ${retryCount} 节待重试` : ''}`;
   const pct =
     indexingState.running && indexingState.total > 0
       ? Math.min(100, Math.round((indexingState.done / indexingState.total) * 100))
@@ -95,7 +96,12 @@ export function updateSettingsIndexingUI(
     bar.style.width = `${pct}%`;
   }
   buildBtn.disabled = indexingState.running;
-  buildLabel.textContent = indexStats.indexedLectures > 0 ? '更新全部课程索引' : '建立全部课程索引';
+  buildIcon?.classList.toggle('ft-spin', indexingState.running);
+  buildLabel.textContent = indexingState.running
+    ? '正在更新索引…'
+    : indexStats.indexedLectures > 0
+      ? '更新全部课程索引'
+      : '建立全部课程索引';
   clearBtn.disabled = indexingState.running || indexStats.indexedLectures === 0;
   return true;
 }
@@ -240,7 +246,7 @@ export function renderSettingsView(container: HTMLElement, props: SettingsViewPr
                 <span>知识点搜索索引</span>
               </div>
               <span id="setIdxStatsBadge" class="px-2.5 py-0.5 rounded-full text-[12px] bg-surface-high text-fg-muted tabular-nums">
-                已索引 ${indexStats.indexedLectures} / ${indexStats.totalLectures} 节 · ${indexStats.indexedCourses} / ${indexStats.totalCourses} 门课${indexStats.failedLectures + indexStats.partialLectures > 0 ? ` · ${indexStats.failedLectures + indexStats.partialLectures} 节待重试` : ''}
+                全学期已索引 ${indexStats.indexedLectures} / ${indexStats.totalLectures} 节 · ${indexStats.indexedCourses} / ${indexStats.totalCourses} 门课${indexStats.failedLectures + indexStats.partialLectures > 0 ? ` · ${indexStats.failedLectures + indexStats.partialLectures} 节待重试` : ''}
               </span>
             </div>
             <p class="text-[12px] text-fg-muted leading-relaxed">
@@ -254,9 +260,9 @@ export function renderSettingsView(container: HTMLElement, props: SettingsViewPr
               <div class="h-[4px] rounded-full overflow-hidden bg-surface-highest"><div id="setIdxProgressBar" class="h-full bg-primary transition-all duration-200" style="width:${pct}%;"></div></div>
             </div>
             <div class="flex flex-wrap items-center gap-2.5">
-              <button id="setBuildIdxBtn" type="button" ${indexingState.running ? 'disabled' : ''} class="ft-press inline-flex items-center gap-1.5 px-4 py-1.5 rounded-full bg-primary text-primary-fg text-[12px] font-semibold hover:opacity-90 disabled:opacity-45 disabled:cursor-not-allowed">
-                ${icons.refresh(13)}
-                <span id="setBuildIdxLabel">${indexStats.indexedLectures > 0 ? '更新全部课程索引' : '建立全部课程索引'}</span>
+              <button id="setBuildIdxBtn" type="button" ${indexingState.running ? 'disabled' : ''} class="ft-press inline-flex items-center gap-1.5 px-4 py-1.5 rounded-full bg-primary text-primary-fg text-[12px] font-semibold hover:opacity-90 disabled:opacity-75 disabled:cursor-not-allowed">
+                <span id="setBuildIdxIcon" class="inline-flex items-center justify-center shrink-0 ${indexingState.running ? 'ft-spin' : ''}">${icons.refresh(13)}</span>
+                <span id="setBuildIdxLabel">${indexingState.running ? '正在更新索引…' : indexStats.indexedLectures > 0 ? '更新全部课程索引' : '建立全部课程索引'}</span>
               </button>
               <button id="setClearIdxBtn" type="button" ${indexingState.running || indexStats.indexedLectures === 0 ? 'disabled' : ''} class="ft-press inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-full bg-surface-low border border-hairline text-danger text-[12px] font-medium hover:bg-surface-high disabled:opacity-40 disabled:cursor-not-allowed">
                 ${icons.trash(13)}

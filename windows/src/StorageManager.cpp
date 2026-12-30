@@ -96,24 +96,29 @@ static bool moveFileReplaceSafe(const std::wstring& src, const std::wstring& dst
     return MoveFileExW(src.c_str(), dst.c_str(), MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH) != FALSE;
 }
 
-static void copyDirectoryRecursive(const std::wstring& srcDir, const std::wstring& dstDir) {
-    ensureDir(dstDir);
+static bool copyDirectoryRecursive(const std::wstring& srcDir, const std::wstring& dstDir) {
+    if (!ensureDir(dstDir)) return false;
+    bool ok = true;
     std::wstring pattern = joinPath(srcDir, L"*");
     WIN32_FIND_DATAW fd{};
     HANDLE h = FindFirstFileW(pattern.c_str(), &fd);
-    if (h == INVALID_HANDLE_VALUE) return;
+    if (h == INVALID_HANDLE_VALUE) return GetLastError() == ERROR_FILE_NOT_FOUND;
     do {
         std::wstring name = fd.cFileName;
         if (name == L"." || name == L"..") continue;
         std::wstring srcPath = joinPath(srcDir, name);
         std::wstring dstPath = joinPath(dstDir, name);
-        if (fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) {
-            copyDirectoryRecursive(srcPath, dstPath);
+        if (fd.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT) {
+            ok = false;
+        } else if (fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) {
+            if (!copyDirectoryRecursive(srcPath, dstPath)) ok = false;
         } else {
-            CopyFileW(srcPath.c_str(), dstPath.c_str(), TRUE);
+            if (!CopyFileW(srcPath.c_str(), dstPath.c_str(), TRUE)) ok = false;
         }
     } while (FindNextFileW(h, &fd));
+    if (GetLastError() != ERROR_NO_MORE_FILES) ok = false;
     FindClose(h);
+    return ok;
 }
 
 static bool dirExists(const std::wstring& path) {
@@ -313,22 +318,39 @@ bool StorageManager::writeSharedPrefsDictLocked(const json& obj) const {
 }
 
 // MARK: - Account Context & Legacy Migration (P1-01)
+// Missing files are allowed on first run. Never replace an unreadable file
+// with an empty object: it may hold the original owner or learning data.
+static bool readJsonFile(const std::wstring& path, json& value, bool optional = false) {
+    std::string bytes;
+    auto st = readFileBytesStrict(path, bytes);
+    if (st == FileReadStatus::NotFound) return optional;
+    if (st != FileReadStatus::Ok) return false;
+    auto parsed = json::parse(bytes, nullptr, false);
+    if (parsed.type() != value.type()) return false;
+    value = std::move(parsed);
+    return true;
+}
+
+StorageApiResult StorageManager::sessionErrorLocked() const {
+    if (activeUserId_.empty()) return makeErr(403, "no_active_account", "未绑定本地账号");
+    return makeErr(409, "account_mismatch", "账号或会话已切换，请重新加载");
+}
+
 json StorageManager::legacyDataSummaryLocked() const {
-    std::string migRaw = readFileBytes(legacyMigrationPath_);
-    if (!migRaw.empty()) {
-        try {
-            json mig = json::parse(migRaw);
-            if (mig.is_object()) {
-                std::string claimedBy = mig.value("claimedBy", "");
-                if (!claimedBy.empty()) {
-                    return {{"hasUnclaimed", false}, {"claimedBy", claimedBy}, {"notesCount", 0}, {"offlineCount", 0}, {"searchIndexCount", 0}, {"hasLearningPrefs", false}};
-                }
-                if (mig.value("dismissed", false)) {
-                    return {{"hasUnclaimed", false}, {"dismissed", true}, {"notesCount", 0}, {"offlineCount", 0}, {"searchIndexCount", 0}, {"hasLearningPrefs", false}};
-                }
-            }
-        } catch (...) {}
-    }
+    json hidden = {{"hasUnclaimed", false}, {"notesCount", 0}, {"offlineCount", 0},
+                   {"searchIndexCount", 0}, {"hasLearningPrefs", false}};
+    json marker = json::object();
+    if (!readJsonFile(legacyMigrationPath_, marker, true)) return hidden;
+    bool supplement = false;
+    try {
+        auto state = legacy::claimState(marker, activeUserId_);
+        if (state == legacy::Claim::OtherAccount || state == legacy::Claim::Complete) {
+            hidden["claimedBy"] = marker.at("claimedBy");
+            return hidden;
+        }
+        supplement = state == legacy::Claim::Supplement;
+    } catch (...) { return hidden; }
+    if (legacyDismissed_) return hidden;
 
     int notesCount = static_cast<int>(listFilesInDir(joinPath(baseDir_, L"notes"), L"json").size());
     int searchIndexCount = static_cast<int>(listFilesInDir(joinPath(baseDir_, L"search_index"), L"json").size());
@@ -356,13 +378,17 @@ json StorageManager::legacyDataSummaryLocked() const {
     }
 
     bool hasUnclaimed = notesCount > 0 || searchIndexCount > 0 || offlineCount > 0 || hasLearningPrefs;
-    return {
-        {"hasUnclaimed", hasUnclaimed},
-        {"notesCount", notesCount},
-        {"offlineCount", offlineCount},
-        {"searchIndexCount", searchIndexCount},
-        {"hasLearningPrefs", hasLearningPrefs},
+    json summary = {
+        {"hasUnclaimed", hasUnclaimed}, {"notesCount", notesCount}, {"offlineCount", offlineCount},
+        {"searchIndexCount", searchIndexCount}, {"hasLearningPrefs", hasLearningPrefs},
     };
+    if (supplement) {
+        summary["canSupplement"] = hasUnclaimed;
+        summary["previousIncomplete"] = true;
+        summary["claimedBy"] = activeUserId_;
+        if (marker.contains("failedItems")) summary["failedItems"] = marker["failedItems"];
+    }
+    return summary;
 }
 
 json StorageManager::getAccountState() {
@@ -376,7 +402,7 @@ json StorageManager::getAccountState() {
     };
 }
 
-json StorageManager::setActiveAccount(
+StorageApiResult StorageManager::setActiveAccount(
     const std::string& userId,
     const std::string& userName,
     const std::string& orgaName,
@@ -385,6 +411,38 @@ json StorageManager::setActiveAccount(
 ) {
     std::string target = trimAscii(userId);
     std::lock_guard<std::mutex> lk(ioMu_);
+    GUID id{};
+    wchar_t uuid[40]{};
+    if (FAILED(CoCreateGuid(&id)) || !StringFromGUID2(id, uuid, 40))
+        return makeErr(500, "session_failed", "无法创建本地会话");
+    json shared = json::object();
+    if (!readJsonFile(prefsPath_, shared, true))
+        return makeErr(500, "read_failed", "无法读取本地账号设置，已保留原文件");
+    if (clearLastActive) {
+        shared.erase("lastActiveAccount");
+    } else if (!target.empty() && persistLastActive) {
+        json entry = {
+            {"id", target},
+            {"userName", userName},
+            {"orgaName", orgaName},
+            {"updatedAt", static_cast<double>(nowUnixMillis())},
+        };
+        shared["lastActiveAccount"] = entry;
+        json known = json::array();
+        known.push_back(entry);
+        if (shared.contains("knownAccounts") && shared["knownAccounts"].is_array()) {
+            for (const auto& k : shared["knownAccounts"]) {
+                if (k.is_object() && k.value("id", "") != target && known.size() < 10) {
+                    known.push_back(k);
+                }
+            }
+        }
+        shared["knownAccounts"] = std::move(known);
+    }
+    if ((clearLastActive || (persistLastActive && !target.empty())) && !writeSharedPrefsDictLocked(shared))
+        return makeErr(500, "write_failed", "本地账号设置保存失败");
+    sessionId_ = wideToUtf8(uuid);
+    legacyDismissed_ = false;
     if (activeUserId_ != target) {
         if (!activeUserId_.empty()) {
             // Pause running downloads belonging to the previous account before switching context
@@ -409,187 +467,216 @@ json StorageManager::setActiveAccount(
         }
     }
 
-    json shared = readSharedPrefsDictLocked();
-    if (clearLastActive) {
-        shared.erase("lastActiveAccount");
-    } else if (!activeUserId_.empty() && persistLastActive) {
-        json entry = {
-            {"id", activeUserId_},
-            {"userName", userName},
-            {"orgaName", orgaName},
-            {"updatedAt", static_cast<double>(nowUnixMillis())},
-        };
-        shared["lastActiveAccount"] = entry;
-        json known = json::array();
-        known.push_back(entry);
-        if (shared.contains("knownAccounts") && shared["knownAccounts"].is_array()) {
-            for (const auto& k : shared["knownAccounts"]) {
-                if (k.is_object() && k.value("id", "") != activeUserId_ && known.size() < 10) {
-                    known.push_back(k);
-                }
-            }
-        }
-        shared["knownAccounts"] = std::move(known);
-    }
-    writeSharedPrefsDictLocked(shared);
-
-    return {
+    return makeOk({
         {"activeUserId", activeUserId_.empty() ? json(nullptr) : json(activeUserId_)},
+        {"sessionId", sessionId_},
         {"lastActiveAccount", shared.contains("lastActiveAccount") ? shared["lastActiveAccount"] : json(nullptr)},
         {"knownAccounts", (shared.contains("knownAccounts") && shared["knownAccounts"].is_array()) ? shared["knownAccounts"] : json::array()},
         {"legacyData", legacyDataSummaryLocked()},
-    };
-}
-
-StorageApiResult StorageManager::claimLegacyData() {
-    std::lock_guard<std::mutex> lk(ioMu_);
-    if (activeUserId_.empty()) {
-        return makeErr(403, "no_active_account", "未登录账号，无法导入旧版数据");
-    }
-    json summary = legacyDataSummaryLocked();
-    if (!summary.value("hasUnclaimed", false)) {
-        return makeOk({{"claimed", false}, {"message", "没有待导入的旧版数据"}});
-    }
-
-    std::string uid = activeUserId_;
-    ensureUserDirs(uid);
-    std::wstring backupName = L"legacy_backup_" + std::to_wstring(nowUnixSeconds());
-    std::wstring backupDir = joinPath(baseDir_, backupName);
-    if (!ensureDir(backupDir)) {
-        return makeErr(500, "backup_failed", "创建旧版数据备份目录失败");
-    }
-
-    // 1. Backup prefs & merge learning prefs
-    if (fileExists(prefsPath_)) {
-        CopyFileW(prefsPath_.c_str(), joinPath(backupDir, L"prefs.json").c_str(), FALSE);
-    }
-    json rootShared = readSharedPrefsDictLocked();
-    json userPrefs = json::object();
-    std::string upRaw = readFileBytes(userPrefsPathFor(uid));
-    if (!upRaw.empty()) {
-        try {
-            json p = json::parse(upRaw);
-            if (p.is_object()) userPrefs = std::move(p);
-        } catch (...) {}
-    }
-    for (const char* k : kLearningPrefKeys) {
-        if (!rootShared.contains(k)) continue;
-        if (rootShared[k].is_array() && !rootShared[k].empty() && !userPrefs.contains(k)) {
-            userPrefs[k] = rootShared[k];
-        } else if (rootShared[k].is_object() && !rootShared[k].empty()) {
-            if (!userPrefs.contains(k) || !userPrefs[k].is_object()) userPrefs[k] = json::object();
-            for (auto it = rootShared[k].begin(); it != rootShared[k].end(); ++it) {
-                if (!userPrefs[k].contains(it.key())) userPrefs[k][it.key()] = it.value();
-            }
-        }
-    }
-    if (!writeFileAtomic(userPrefsPathFor(uid), userPrefs.dump())) {
-        return makeErr(500, "migration_failed", "写入用户偏好失败");
-    }
-
-    // 2. Backup & copy notes/
-    std::wstring rootNotes = joinPath(baseDir_, L"notes");
-    if (dirExists(rootNotes)) {
-        copyDirectoryRecursive(rootNotes, joinPath(backupDir, L"notes"));
-        std::wstring dstNotes = notesDirFor(uid);
-        for (const auto& f : listFilesInDir(rootNotes, L"")) {
-            std::wstring dst = joinPath(dstNotes, baseName(f));
-            CopyFileW(f.c_str(), dst.c_str(), TRUE); // failIfExists = TRUE
-        }
-    }
-
-    // 3. Backup & copy search_index/
-    std::wstring rootIdx = joinPath(baseDir_, L"search_index");
-    if (dirExists(rootIdx)) {
-        copyDirectoryRecursive(rootIdx, joinPath(backupDir, L"search_index"));
-        std::wstring dstIdx = searchIndexDirFor(uid);
-        for (const auto& f : listFilesInDir(rootIdx, L"")) {
-            std::wstring dst = joinPath(dstIdx, baseName(f));
-            CopyFileW(f.c_str(), dst.c_str(), TRUE);
-        }
-    }
-
-    // 4. Backup & copy offline/
-    std::wstring rootOff = joinPath(baseDir_, L"offline");
-    if (dirExists(rootOff)) {
-        copyDirectoryRecursive(rootOff, joinPath(backupDir, L"offline"));
-        std::wstring dstVideos = offlineVideosDirFor(uid);
-        for (const auto& srcDir : {joinPath(rootOff, L"videos"), rootOff}) {
-            if (!dirExists(srcDir)) continue;
-            for (const auto& f : listFilesInDir(srcDir, L"mp4")) {
-                std::wstring dst = joinPath(dstVideos, baseName(f));
-                CopyFileW(f.c_str(), dst.c_str(), TRUE);
-            }
-        }
-        std::string offRaw = readFileBytes(joinPath(rootOff, L"index.json"));
-        if (!offRaw.empty()) {
-            try {
-                json arr = json::parse(offRaw);
-                if (arr.is_array()) {
-                    for (const auto& item : arr) {
-                        if (!item.is_object()) continue;
-                        OfflineRecord r = OfflineRecord::fromJson(item);
-                        if (!r.courId.empty() && offlineRecords_.find(r.courId) == offlineRecords_.end()) {
-                            if (r.status == "downloading") {
-                                r.status = "paused";
-                                r.stage = "已暂停";
-                            }
-                            offlineRecords_[r.courId] = std::move(r);
-                        }
-                    }
-                    saveOfflineIndexLocked(uid);
-                }
-            } catch (...) {}
-        }
-    }
-
-    json marker = {
-        {"claimedBy", uid},
-        {"claimedAt", static_cast<double>(nowUnixMillis())},
-        {"backupDir", wideToUtf8(backupName)},
-    };
-    if (!writeFileAtomic(legacyMigrationPath_, marker.dump())) {
-        return makeErr(500, "migration_failed", "保存迁移记录失败");
-    }
-
-    return makeOk({
-        {"claimed", true},
-        {"backupDir", wideToUtf8(backupName)},
-        {"legacyData", {{"hasUnclaimed", false}, {"claimedBy", uid}, {"notesCount", 0}, {"offlineCount", 0}, {"searchIndexCount", 0}, {"hasLearningPrefs", false}}},
     });
 }
 
-bool StorageManager::dismissLegacyData() {
+StorageApiResult StorageManager::claimLegacyData(const AccountSession& expected) {
     std::lock_guard<std::mutex> lk(ioMu_);
-    json marker = {
-        {"dismissed", true},
-        {"dismissedAt", static_cast<double>(nowUnixMillis())},
-    };
-    return writeFileAtomic(legacyMigrationPath_, marker.dump());
-}
+    if (!expected.matches(activeUserId_, sessionId_)) return sessionErrorLocked();
+    const auto& uid = activeUserId_;
+    json old = json::object();
+    if (!readJsonFile(legacyMigrationPath_, old, true))
+        return makeErr(409, "corrupt_marker", "无法读取旧版数据归属记录，已停止导入");
+    try {
+        if (legacy::claimState(old, uid) == legacy::Claim::OtherAccount)
+            return makeErr(409, "already_claimed_by_other", "旧版数据已由其他账号认领");
+    } catch (...) {
+        return makeErr(409, "corrupt_marker", "旧版数据归属记录损坏，已停止导入");
+    }
+    json summary = legacyDataSummaryLocked();
+    if (!summary.value("hasUnclaimed", false))
+        return makeOk({{"claimed", false}, {"legacyData", summary}});
 
-// MARK: - Prefs & User Data
-std::string StorageManager::readPrefs() {
-    std::lock_guard<std::mutex> lk(ioMu_);
-    json shared = readSharedPrefsDictLocked();
-    for (const char* lkKey : kLearningPrefKeys) shared.erase(lkKey);
-    if (!activeUserId_.empty()) {
-        std::string upRaw = readFileBytes(userPrefsPathFor(activeUserId_));
-        if (!upRaw.empty()) {
-            try {
-                json userObj = json::parse(upRaw);
-                if (userObj.is_object()) {
-                    for (const char* lkKey : kLearningPrefKeys) {
-                        if (userObj.contains(lkKey)) shared[lkKey] = userObj[lkKey];
-                    }
+    ensureUserDirs(uid);
+    std::vector<std::string> failures;
+    json counts = {{"favorites", 0}, {"favoriteLectures", 0}, {"images", 0},
+                   {"notes", 0}, {"indices", 0}, {"offline", 0}};
+    // Reserve ownership before changing any account data, including on failed
+    // imports or interruption. Never trust an old v1 marker as proof of backup.
+    const std::wstring backupName = L"legacy_backup_" + std::to_wstring(nowUnixMillis());
+    const auto backupDir = joinPath(baseDir_, backupName);
+    json marker = {{"claimedBy", uid}, {"claimedAt", nowUnixMillis()}, {"schemaVersion", 2},
+                   {"completed", false}, {"backupDir", wideToUtf8(backupName)}};
+    if (!writeFileAtomic(legacyMigrationPath_, marker.dump()))
+        return makeErr(500, "migration_failed", "无法保存认领记录，尚未导入");
+    auto finish = [&]() {
+        bool completed = failures.empty();
+        marker["completed"] = completed;
+        if (!completed) marker["failedItems"] = failures;
+        if (!writeFileAtomic(legacyMigrationPath_, marker.dump()))
+            return makeErr(500, "migration_failed", "保存迁移记录失败，可由当前账号重试");
+        json body = {{"claimed", completed}, {"partial", !completed}, {"failedItems", failures},
+                     {"imported", counts}, {"backupDir", wideToUtf8(backupName)},
+                     {"legacyData", legacyDataSummaryLocked()}};
+        if (completed) return makeOk(std::move(body));
+        auto err = makeErr(500, "partial_migration_failed", failures.front() + "。原文件已保留，可重试补导。");
+        err.body = std::move(body);
+        return err;
+    };
+
+    if (!CreateDirectoryW(backupDir.c_str(), nullptr)) {
+        failures.push_back("无法创建旧版数据备份目录");
+        return finish();
+    }
+    const auto rootNotes = joinPath(baseDir_, L"notes");
+    const auto rootSearch = joinPath(baseDir_, L"search_index");
+    const auto rootOffline = joinPath(baseDir_, L"offline");
+    if (fileExists(prefsPath_) && !CopyFileW(prefsPath_.c_str(), joinPath(backupDir, L"prefs.json").c_str(), TRUE))
+        failures.push_back("备份 prefs.json 失败");
+    for (auto dir : {rootNotes, rootSearch, rootOffline}) {
+        if (dirExists(dir) && !copyDirectoryRecursive(dir, joinPath(backupDir, baseName(dir))))
+            failures.push_back("备份目录失败：" + wideToUtf8(baseName(dir)));
+    }
+    if (!failures.empty()) return finish();
+
+    auto mergeFile = [&](const std::wstring& src, const std::wstring& dst, const json& empty, auto merge) {
+        auto name = wideToUtf8(baseName(src));
+        json original = empty, existing = empty;
+        if (!readJsonFile(src, original) || !readJsonFile(dst, existing, true)) {
+            failures.push_back("读取旧文件或目标文件失败：" + name);
+            return;
+        }
+        try {
+            json merged = merge(existing, original);
+            if (merged == existing && fileExists(dst)) return;
+            if (!writeFileAtomic(dst, merged.dump())) {
+                failures.push_back("写入文件失败：" + name);
+                return;
+            }
+            if (src == prefsPath_) {
+                for (auto k : {"favorites", "favoriteLectures"}) {
+                    if (merged.contains(k)) counts[k] = merged[k].size() - (existing.contains(k) ? existing[k].size() : 0);
                 }
-            } catch (...) {}
+            } else if (merged.is_array()) {
+                counts["notes"] = counts["notes"].get<size_t>() + merged.size() - existing.size();
+            } else {
+                counts["indices"] = counts["indices"].get<size_t>() + 1;
+            }
+        } catch (const std::exception&) {
+            failures.push_back("合并失败，原文件已保留：" + name);
+        }
+    };
+    if (fileExists(prefsPath_))
+        mergeFile(prefsPath_, userPrefsPathFor(uid), json::object(), legacy::mergePreferences);
+
+    // On conflicts retain both PNGs and point only the newly imported notes
+    // at the renamed image. Repeating a partial import reuses byte-identical files.
+    const auto dstNotes = notesDirFor(uid);
+    std::map<std::string, std::string> images;
+    for (const auto& src : listFilesInDir(rootNotes, L"png")) {
+        const auto name = baseName(src);
+        const auto stem = name.substr(0, name.size() - 4);
+        std::string bytes;
+        if (readFileBytesStrict(src, bytes) != FileReadStatus::Ok || bytes.empty()) {
+            failures.push_back("读取旧版截图失败：" + wideToUtf8(name));
+            continue;
+        }
+        for (int n = 0; ; ++n) {
+            auto candidate = n == 0 ? name : L"legacy_" + stem + (n > 1 ? L"_" + std::to_wstring(n) : L"") + L".png";
+            auto dst = joinPath(dstNotes, candidate);
+            std::string other;
+            auto st = readFileBytesStrict(dst, other);
+            if (st == FileReadStatus::Ok && other != bytes) continue;
+            if (st == FileReadStatus::Failed || (st == FileReadStatus::NotFound && !writeFileAtomic(dst, bytes))) {
+                failures.push_back("保存截图失败：" + wideToUtf8(name));
+                break;
+            }
+            if (st == FileReadStatus::NotFound) counts["images"] = counts["images"].get<size_t>() + 1;
+            images[wideToUtf8(name)] = wideToUtf8(candidate);
+            break;
         }
     }
-    return shared.dump();
+    for (const auto& src : listFilesInDir(rootNotes, L"json")) {
+        mergeFile(src, joinPath(dstNotes, baseName(src)), json::array(),
+                  [&](const json& dst, const json& oldNotes) { return legacy::mergeNotes(dst, oldNotes, images); });
+    }
+    for (const auto& src : listFilesInDir(rootSearch, L"json"))
+        mergeFile(src, joinPath(searchIndexDirFor(uid), baseName(src)), json::object(), legacy::mergeIndex);
+
+    const auto dstVideos = offlineVideosDirFor(uid);
+    for (const auto& dir : {joinPath(rootOffline, L"videos"), rootOffline}) {
+        for (const auto& src : listFilesInDir(dir, L"mp4")) {
+            auto dst = joinPath(dstVideos, baseName(src));
+            if (fileExists(dst)) continue;
+            // A failed transfer must not leave a short destination that is
+            // mistaken for an already-imported video on the next attempt.
+            auto staging = dst + L".import";
+            if (!CopyFileW(src.c_str(), staging.c_str(), FALSE) || !MoveFileExW(staging.c_str(), dst.c_str(), MOVEFILE_WRITE_THROUGH)) {
+                DeleteFileW(staging.c_str());
+                failures.push_back("复制缓存文件失败：" + wideToUtf8(baseName(src)));
+            }
+        }
+    }
+    json records = json::array(), current = json::array();
+    if (!readJsonFile(joinPath(rootOffline, L"index.json"), records, true) ||
+        !readJsonFile(offlineIndexPathFor(uid), current, true)) {
+        failures.push_back("读取缓存索引失败");
+    } else if (!records.empty()) {
+        std::vector<std::string> added;
+        for (auto& item : records) {
+            try {
+                OfflineRecord rec = OfflineRecord::fromJson(item);
+                if (rec.courId.empty()) throw std::runtime_error("缺少课次 ID");
+                if (offlineRecords_.count(rec.courId)) continue;
+                auto exists = [&](const std::string& name) {
+                    return !name.empty() && fileExists(joinPath(dstVideos, baseName(utf8ToWide(name))));
+                };
+                if (rec.status == "done" && (!exists(rec.fileName) ||
+                    (!rec.secondaryFileName.empty() && !exists(rec.secondaryFileName)))) {
+                    failures.push_back("缓存文件缺失：" + rec.courId);
+                    continue;
+                }
+                if (rec.status == "downloading") {
+                    rec.status = "paused";
+                    rec.stage = "已暂停";
+                }
+                added.push_back(rec.courId);
+                offlineRecords_[rec.courId] = std::move(rec);
+            } catch (...) {
+                failures.push_back("旧版缓存记录无效");
+            }
+        }
+        if (!added.empty() && !saveOfflineIndexLocked(uid)) {
+            for (const auto& key : added) offlineRecords_.erase(key);
+            failures.push_back("保存缓存索引失败");
+        } else {
+            counts["offline"] = added.size();
+        }
+    }
+    return finish();
 }
 
-StorageApiResult StorageManager::writePrefs(const std::string& data) {
+StorageApiResult StorageManager::dismissLegacyData(const AccountSession& expected) {
+    std::lock_guard<std::mutex> lk(ioMu_);
+    if (!expected.matches(activeUserId_, sessionId_)) return sessionErrorLocked();
+    // Dismiss this session only. A reminder must never erase a partial claim.
+    legacyDismissed_ = true;
+    return makeOk({{"ok", true}});
+}
+
+StorageApiResult StorageManager::readPrefs(const AccountSession& expected, bool sharedOnly) {
+    std::lock_guard<std::mutex> lk(ioMu_);
+    if (!sharedOnly && !expected.matches(activeUserId_, sessionId_)) return sessionErrorLocked();
+    json shared = json::object(), result = json::object();
+    if (!readJsonFile(prefsPath_, shared, true))
+        return makeErr(500, "read_failed", "无法读取本地设置");
+    for (auto key : kSharedPrefKeys) if (shared.contains(key)) result[key] = shared[key];
+    if (!sharedOnly) {
+        json data = json::object();
+        if (!readJsonFile(userPrefsPathFor(activeUserId_), data, true))
+            return makeErr(500, "read_failed", "无法读取学习数据，已保留原文件");
+        for (auto key : kLearningPrefKeys) if (data.contains(key)) result[key] = data[key];
+    }
+    return makeOk(std::move(result));
+}
+
+StorageApiResult StorageManager::writePrefs(const AccountSession& expected, const std::string& data) {
     json incoming;
     try {
         incoming = json::parse(data);
@@ -599,32 +686,22 @@ StorageApiResult StorageManager::writePrefs(const std::string& data) {
     }
 
     std::lock_guard<std::mutex> lk(ioMu_);
-    json shared = readSharedPrefsDictLocked();
+    bool hasLearning = false;
+    for (auto key : kLearningPrefKeys) hasLearning |= incoming.contains(key);
+    if (hasLearning && !expected.matches(activeUserId_, sessionId_)) return sessionErrorLocked();
+    json shared = json::object();
+    if (!readJsonFile(prefsPath_, shared, true))
+        return makeErr(500, "read_failed", "无法读取原有设置，已保留原文件");
     for (auto it = incoming.begin(); it != incoming.end(); ++it) {
         if (isSharedPrefKey(it.key())) shared[it.key()] = it.value();
     }
-    if (!writeSharedPrefsDictLocked(shared)) {
-        return makeErr(500, "write_failed", "保存偏好设置失败");
-    }
-
-    bool hasLearning = false;
-    for (auto it = incoming.begin(); it != incoming.end(); ++it) {
-        if (isLearningPrefKey(it.key())) { hasLearning = true; break; }
-    }
+    if (!writeSharedPrefsDictLocked(shared)) return makeErr(500, "write_failed", "保存偏好设置失败");
     if (hasLearning) {
-        if (activeUserId_.empty()) {
-            return makeOk({{"ok", true}, {"sharedOnly", true}});
-        }
         ensureUserDirs(activeUserId_);
         std::wstring upPath = userPrefsPathFor(activeUserId_);
         json userObj = json::object();
-        std::string raw = readFileBytes(upPath);
-        if (!raw.empty()) {
-            try {
-                json p = json::parse(raw);
-                if (p.is_object()) userObj = std::move(p);
-            } catch (...) {}
-        }
+        if (!readJsonFile(upPath, userObj, true))
+            return makeErr(500, "read_failed", "无法读取学习数据，已保留原文件");
         for (auto it = incoming.begin(); it != incoming.end(); ++it) {
             if (isLearningPrefKey(it.key())) userObj[it.key()] = it.value();
         }
@@ -635,16 +712,9 @@ StorageApiResult StorageManager::writePrefs(const std::string& data) {
     return makeOk({{"ok", true}});
 }
 
-StorageApiResult StorageManager::readUserData() {
+StorageApiResult StorageManager::readUserData(const AccountSession& expected) {
     std::lock_guard<std::mutex> lk(ioMu_);
-    if (activeUserId_.empty()) {
-        return makeOk({
-            {"favorites", json::array()},
-            {"favoriteLectures", json::array()},
-            {"courseRemarks", json::object()},
-            {"watchProgress", json::object()},
-        });
-    }
+    if (!expected.matches(activeUserId_, sessionId_)) return sessionErrorLocked();
     std::string raw;
     FileReadStatus st = readFileBytesStrict(userPrefsPathFor(activeUserId_), raw);
     if (st == FileReadStatus::NotFound) {
@@ -667,7 +737,7 @@ StorageApiResult StorageManager::readUserData() {
     }
 }
 
-StorageApiResult StorageManager::writeUserData(const std::string& data) {
+StorageApiResult StorageManager::writeUserData(const AccountSession& expected, const std::string& data) {
     json incoming;
     try {
         incoming = json::parse(data);
@@ -676,9 +746,7 @@ StorageApiResult StorageManager::writeUserData(const std::string& data) {
         return makeErr(400, "invalid_json", "学习数据格式无效");
     }
     std::lock_guard<std::mutex> lk(ioMu_);
-    if (activeUserId_.empty()) {
-        return makeErr(403, "no_active_account", "未登录账号，禁止写入学习数据");
-    }
+    if (!expected.matches(activeUserId_, sessionId_)) return sessionErrorLocked();
     ensureUserDirs(activeUserId_);
     json userObj = json::object();
     for (const char* lkKey : kLearningPrefKeys) {
@@ -691,9 +759,9 @@ StorageApiResult StorageManager::writeUserData(const std::string& data) {
 }
 
 // MARK: - Search Index (per-account isolated)
-std::string StorageManager::readAllSearchIndices() {
+StorageApiResult StorageManager::readAllSearchIndices(const AccountSession& expected) {
     std::lock_guard<std::mutex> lk(ioMu_);
-    if (activeUserId_.empty()) return R"({"courses":{}})";
+    if (!expected.matches(activeUserId_, sessionId_)) return sessionErrorLocked();
     json courses = json::object();
     for (const auto& file : listFilesInDir(searchIndexDirFor(activeUserId_), L"json")) {
         std::string raw = readFileBytes(file);
@@ -710,10 +778,10 @@ std::string StorageManager::readAllSearchIndices() {
             courses[key] = std::move(obj);
         } catch (...) {}
     }
-    return json({{"courses", std::move(courses)}}).dump();
+    return makeOk({{"courses", std::move(courses)}});
 }
 
-StorageApiResult StorageManager::writeSearchIndex(const std::string& teclId, const std::string& data) {
+StorageApiResult StorageManager::writeSearchIndex(const AccountSession& expected, const std::string& teclId, const std::string& data) {
     std::string trimmed = trimAscii(teclId);
     if (trimmed.empty()) return makeErr(400, "invalid_id", "缺少课程 ID");
     json obj;
@@ -724,7 +792,7 @@ StorageApiResult StorageManager::writeSearchIndex(const std::string& teclId, con
         return makeErr(400, "invalid_json", "索引数据格式无效");
     }
     std::lock_guard<std::mutex> lk(ioMu_);
-    if (activeUserId_.empty()) return makeErr(403, "no_active_account", "未登录账号，禁止写入索引");
+    if (!expected.matches(activeUserId_, sessionId_)) return sessionErrorLocked();
     ensureUserDirs(activeUserId_);
     obj["teclId"] = trimmed;
     if (!writeFileAtomic(searchIndexFileFor(trimmed, activeUserId_), obj.dump())) {
@@ -733,9 +801,9 @@ StorageApiResult StorageManager::writeSearchIndex(const std::string& teclId, con
     return makeOk({{"ok", true}});
 }
 
-StorageApiResult StorageManager::clearAllSearchIndices() {
+StorageApiResult StorageManager::clearAllSearchIndices(const AccountSession& expected) {
     std::lock_guard<std::mutex> lk(ioMu_);
-    if (activeUserId_.empty()) return makeErr(403, "no_active_account", "未登录账号，禁止清空索引");
+    if (!expected.matches(activeUserId_, sessionId_)) return sessionErrorLocked();
     bool ok = true;
     for (const auto& file : listFilesInDir(searchIndexDirFor(activeUserId_), L"json")) {
         if (!DeleteFileW(file.c_str())) ok = false;
@@ -753,9 +821,9 @@ std::string StorageManager::backupCorruptNotesFileLocked(const std::wstring& pat
     return wideToUtf8(baseName(bakPath));
 }
 
-StorageApiResult StorageManager::listNotes(const std::string& courId) {
+StorageApiResult StorageManager::listNotes(const AccountSession& expected, const std::string& courId) {
     std::lock_guard<std::mutex> lk(ioMu_);
-    if (activeUserId_.empty()) return makeOk({{"notes", json::array()}});
+    if (!expected.matches(activeUserId_, sessionId_)) return sessionErrorLocked();
     std::wstring file = notesFileFor(courId, activeUserId_);
     std::string raw;
     FileReadStatus st = readFileBytesStrict(file, raw);
@@ -778,9 +846,9 @@ StorageApiResult StorageManager::listNotes(const std::string& courId) {
     }
 }
 
-json StorageManager::listAllNotes() {
+StorageApiResult StorageManager::listAllNotes(const AccountSession& expected) {
     std::lock_guard<std::mutex> lk(ioMu_);
-    if (activeUserId_.empty()) return json::array();
+    if (!expected.matches(activeUserId_, sessionId_)) return sessionErrorLocked();
     std::vector<json> all;
     for (const auto& file : listFilesInDir(notesDirFor(activeUserId_), L"json")) {
         std::wstring bn = baseName(file);
@@ -805,16 +873,16 @@ json StorageManager::listAllNotes() {
     });
     json out = json::array();
     for (auto& item : all) out.push_back(std::move(item));
-    return out;
+    return makeOk({{"notes", std::move(out)}});
 }
 
-StorageApiResult StorageManager::createNote(const std::string& courId, const json& payload) {
+StorageApiResult StorageManager::createNote(const AccountSession& expected, const std::string& courId, const json& payload) {
     std::string uid;
     std::wstring uNotesDir;
     std::wstring file;
     {
         std::lock_guard<std::mutex> lk(ioMu_);
-        if (activeUserId_.empty()) return makeErr(403, "no_active_account", "未登录账号，禁止保存笔记");
+        if (!expected.matches(activeUserId_, sessionId_)) return sessionErrorLocked();
         uid = activeUserId_;
         ensureUserDirs(uid);
         uNotesDir = notesDirFor(uid);
@@ -871,7 +939,7 @@ StorageApiResult StorageManager::createNote(const std::string& courId, const jso
     }
 
     std::lock_guard<std::mutex> lk(ioMu_);
-    if (activeUserId_ != uid) {
+    if (!expected.matches(activeUserId_, sessionId_)) {
         rollbackImg();
         return makeErr(409, "account_changed", "账号已切换，已取消保存笔记");
     }
@@ -912,9 +980,9 @@ StorageApiResult StorageManager::createNote(const std::string& courId, const jso
     return makeOk({{"note", note}});
 }
 
-StorageApiResult StorageManager::updateNote(const std::string& courId, const std::string& noteId, const std::string& text) {
+StorageApiResult StorageManager::updateNote(const AccountSession& expected, const std::string& courId, const std::string& noteId, const std::string& text) {
     std::lock_guard<std::mutex> lk(ioMu_);
-    if (activeUserId_.empty()) return makeErr(403, "no_active_account", "未登录账号，禁止编辑笔记");
+    if (!expected.matches(activeUserId_, sessionId_)) return sessionErrorLocked();
     std::wstring file = notesFileFor(courId, activeUserId_);
     std::string raw;
     FileReadStatus st = readFileBytesStrict(file, raw);
@@ -942,9 +1010,9 @@ StorageApiResult StorageManager::updateNote(const std::string& courId, const std
     return makeErr(404, "not_found", "未找到该条笔记");
 }
 
-StorageApiResult StorageManager::deleteNote(const std::string& courId, const std::string& noteId) {
+StorageApiResult StorageManager::deleteNote(const AccountSession& expected, const std::string& courId, const std::string& noteId) {
     std::lock_guard<std::mutex> lk(ioMu_);
-    if (activeUserId_.empty()) return makeErr(403, "no_active_account", "未登录账号，禁止删除笔记");
+    if (!expected.matches(activeUserId_, sessionId_)) return sessionErrorLocked();
     std::wstring uNotesDir = notesDirFor(activeUserId_);
     std::wstring file = notesFileFor(courId, activeUserId_);
     std::string raw;
@@ -984,13 +1052,18 @@ StorageApiResult StorageManager::deleteNote(const std::string& courId, const std
     return makeOk({{"ok", true}});
 }
 
-std::wstring StorageManager::noteImagePath(const std::string& fileName) {
+bool StorageManager::noteImagePath(const AccountSession& expected, const std::string& fileName, std::wstring& outPath, StorageApiResult& outErr) {
     std::lock_guard<std::mutex> lk(ioMu_);
-    if (activeUserId_.empty()) return {};
+    outPath.clear();
+    if (!expected.matches(activeUserId_, sessionId_)) {
+        outErr = sessionErrorLocked();
+        return false;
+    }
     std::wstring safe = baseName(utf8ToWide(fileName));
-    if (safe.empty() || fileExtensionLower(safe) != L"png") return {};
+    if (safe.empty() || fileExtensionLower(safe) != L"png") return true;
     std::wstring full = joinPath(notesDirFor(activeUserId_), safe);
-    return fileExists(full) ? full : L"";
+    if (fileExists(full)) outPath = full;
+    return true;
 }
 
 // MARK: - Dialogs & Export
@@ -1100,16 +1173,51 @@ int StorageManager::saveTextFilesToFolderWithDialog(
     return written;
 }
 
-json StorageManager::saveMarkdownBundleWithDialog(
+static bool isValidPartFile(const std::wstring& path) {
+    return fileExists(path) && getFileSize(path) >= 1024 && !isTextOrHtmlFileHeader(path);
+}
+
+bool StorageManager::resolveExportNotesDirLocked(
+    const AccountSession& expected,
+    bool needsImages,
+    std::wstring& outDir,
+    StorageApiResult& outErr
+) const {
+    outDir.clear();
+    bool hasHeaders = !expected.userId.empty() || !expected.sessionId.empty();
+    if (hasHeaders || needsImages) {
+        if (!expected.matches(activeUserId_, sessionId_)) {
+            outErr = sessionErrorLocked();
+            return false;
+        }
+        outDir = notesDirFor(activeUserId_);
+    }
+    return true;
+}
+
+StorageApiResult StorageManager::saveMarkdownBundleWithDialog(
+    const AccountSession& expected,
     const std::string& defaultName,
     const std::string& content,
     const std::vector<std::string>& imageNames
 ) {
+    std::wstring notesDir;
+    {
+        std::lock_guard<std::mutex> lk(ioMu_);
+        StorageApiResult err;
+        if (!resolveExportNotesDirLocked(expected, !imageNames.empty(), notesDir, err)) {
+            return err;
+        }
+    }
+
     std::vector<std::pair<std::wstring, std::wstring>> validImages;
-    for (const auto& raw : imageNames) {
-        std::wstring safe = baseName(utf8ToWide(raw));
-        std::wstring full = noteImagePath(wideToUtf8(safe));
-        if (!full.empty()) validImages.emplace_back(safe, full);
+    if (!notesDir.empty()) {
+        for (const auto& raw : imageNames) {
+            std::wstring safe = baseName(utf8ToWide(raw));
+            if (safe.empty() || fileExtensionLower(safe) != L"png") continue;
+            std::wstring full = joinPath(notesDir, safe);
+            if (fileExists(full)) validImages.emplace_back(safe, full);
+        }
     }
 
     std::wstring base = utf8ToWide(defaultName);
@@ -1119,16 +1227,18 @@ json StorageManager::saveMarkdownBundleWithDialog(
     if (validImages.empty()) {
         std::wstring filter = makeFilter(L"Markdown 笔记 (*.md)\0*.md\0所有文件 (*.*)\0*.*\0");
         std::wstring dest = showSaveDialog(cleanBase + L".md", L"导出 Markdown 笔记", filter);
-        if (dest.empty()) return {{"saved", false}, {"cancelled", true}};
+        if (dest.empty()) return makeOk({{"saved", false}, {"cancelled", true}});
         if (!writeFileAtomic(dest, content)) {
-            return {{"saved", false}, {"cancelled", false}, {"error", "写入 Markdown 文件失败"}};
+            StorageApiResult err = makeErr(500, "export_failed", "写入 Markdown 文件失败");
+            err.body = {{"saved", false}, {"cancelled", false}, {"error", "写入 Markdown 文件失败"}};
+            return err;
         }
         revealInExplorer(dest);
-        return {{"saved", true}, {"cancelled", false}};
+        return makeOk({{"saved", true}, {"cancelled", false}});
     }
 
     std::wstring parentDir = showPickFolderDialog(L"选择保存目录（将创建同名笔记文件夹，含 Markdown 和 images/ 截图）");
-    if (parentDir.empty()) return {{"saved", false}, {"cancelled", true}};
+    if (parentDir.empty()) return makeOk({{"saved", false}, {"cancelled", true}});
 
     std::wstring targetDir = joinPath(parentDir, cleanBase);
     if (dirExists(targetDir) || fileExists(targetDir)) {
@@ -1141,26 +1251,33 @@ json StorageManager::saveMarkdownBundleWithDialog(
     }
     std::wstring imagesDir = joinPath(targetDir, L"images");
     if (!ensureDir(imagesDir)) {
-        return {{"saved", false}, {"cancelled", false}, {"error", "创建导出目录失败"}};
+        StorageApiResult err = makeErr(500, "export_failed", "创建导出目录失败");
+        err.body = {{"saved", false}, {"cancelled", false}, {"error", "创建导出目录失败"}};
+        return err;
     }
 
     std::wstring mdName = sanitizeWindowsFilename(baseName(targetDir), L"笔记") + L".md";
     std::wstring mdPath = joinPath(targetDir, mdName);
     if (!writeFileAtomic(mdPath, content)) {
-        return {{"saved", false}, {"cancelled", false}, {"error", "写入 Markdown 文件失败"}};
+        StorageApiResult err = makeErr(500, "export_failed", "写入 Markdown 文件失败");
+        err.body = {{"saved", false}, {"cancelled", false}, {"error", "写入 Markdown 文件失败"}};
+        return err;
     }
     int copied = 0;
     for (const auto& item : validImages) {
         if (!CopyFileW(item.second.c_str(), joinPath(imagesDir, item.first).c_str(), FALSE)) {
-            return {{"saved", false}, {"cancelled", false}, {"error", "复制截图文件失败"}};
+            StorageApiResult err = makeErr(500, "export_failed", "复制截图文件失败");
+            err.body = {{"saved", false}, {"cancelled", false}, {"error", "复制截图文件失败"}};
+            return err;
         }
         ++copied;
     }
     revealInExplorer(mdPath);
-    return {{"saved", true}, {"cancelled", false}, {"imagesCopied", copied}};
+    return makeOk({{"saved", true}, {"cancelled", false}, {"imagesCopied", copied}});
 }
 
 std::string StorageManager::buildNotesHtmlDocument(
+    const std::wstring& notesDir,
     const std::string& courseName,
     const std::string& lectureTitle,
     const std::string& teacherName,
@@ -1184,13 +1301,16 @@ std::string StorageManager::buildNotesHtmlDocument(
         std::string text = trimAscii(item.value("text", ""));
 
         std::string imgTag;
-        if (item.contains("imageName") && item["imageName"].is_string()) {
-            std::wstring p = noteImagePath(item["imageName"].get<std::string>());
-            if (!p.empty()) {
-                std::string bytes = readFileBytes(p);
-                if (!bytes.empty()) {
-                    imgTag = "<img src=\"data:image/png;base64," + base64Encode(bytes) +
-                             "\" alt=\"课堂截图 " + escapeHtml(timeLabel) + "\" />";
+        if (!notesDir.empty() && item.contains("imageName") && item["imageName"].is_string()) {
+            std::wstring safe = baseName(utf8ToWide(item["imageName"].get<std::string>()));
+            if (!safe.empty() && fileExtensionLower(safe) == L"png") {
+                std::wstring p = joinPath(notesDir, safe);
+                if (fileExists(p)) {
+                    std::string bytes = readFileBytes(p);
+                    if (!bytes.empty()) {
+                        imgTag = "<img src=\"data:image/png;base64," + base64Encode(bytes) +
+                                 "\" alt=\"课堂截图 " + escapeHtml(timeLabel) + "\" />";
+                    }
                 }
             }
         }
@@ -1262,51 +1382,98 @@ std::string StorageManager::buildNotesHtmlDocument(
 </html>)";
 }
 
-bool StorageManager::exportNotesHTMLWithDialog(
+static bool notesArrayHasImage(const json& notes) {
+    if (!notes.is_array()) return false;
+    for (const auto& item : notes) {
+        if (item.is_object() && item.contains("imageName") && item["imageName"].is_string() &&
+            !item["imageName"].get<std::string>().empty()) {
+            return true;
+        }
+    }
+    return false;
+}
+
+StorageApiResult StorageManager::exportNotesHTMLWithDialog(
+    const AccountSession& expected,
     const std::string& defaultName,
     const std::string& courseName,
     const std::string& lectureTitle,
     const std::string& teacherName,
     const json& notes
 ) {
+    std::wstring notesDir;
+    {
+        std::lock_guard<std::mutex> lk(ioMu_);
+        StorageApiResult err;
+        if (!resolveExportNotesDirLocked(expected, notesArrayHasImage(notes), notesDir, err)) {
+            return err;
+        }
+    }
     std::wstring name = utf8ToWide(defaultName);
     if (fileExtensionLower(name) != L"html") name += L".html";
     std::wstring filter = makeFilter(L"网页笔记 (*.html)\0*.html\0所有文件 (*.*)\0*.*\0");
     std::wstring dest = showSaveDialog(name, L"导出单文件网页笔记（图文一体）", filter);
-    if (dest.empty()) return false;
-    std::string html = buildNotesHtmlDocument(courseName, lectureTitle, teacherName, notes);
+    if (dest.empty()) return makeOk({{"saved", false}});
+    std::string html = buildNotesHtmlDocument(notesDir, courseName, lectureTitle, teacherName, notes);
     bool ok = writeFileAtomic(dest, html);
     if (ok) revealInExplorer(dest);
-    return ok;
+    return makeOk({{"saved", ok}});
 }
 
-bool StorageManager::exportNotesPDFWithDialog(
+StorageApiResult StorageManager::exportNotesPDFWithDialog(
+    const AccountSession& expected,
     const std::string& defaultName,
     const std::string& courseName,
     const std::string& lectureTitle,
     const std::string& teacherName,
     const json& notes
 ) {
+    std::wstring notesDir;
+    {
+        std::lock_guard<std::mutex> lk(ioMu_);
+        StorageApiResult err;
+        if (!resolveExportNotesDirLocked(expected, notesArrayHasImage(notes), notesDir, err)) {
+            return err;
+        }
+    }
     std::wstring name = utf8ToWide(defaultName);
     if (fileExtensionLower(name) != L"pdf") name += L".pdf";
     std::wstring filter = makeFilter(L"PDF 文档 (*.pdf)\0*.pdf\0所有文件 (*.*)\0*.*\0");
     std::wstring dest = showSaveDialog(name, L"导出 PDF 笔记（图文一体）", filter);
-    if (dest.empty()) return false;
-    if (!printHtmlToPdf_) return false;
+    if (dest.empty()) return makeOk({{"saved", false}});
+    if (!printHtmlToPdf_) return makeOk({{"saved", false}});
 
-    std::wstring html = utf8ToWide(buildNotesHtmlDocument(courseName, lectureTitle, teacherName, notes));
+    std::wstring html = utf8ToWide(buildNotesHtmlDocument(notesDir, courseName, lectureTitle, teacherName, notes));
     bool ok = printHtmlToPdf_(html, dest);
     if (ok) revealInExplorer(dest);
-    return ok;
+    return makeOk({{"saved", ok}});
 }
 
-bool StorageManager::downloadAndSavePDF(const std::string& urlString, const std::string& defaultName) {
+StorageApiResult StorageManager::downloadAndSavePDF(const AccountSession& expected, const std::string& urlString, const std::string& defaultName) {
+    {
+        std::lock_guard<std::mutex> lk(ioMu_);
+        if (!expected.matches(activeUserId_, sessionId_)) return sessionErrorLocked();
+    }
+
     std::string target = urlString;
     if (target.rfind("/api/", 0) == 0) {
         target = "https://ft.nuaa.edu.cn/jy-application-resourcemanage" + target.substr(4);
     }
     ParsedUrl parsed = parseHttpUrl(target);
-    if (!parsed.valid || !isAllowedNuaaHost(parsed.host)) return false;
+    if (!parsed.valid || !isAllowedNuaaHost(parsed.host)) {
+        return makeErr(400, "invalid_url", "无效或不受支持的课件地址");
+    }
+
+    auto endsWithCI = [](const std::string& s, const std::string& suffix) {
+        if (s.size() < suffix.size()) return false;
+        return toLowerAscii(s.substr(s.size() - suffix.size())) == toLowerAscii(suffix);
+    };
+    std::string pathOnly = parsed.pathAndQuery;
+    size_t qpos = pathOnly.find('?');
+    if (qpos != std::string::npos) pathOnly.resize(qpos);
+    bool expectPDF = endsWithCI(defaultName, ".pdf") ||
+                     endsWithCI(pathOnly, ".pdf") ||
+                     toLowerAscii(urlString).find("/download/pdf") != std::string::npos;
 
     std::vector<std::pair<std::string, std::string>> headers = {
         {"Referer", "https://ft.nuaa.edu.cn/jy-application-resourcemanage-ui/"},
@@ -1314,30 +1481,45 @@ bool StorageManager::downloadAndSavePDF(const std::string& urlString, const std:
     std::string cookie = CookieStore::shared().headerForUrl(parsed.host, parsed.pathAndQuery, parsed.isHttps);
     if (!cookie.empty()) headers.emplace_back("Cookie", cookie);
 
-    SimpleHttpResponse res = winHttpRequest("GET", target, headers, "", false, 30000);
-    if (!res.ok || res.status != 200 || res.body.empty()) return false;
+    SimpleHttpResponse res = winHttpRequest("GET", target, headers, "", true, 30000);
+    if (!res.ok) {
+        return makeErr(502, "download_failed", "课件下载失败：" + res.error);
+    }
+
+    std::string errMsg = validateCoursewareDownloadResponse(res.status, res.location, res.contentType, res.body, expectPDF);
+    if (!errMsg.empty()) {
+        int status = (res.status == 401 || res.status == 403 || errMsg.find("登录已失效") != std::string::npos) ? 401 : 422;
+        return makeErr(status, "invalid_courseware_file", errMsg);
+    }
+
+    {
+        std::lock_guard<std::mutex> lk(ioMu_);
+        if (!expected.matches(activeUserId_, sessionId_)) return sessionErrorLocked();
+    }
 
     std::wstring filter = makeFilter(L"PDF / 课程资料 (*.*)\0*.*\0");
     std::wstring dest = showSaveDialog(utf8ToWide(defaultName), L"保存课程资料", filter);
-    if (dest.empty()) return false;
-    bool ok = writeFileAtomic(dest, res.body);
-    if (ok) revealInExplorer(dest);
-    return ok;
+    if (dest.empty()) return makeOk({{"saved", false}, {"cancelled", true}});
+    if (!writeFileAtomic(dest, res.body)) {
+        return makeErr(500, "write_failed", "保存课件失败");
+    }
+    revealInExplorer(dest);
+    return makeOk({{"saved", true}, {"cancelled", false}});
 }
 
-bool StorageManager::openOfflineFolder(const std::string& fileName) {
+StorageApiResult StorageManager::openOfflineFolder(const AccountSession& expected, const std::string& fileName) {
     std::wstring dir;
     {
         std::lock_guard<std::mutex> lk(ioMu_);
-        if (activeUserId_.empty()) return false;
+        if (!expected.matches(activeUserId_, sessionId_)) return sessionErrorLocked();
         ensureUserDirs(activeUserId_);
         dir = offlineVideosDirFor(activeUserId_);
     }
     if (!fileName.empty()) {
-        std::wstring p = offlineVideoPath(fileName);
-        if (!p.empty()) {
+        std::wstring p = joinPath(dir, baseName(utf8ToWide(fileName)));
+        if (fileExtensionLower(p) == L"mp4" && fileExists(p)) {
             revealInExplorer(p);
-            return true;
+            return makeOk({{"ok", true}});
         }
     }
     auto fn = [dir]() {
@@ -1345,7 +1527,7 @@ bool StorageManager::openOfflineFolder(const std::string& fileName) {
     };
     if (dispatchUi_) dispatchUi_(fn);
     else fn();
-    return true;
+    return makeOk({{"ok", true}});
 }
 
 // MARK: - Offline Video Downloads (P1-04 track probe, P1-05 validation & staging atomic replace, P2-02 concurrency)
@@ -1353,6 +1535,7 @@ void StorageManager::loadOfflineIndexLocked(const std::string& userId) {
     std::wstring indexPath = offlineIndexPathFor(userId);
     std::wstring videosDir = offlineVideosDirFor(userId);
     std::wstring rootDir = offlineRootDirFor(userId);
+    std::wstring tmpDir = offlineTmpDirFor(userId);
     std::string raw = readFileBytes(indexPath);
     if (raw.empty()) return;
     bool dirty = false;
@@ -1364,17 +1547,37 @@ void StorageManager::loadOfflineIndexLocked(const std::string& userId) {
             if (!item.is_object()) continue;
             OfflineRecord rec = OfflineRecord::fromJson(item);
             if (rec.courId.empty()) continue;
-            if (rec.status == "downloading") {
-                if (!rec.primaryUrl.empty()) {
-                    rec.status = "paused";
-                    rec.stage = "已暂停";
-                } else {
-                    rec.status = "error";
-                    rec.stage = "需重新下载";
-                    rec.error = "上次下载已中断且缺少续传信息，请重新下载";
-                }
-                rec.speedBytesPerSec = 0.0;
-                dirty = true;
+            if (rec.status == "downloading" || rec.status == "paused") {
+                std::string tok = sanitizeToken(rec.courId);
+                auto checkPart = [&](bool doneFlag, const std::string& role) -> bool {
+                    if (!doneFlag) return false;
+                    std::wstring p = joinPath(tmpDir, utf8ToWide(tok + "_" + role + ".part"));
+                    if (!fileExists(p)) return false;
+                    if (!isValidPartFile(p)) {
+                        DeleteFileW(p.c_str());
+                        return false;
+                    }
+                    return true;
+                };
+                bool needSec = !rec.secondaryUrl.empty() || rec.secondaryDone;
+                bool needAud = !rec.audioUrl.empty() || rec.audioDone;
+                bool pValid = checkPart(rec.primaryDone, "primary");
+                bool sValid = needSec ? checkPart(rec.secondaryDone, "secondary") : false;
+                bool aValid = needAud ? checkPart(rec.audioDone, "audio") : false;
+                OfflineRecoveryDecision decision = reconcileOfflineRecordOnLoad(
+                    rec.status, rec.stage, rec.error,
+                    rec.primaryDone, pValid, !rec.primaryUrl.empty() && isAllowedNuaaURL(rec.primaryUrl),
+                    needSec, rec.secondaryDone, sValid, !rec.secondaryUrl.empty() && isAllowedNuaaURL(rec.secondaryUrl),
+                    needAud, rec.audioDone, aValid, !rec.audioUrl.empty() && isAllowedNuaaURL(rec.audioUrl)
+                );
+                rec.primaryDone = decision.primaryDone;
+                rec.secondaryDone = decision.secondaryDone;
+                rec.audioDone = decision.audioDone;
+                rec.status = decision.status;
+                rec.stage = decision.stage;
+                rec.error = decision.error;
+                if (rec.status == "paused" || rec.status == "error") rec.speedBytesPerSec = 0.0;
+                if (decision.dirty) dirty = true;
             } else if (rec.status == "done") {
                 std::wstring safeP = baseName(utf8ToWide(rec.fileName));
                 std::wstring p1 = joinPath(videosDir, safeP);
@@ -1439,7 +1642,7 @@ void StorageManager::loadOfflineIndexLocked(const std::string& userId) {
     } catch (...) {}
 }
 
-void StorageManager::saveOfflineIndexLocked(const std::string& userId) const {
+bool StorageManager::saveOfflineIndexLocked(const std::string& userId) const {
     std::vector<OfflineRecord> list;
     list.reserve(offlineRecords_.size());
     for (const auto& kv : offlineRecords_) list.push_back(kv.second);
@@ -1448,33 +1651,43 @@ void StorageManager::saveOfflineIndexLocked(const std::string& userId) const {
     });
     json arr = json::array();
     for (const auto& r : list) arr.push_back(r.toJson());
-    writeFileAtomic(offlineIndexPathFor(userId), arr.dump());
+    return writeFileAtomic(offlineIndexPathFor(userId), arr.dump());
 }
 
-std::vector<OfflineRecord> StorageManager::listOffline() {
+StorageApiResult StorageManager::listOffline(const AccountSession& expected) {
     std::lock_guard<std::mutex> lk(ioMu_);
-    if (activeUserId_.empty()) return {};
+    if (!expected.matches(activeUserId_, sessionId_)) return sessionErrorLocked();
     std::vector<OfflineRecord> list;
     list.reserve(offlineRecords_.size());
     for (const auto& kv : offlineRecords_) list.push_back(kv.second);
     std::sort(list.begin(), list.end(), [](const OfflineRecord& a, const OfflineRecord& b) {
         return a.createdAt > b.createdAt;
     });
-    return list;
+    json arr = json::array();
+    for (const auto& r : list) arr.push_back(r.toJson());
+    return makeOk({{"records", std::move(arr)}});
 }
 
-std::wstring StorageManager::offlineVideoPath(const std::string& fileName) {
+bool StorageManager::offlineVideoPath(const AccountSession& expected, const std::string& fileName, std::wstring& outPath, StorageApiResult& outErr) {
     std::lock_guard<std::mutex> lk(ioMu_);
-    if (activeUserId_.empty()) return {};
+    outPath.clear();
+    if (!expected.matches(activeUserId_, sessionId_)) {
+        outErr = sessionErrorLocked();
+        return false;
+    }
     std::wstring safe = baseName(utf8ToWide(fileName));
-    if (safe.empty() || fileExtensionLower(safe) != L"mp4") return {};
+    if (safe.empty() || fileExtensionLower(safe) != L"mp4") return true;
     std::wstring full = joinPath(offlineVideosDirFor(activeUserId_), safe);
-    if (fileExists(full)) return full;
+    if (fileExists(full)) {
+        outPath = full;
+        return true;
+    }
     std::wstring legacy = joinPath(offlineRootDirFor(activeUserId_), safe);
-    return fileExists(legacy) ? legacy : L"";
+    if (fileExists(legacy)) outPath = legacy;
+    return true;
 }
 
-StorageApiResult StorageManager::startOfflineDownload(const json& payload) {
+StorageApiResult StorageManager::startOfflineDownload(const AccountSession& expected, const json& payload) {
     std::string courId = payload.value("courId", "");
     std::string primaryUrl = payload.value("primaryUrl", payload.value("rawUrl", ""));
     if (courId.empty() || !isAllowedNuaaURL(primaryUrl)) {
@@ -1518,7 +1731,7 @@ StorageApiResult StorageManager::startOfflineDownload(const json& payload) {
     OfflineRecord rec;
     {
         std::lock_guard<std::mutex> lk(ioMu_);
-        if (activeUserId_.empty()) return makeErr(403, "no_active_account", "未登录账号，无法开始下载");
+        if (!expected.matches(activeUserId_, sessionId_)) return sessionErrorLocked();
         std::string uid = activeUserId_;
         ensureUserDirs(uid);
         std::wstring videosDir = offlineVideosDirFor(uid);
@@ -1571,21 +1784,18 @@ StorageApiResult StorageManager::startOfflineDownload(const json& payload) {
         ctx->primaryDest = joinPath(videosDir, utf8ToWide(fileName));
         ctx->primaryPart = joinPath(tmpDir, utf8ToWide(baseTok + "_primary.part"));
         ctx->primaryStaging = joinPath(tmpDir, utf8ToWide(baseTok + "_primary.staging.mp4"));
-        DeleteFileW(ctx->primaryPart.c_str());
-        DeleteFileW(ctx->primaryStaging.c_str());
         if (!secondaryUrl.empty()) {
             ctx->needSecondary = true;
             ctx->secondaryDest = joinPath(videosDir, utf8ToWide(secondaryFileName));
             ctx->secondaryPart = joinPath(tmpDir, utf8ToWide(baseTok + "_secondary.part"));
             ctx->secondaryStaging = joinPath(tmpDir, utf8ToWide(baseTok + "_secondary.staging.mp4"));
-            DeleteFileW(ctx->secondaryPart.c_str());
-            DeleteFileW(ctx->secondaryStaging.c_str());
         }
         if (!audioUrl.empty()) {
             ctx->needAudio = true;
             ctx->audioPart = joinPath(tmpDir, utf8ToWide(baseTok + "_audio.part"));
-            DeleteFileW(ctx->audioPart.c_str());
         }
+        ctx->workerMu = workerLockForLocked(ctx->primaryPart);
+        ctx->fresh = true;
         ctx->lastSampleSec = monotonicSec();
         runId = ctx->desiredRunId.fetch_add(1) + 1;
 
@@ -1598,9 +1808,9 @@ StorageApiResult StorageManager::startOfflineDownload(const json& payload) {
     return makeOk({{"record", rec.toJson()}});
 }
 
-StorageApiResult StorageManager::pauseOffline(const std::string& courId) {
+StorageApiResult StorageManager::pauseOffline(const AccountSession& expected, const std::string& courId) {
     std::lock_guard<std::mutex> lk(ioMu_);
-    if (activeUserId_.empty()) return makeErr(403, "no_active_account", "未登录账号");
+    if (!expected.matches(activeUserId_, sessionId_)) return sessionErrorLocked();
     auto it = offlineRecords_.find(courId);
     if (it == offlineRecords_.end() || it->second.status != "downloading") {
         return makeErr(404, "not_downloading", "该任务当前未在下载中");
@@ -1617,27 +1827,35 @@ StorageApiResult StorageManager::pauseOffline(const std::string& courId) {
     return makeOk({{"record", out.toJson()}});
 }
 
-StorageApiResult StorageManager::resumeOffline(const std::string& courId) {
+StorageApiResult StorageManager::resumeOffline(const AccountSession& expected, const std::string& courId) {
     std::shared_ptr<JobContext> ctx;
     uint64_t runId = 0;
     OfflineRecord out;
     {
         std::lock_guard<std::mutex> lk(ioMu_);
-        if (activeUserId_.empty()) return makeErr(403, "no_active_account", "未登录账号");
+        if (!expected.matches(activeUserId_, sessionId_)) return sessionErrorLocked();
         auto it = offlineRecords_.find(courId);
         if (it == offlineRecords_.end() || it->second.status != "paused") {
             return makeErr(404, "not_paused", "没有可恢复的暂停任务");
         }
         std::string uid = activeUserId_;
         ensureUserDirs(uid);
+        auto checkPartValid = [&](bool flag, const std::wstring& partPath) -> bool {
+            if (!flag || partPath.empty() || !fileExists(partPath)) return false;
+            if (!isValidPartFile(partPath)) {
+                DeleteFileW(partPath.c_str());
+                return false;
+            }
+            return true;
+        };
         auto jit = activeJobs_.find(courId);
         if (jit != activeJobs_.end() && !jit->second->deleted && !jit->second->completed) {
             ctx = jit->second;
+            ctx->primaryDone = checkPartValid(ctx->primaryDone, ctx->primaryPart);
+            if (ctx->needSecondary) ctx->secondaryDone = checkPartValid(ctx->secondaryDone, ctx->secondaryPart);
+            if (ctx->needAudio) ctx->audioDone = checkPartValid(ctx->audioDone, ctx->audioPart);
         } else {
             const OfflineRecord& rec = it->second;
-            if (rec.primaryUrl.empty() || !isAllowedNuaaURL(rec.primaryUrl)) {
-                return makeErr(409, "cannot_resume", "缺少续传地址，请重新下载");
-            }
             std::string baseTok = sanitizeToken(courId);
             std::wstring videosDir = offlineVideosDirFor(uid);
             std::wstring tmpDir = offlineTmpDirFor(uid);
@@ -1654,21 +1872,44 @@ StorageApiResult StorageManager::resumeOffline(const std::string& courId) {
             ctx->primaryDest = joinPath(videosDir, baseName(utf8ToWide(rec.fileName)));
             ctx->primaryPart = joinPath(tmpDir, utf8ToWide(baseTok + "_primary.part"));
             ctx->primaryStaging = joinPath(tmpDir, utf8ToWide(baseTok + "_primary.staging.mp4"));
-            ctx->primaryDone = rec.primaryDone && fileExists(ctx->primaryPart);
-            if (!rec.secondaryUrl.empty() && !rec.secondaryFileName.empty()) {
+            ctx->workerMu = workerLockForLocked(ctx->primaryPart);
+            ctx->primaryDone = checkPartValid(rec.primaryDone, ctx->primaryPart);
+            if ((!rec.secondaryUrl.empty() || rec.secondaryDone) && !rec.secondaryFileName.empty()) {
                 ctx->needSecondary = true;
                 ctx->secondaryDest = joinPath(videosDir, baseName(utf8ToWide(rec.secondaryFileName)));
                 ctx->secondaryPart = joinPath(tmpDir, utf8ToWide(baseTok + "_secondary.part"));
                 ctx->secondaryStaging = joinPath(tmpDir, utf8ToWide(baseTok + "_secondary.staging.mp4"));
-                ctx->secondaryDone = rec.secondaryDone && fileExists(ctx->secondaryPart);
+                ctx->secondaryDone = checkPartValid(rec.secondaryDone, ctx->secondaryPart);
             }
-            if (!rec.audioUrl.empty()) {
+            if (!rec.audioUrl.empty() || rec.audioDone) {
                 ctx->needAudio = true;
                 ctx->audioPart = joinPath(tmpDir, utf8ToWide(baseTok + "_audio.part"));
-                ctx->audioDone = rec.audioDone && fileExists(ctx->audioPart);
+                ctx->audioDone = checkPartValid(rec.audioDone, ctx->audioPart);
             }
             activeJobs_[courId] = ctx;
         }
+        bool hasPUrl = !ctx->primaryUrl.empty() && isAllowedNuaaURL(ctx->primaryUrl);
+        bool hasSUrl = !ctx->secondaryUrl.empty() && isAllowedNuaaURL(ctx->secondaryUrl);
+        bool hasAUrl = !ctx->audioUrl.empty() && isAllowedNuaaURL(ctx->audioUrl);
+        if (!canResumeOfflineParts(
+                true, ctx->primaryDone, hasPUrl,
+                ctx->needSecondary, ctx->secondaryDone, hasSUrl,
+                ctx->needAudio, ctx->audioDone, hasAUrl)) {
+            activeJobs_.erase(courId);
+            it->second.primaryDone = ctx->primaryDone;
+            it->second.secondaryDone = ctx->secondaryDone;
+            it->second.audioDone = ctx->audioDone;
+            it->second.status = "error";
+            it->second.stage = "需重新下载";
+            it->second.error = "无法恢复下载任务（地址无效或缺失），请重新下载";
+            it->second.speedBytesPerSec = 0.0;
+            saveOfflineIndexLocked(uid);
+            return makeErr(409, "cannot_resume", it->second.error);
+        }
+        it->second.primaryDone = ctx->primaryDone;
+        it->second.secondaryDone = ctx->secondaryDone;
+        it->second.audioDone = ctx->audioDone;
+        bool allReady = ctx->primaryDone && (!ctx->needSecondary || ctx->secondaryDone) && (!ctx->needAudio || ctx->audioDone);
         ctx->failed = false;
         runId = ctx->desiredRunId.fetch_add(1) + 1;
         {
@@ -1678,7 +1919,7 @@ StorageApiResult StorageManager::resumeOffline(const std::string& courId) {
             ctx->smoothedSpeed = 0.0;
         }
         it->second.status = "downloading";
-        it->second.stage = "下载中";
+        it->second.stage = allReady ? "校验封装中" : "下载中";
         it->second.speedBytesPerSec = 0.0;
         it->second.error.clear();
         out = it->second;
@@ -1688,11 +1929,11 @@ StorageApiResult StorageManager::resumeOffline(const std::string& courId) {
     return makeOk({{"record", out.toJson()}});
 }
 
-StorageApiResult StorageManager::retryOffline(const std::string& courId) {
+StorageApiResult StorageManager::retryOffline(const AccountSession& expected, const std::string& courId) {
     json payload;
     {
         std::lock_guard<std::mutex> lk(ioMu_);
-        if (activeUserId_.empty()) return makeErr(403, "no_active_account", "未登录账号");
+        if (!expected.matches(activeUserId_, sessionId_)) return sessionErrorLocked();
         auto it = offlineRecords_.find(courId);
         if (it == offlineRecords_.end()) return makeErr(404, "not_found", "未找到该离线任务");
         const OfflineRecord& rec = it->second;
@@ -1712,24 +1953,34 @@ StorageApiResult StorageManager::retryOffline(const std::string& courId) {
         if (!rec.courBeginTime.empty()) payload["courBeginTime"] = rec.courBeginTime;
         if (rec.hasDurationSec) payload["durationSec"] = rec.durationSec;
     }
-    return startOfflineDownload(payload);
+    return startOfflineDownload(expected, payload);
 }
 
-StorageApiResult StorageManager::deleteOffline(const std::string& courId) {
+StorageApiResult StorageManager::deleteOffline(const AccountSession& expected, const std::string& courId) {
     std::shared_ptr<JobContext> job;
+    std::shared_ptr<std::mutex> partLock;
     OfflineRecord rec;
     bool hadRec = false;
     std::string uid;
+    std::string baseTok = sanitizeToken(courId);
+    std::wstring tmpDir;
+    std::wstring videosDir;
+    std::wstring rootDir;
     {
         std::lock_guard<std::mutex> lk(ioMu_);
-        if (activeUserId_.empty()) return makeErr(403, "no_active_account", "未登录账号");
+        if (!expected.matches(activeUserId_, sessionId_)) return sessionErrorLocked();
         uid = activeUserId_;
+        tmpDir = offlineTmpDirFor(uid);
+        videosDir = offlineVideosDirFor(uid);
+        rootDir = offlineRootDirFor(uid);
+        std::wstring primaryPart = joinPath(tmpDir, utf8ToWide(baseTok + "_primary.part"));
         if (auto jit = activeJobs_.find(courId); jit != activeJobs_.end()) {
             job = jit->second;
             job->deleted = true;
             job->desiredRunId.fetch_add(1);
             activeJobs_.erase(jit);
         }
+        partLock = job ? job->workerMu : workerLockForLocked(primaryPart);
         if (auto it = offlineRecords_.find(courId); it != offlineRecords_.end()) {
             rec = it->second;
             hadRec = true;
@@ -1737,22 +1988,30 @@ StorageApiResult StorageManager::deleteOffline(const std::string& courId) {
             saveOfflineIndexLocked(uid);
         }
     }
-    std::wstring videosDir = offlineVideosDirFor(uid);
-    auto cleanup = [job, rec, hadRec, videosDir]() {
+    auto cleanup = [this, job, partLock, rec, hadRec, tmpDir, videosDir, rootDir, baseTok, uid, courId]() {
+        std::unique_lock<std::mutex> worker(*partLock);
+        std::lock_guard<std::mutex> lk(ioMu_);
+        if (activeUserId_ == uid && offlineRecords_.count(courId)) return;
+        for (const char* suffix : {"_primary.part", "_secondary.part", "_audio.part", "_primary.staging.mp4", "_secondary.staging.mp4"}) {
+            DeleteFileW(joinPath(tmpDir, utf8ToWide(baseTok + suffix)).c_str());
+        }
         if (job) {
-            std::lock_guard<std::mutex> wlk(job->workerMu);
-            DeleteFileW(job->primaryPart.c_str());
-            DeleteFileW(job->primaryStaging.c_str());
+            if (!job->primaryPart.empty()) DeleteFileW(job->primaryPart.c_str());
+            if (!job->primaryStaging.empty()) DeleteFileW(job->primaryStaging.c_str());
             if (!job->secondaryPart.empty()) DeleteFileW(job->secondaryPart.c_str());
             if (!job->secondaryStaging.empty()) DeleteFileW(job->secondaryStaging.c_str());
             if (!job->audioPart.empty()) DeleteFileW(job->audioPart.c_str());
         }
         if (hadRec) {
             if (!rec.fileName.empty()) {
-                DeleteFileW(joinPath(videosDir, baseName(utf8ToWide(rec.fileName))).c_str());
+                std::wstring safe = baseName(utf8ToWide(rec.fileName));
+                DeleteFileW(joinPath(videosDir, safe).c_str());
+                DeleteFileW(joinPath(rootDir, safe).c_str());
             }
             if (!rec.secondaryFileName.empty()) {
-                DeleteFileW(joinPath(videosDir, baseName(utf8ToWide(rec.secondaryFileName))).c_str());
+                std::wstring safe = baseName(utf8ToWide(rec.secondaryFileName));
+                DeleteFileW(joinPath(videosDir, safe).c_str());
+                DeleteFileW(joinPath(rootDir, safe).c_str());
             }
         }
     };
@@ -1764,9 +2023,26 @@ StorageApiResult StorageManager::deleteOffline(const std::string& courId) {
     return makeOk({{"ok", true}});
 }
 
-void StorageManager::updateOfflineStage(const std::string& courId, const std::string& ownerUserId, const std::string& stage, double progress) {
+std::shared_ptr<std::mutex> StorageManager::workerLockForLocked(const std::wstring& part) {
+    auto& weak = workerLocks_[part];
+    auto lock = weak.lock();
+    if (!lock) {
+        lock = std::make_shared<std::mutex>();
+        weak = lock;
+    }
+    return lock;
+}
+
+bool StorageManager::currentJobLocked(const std::shared_ptr<JobContext>& ctx, uint64_t runId) const {
+    auto it = activeJobs_.find(ctx->courId);
+    return activeUserId_ == ctx->ownerUserId && it != activeJobs_.end() && it->second == ctx &&
+           !ctx->deleted && !ctx->completed && ctx->desiredRunId == runId;
+}
+
+void StorageManager::updateOfflineStage(const std::shared_ptr<JobContext>& ctx, uint64_t runId, const std::string& stage, double progress) {
     std::lock_guard<std::mutex> lk(ioMu_);
-    if (activeUserId_ != ownerUserId) return;
+    if (!currentJobLocked(ctx, runId)) return;
+    const auto& courId = ctx->courId;
     auto it = offlineRecords_.find(courId);
     if (it == offlineRecords_.end()) return;
     it->second.stage = stage;
@@ -1774,9 +2050,10 @@ void StorageManager::updateOfflineStage(const std::string& courId, const std::st
     it->second.progress = std::max(it->second.progress, std::min(0.99, progress));
 }
 
-void StorageManager::markOfflineError(const std::string& courId, const std::string& ownerUserId, const std::string& message) {
+void StorageManager::markOfflineError(const std::shared_ptr<JobContext>& ctx, uint64_t runId, const std::string& message) {
     std::lock_guard<std::mutex> lk(ioMu_);
-    if (activeUserId_ != ownerUserId) return;
+    if (!currentJobLocked(ctx, runId)) return;
+    const auto& courId = ctx->courId;
     activeJobs_.erase(courId);
     auto it = offlineRecords_.find(courId);
     if (it == offlineRecords_.end() || it->second.status == "done") return;
@@ -1784,7 +2061,7 @@ void StorageManager::markOfflineError(const std::string& courId, const std::stri
     it->second.stage = "失败";
     it->second.error = message;
     it->second.speedBytesPerSec = 0.0;
-    saveOfflineIndexLocked(ownerUserId);
+    saveOfflineIndexLocked(ctx->ownerUserId);
 }
 
 bool StorageManager::downloadFileWithRange(
@@ -1868,8 +2145,10 @@ bool StorageManager::downloadFileWithRange(
         return false;
     }
     if (status == 416) {
+        const auto range = queryWinHttpHeaderStr(hReq, WINHTTP_QUERY_CONTENT_RANGE);
         WinHttpCloseHandle(hReq); WinHttpCloseHandle(hConnect); WinHttpCloseHandle(hSession);
-        if (getFileSize(partPath) < 1024 || isTextOrHtmlFileHeader(partPath)) {
+        if (isStale()) return false;
+        if (range != "bytes */" + std::to_string(existingBytes) || existingBytes < 1024 || isTextOrHtmlFileHeader(partPath)) {
             DeleteFileW(partPath.c_str());
             outError = "现有临时缓存无效，请重试";
             return false;
@@ -1903,6 +2182,20 @@ bool StorageManager::downloadFileWithRange(
     }
     int64_t totalExpected = (contentLen > 0) ? (startOffset + contentLen) : 0;
 
+    if (status == 206) {
+        const auto range = queryWinHttpHeaderStr(hReq, WINHTTP_QUERY_CONTENT_RANGE);
+        int64_t length = completeRangeLength(range, existingBytes, contentLen);
+        if (length <= 0) {
+            WinHttpCloseHandle(hReq); WinHttpCloseHandle(hConnect); WinHttpCloseHandle(hSession);
+            outError = "续传范围与缓存不一致或下载不完整，请重新下载";
+            return false;
+        }
+        totalExpected = length;
+    }
+    if (isStale()) {
+        WinHttpCloseHandle(hReq); WinHttpCloseHandle(hConnect); WinHttpCloseHandle(hSession);
+        return false;
+    }
     HANDLE hFile = CreateFileW(
         partPath.c_str(),
         GENERIC_WRITE,
@@ -1953,7 +2246,7 @@ bool StorageManager::downloadFileWithRange(
             ratio = ctx->averageRatioLocked();
         }
         std::lock_guard<std::mutex> lk(ioMu_);
-        if (activeUserId_ != ctx->ownerUserId) return;
+        if (!currentJobLocked(ctx, runId)) return;
         if (auto it = offlineRecords_.find(ctx->courId); it != offlineRecords_.end() && it->second.status == "downloading") {
             it->second.receivedBytes = sumRecv;
             it->second.totalBytes = sumExp;
@@ -1992,7 +2285,7 @@ bool StorageManager::downloadFileWithRange(
         recordBytes(received);
     }
 
-    FlushFileBuffers(hFile);
+    if (ok && !FlushFileBuffers(hFile)) { ok = false; outError = "无法将下载内容写入磁盘"; }
     CloseHandle(hFile);
     WinHttpCloseHandle(hReq);
     WinHttpCloseHandle(hConnect);
@@ -2025,12 +2318,23 @@ bool StorageManager::downloadFileWithRange(
 void StorageManager::launchJobWorker(const std::shared_ptr<JobContext>& ctx, uint64_t runId) {
     std::thread([this, ctx, runId]() {
         // Strict serialization per job so rapid Pause -> Resume never collides on .part or staging files (P2-02)
-        std::unique_lock<std::mutex> workerLock(ctx->workerMu);
+        std::unique_lock<std::mutex> workerLock(*ctx->workerMu);
         auto isStale = [&]() -> bool {
             return ctx->deleted.load() || ctx->completed.load() || ctx->desiredRunId.load() != runId;
         };
         if (isStale() || ctx->failed.load()) return;
 
+        // A replaced job may still be releasing its exclusive WinHTTP file handles.
+        // Clear old parts only once this job owns the shared per-file lock.
+        if (ctx->fresh) {
+            for (const auto& path : {ctx->primaryPart, ctx->primaryStaging, ctx->secondaryPart, ctx->secondaryStaging, ctx->audioPart}) {
+                if (!path.empty() && fileExists(path) && !DeleteFileW(path.c_str())) {
+                    markOfflineError(ctx, runId, "无法清理旧缓存临时文件");
+                    return;
+                }
+            }
+            ctx->fresh = false;
+        }
         auto runRole = [&](const std::string& role, const std::string& url, const std::wstring& partPath, bool& doneFlag) {
             if (doneFlag || isStale() || ctx->failed.load()) return;
             std::string err;
@@ -2040,7 +2344,7 @@ void StorageManager::launchJobWorker(const std::shared_ptr<JobContext>& ctx, uin
                     doneFlag = true;
                 }
                 std::lock_guard<std::mutex> lk(ioMu_);
-                if (activeUserId_ == ctx->ownerUserId) {
+                if (currentJobLocked(ctx, runId)) {
                     if (auto it = offlineRecords_.find(ctx->courId); it != offlineRecords_.end()) {
                         if (role == "primary") it->second.primaryDone = true;
                         else if (role == "secondary") it->second.secondaryDone = true;
@@ -2050,7 +2354,7 @@ void StorageManager::launchJobWorker(const std::shared_ptr<JobContext>& ctx, uin
                 }
             } else if (!isStale()) {
                 if (!ctx->failed.exchange(true)) {
-                    markOfflineError(ctx->courId, ctx->ownerUserId, err.empty() ? "下载失败" : err);
+                    markOfflineError(ctx, runId, err.empty() ? "下载失败" : err);
                 }
             }
         };
@@ -2083,9 +2387,10 @@ void StorageManager::launchJobWorker(const std::shared_ptr<JobContext>& ctx, uin
 
         // 1. Validate raw primary source before processing
         VideoResolutionInfo rawPInfo = validateVideoFile(ctx->primaryPart);
+        if (isStale()) return;
         if (!rawPInfo.valid) {
             cleanupAllTemps();
-            markOfflineError(ctx->courId, ctx->ownerUserId, "主视频无效：" + (rawPInfo.error.empty() ? "无法读取视频轨道" : rawPInfo.error));
+            markOfflineError(ctx, runId, "主视频无效：" + (rawPInfo.error.empty() ? "无法读取视频轨道" : rawPInfo.error));
             return;
         }
 
@@ -2093,8 +2398,13 @@ void StorageManager::launchJobWorker(const std::shared_ptr<JobContext>& ctx, uin
         bool wantMuxAudio = ctx->needAudio && !ctx->audioPart.empty() && fileExists(ctx->audioPart) &&
                             !rawPInfo.hasAudio && hasAudioTrack(ctx->audioPart);
         bool expectAudio = rawPInfo.hasAudio || wantMuxAudio;
+        if (ctx->needAudio && !expectAudio) {
+            cleanupAllTemps();
+            markOfflineError(ctx, runId, "人声音轨无效，已取消覆盖原有缓存");
+            return;
+        }
 
-        updateOfflineStage(ctx->courId, ctx->ownerUserId, wantsTranscode ? "压缩转码中" : (wantMuxAudio ? "合成人声音轨" : "校验保存中"), 0.68);
+        updateOfflineStage(ctx, runId, wantsTranscode ? "压缩转码中" : (wantMuxAudio ? "合成人声音轨" : "校验保存中"), 0.68);
         double span1 = ctx->needSecondary ? 0.16 : 0.28;
         bool pOk = transcodeVideo(
             ctx->primaryPart,
@@ -2102,7 +2412,7 @@ void StorageManager::launchJobWorker(const std::shared_ptr<JobContext>& ctx, uin
             ctx->primaryStaging,
             ctx->quality,
             [&](double r) {
-                updateOfflineStage(ctx->courId, ctx->ownerUserId, wantsTranscode ? "压缩转码中" : "合成保存中", 0.68 + r * span1);
+                updateOfflineStage(ctx, runId, wantsTranscode ? "压缩转码中" : "合成保存中", 0.68 + r * span1);
             },
             isStale
         );
@@ -2113,19 +2423,20 @@ void StorageManager::launchJobWorker(const std::shared_ptr<JobContext>& ctx, uin
         }
         if (!pOk) {
             cleanupAllTemps();
-            markOfflineError(ctx->courId, ctx->ownerUserId, wantMuxAudio ? "人声音轨合成失败，已取消覆盖原有缓存" : (wantsTranscode ? "主视频压缩转码失败" : "主视频导出失败"));
+            markOfflineError(ctx, runId, wantMuxAudio ? "人声音轨合成失败，已取消覆盖原有缓存" : (wantsTranscode ? "主视频压缩转码失败" : "主视频导出失败"));
             return;
         }
 
         VideoResolutionInfo pFinalInfo = validateVideoFile(ctx->primaryStaging);
+        if (isStale()) { cleanupStaging(); return; }
         if (!pFinalInfo.valid) {
             cleanupAllTemps();
-            markOfflineError(ctx->courId, ctx->ownerUserId, "主视频校验失败：" + (pFinalInfo.error.empty() ? "无有效视频轨道" : pFinalInfo.error));
+            markOfflineError(ctx, runId, "主视频校验失败：" + (pFinalInfo.error.empty() ? "无有效视频轨道" : pFinalInfo.error));
             return;
         }
         if (expectAudio && !pFinalInfo.hasAudio) {
             cleanupAllTemps();
-            markOfflineError(ctx->courId, ctx->ownerUserId, "合成后的视频缺少音轨，请重试");
+            markOfflineError(ctx, runId, "合成后的视频缺少音轨，请重试");
             return;
         }
 
@@ -2134,23 +2445,24 @@ void StorageManager::launchJobWorker(const std::shared_ptr<JobContext>& ctx, uin
         if (ctx->needSecondary) {
             if (ctx->secondaryPart.empty() || !fileExists(ctx->secondaryPart)) {
                 cleanupAllTemps();
-                markOfflineError(ctx->courId, ctx->ownerUserId, "双屏副视频下载缺失，请重新下载");
+                markOfflineError(ctx, runId, "双屏副视频下载缺失，请重新下载");
                 return;
             }
             VideoResolutionInfo rawSInfo = validateVideoFile(ctx->secondaryPart);
+            if (isStale()) { cleanupStaging(); return; }
             if (!rawSInfo.valid) {
                 cleanupAllTemps();
-                markOfflineError(ctx->courId, ctx->ownerUserId, "双屏副视频无效：" + (rawSInfo.error.empty() ? "无法读取视频轨道" : rawSInfo.error));
+                markOfflineError(ctx, runId, "双屏副视频无效：" + (rawSInfo.error.empty() ? "无法读取视频轨道" : rawSInfo.error));
                 return;
             }
-            updateOfflineStage(ctx->courId, ctx->ownerUserId, wantsTranscode ? "压缩教师画面" : "校验教师画面", 0.84);
+            updateOfflineStage(ctx, runId, wantsTranscode ? "压缩教师画面" : "校验教师画面", 0.84);
             bool sOk = transcodeVideo(
                 ctx->secondaryPart,
                 L"",
                 ctx->secondaryStaging,
                 ctx->quality,
                 [&](double r) {
-                    updateOfflineStage(ctx->courId, ctx->ownerUserId, wantsTranscode ? "压缩教师画面" : "保存教师画面", 0.84 + r * 0.12);
+                    updateOfflineStage(ctx, runId, wantsTranscode ? "压缩教师画面" : "保存教师画面", 0.84 + r * 0.12);
                 },
                 isStale
             );
@@ -2160,13 +2472,14 @@ void StorageManager::launchJobWorker(const std::shared_ptr<JobContext>& ctx, uin
             }
             if (!sOk) {
                 cleanupAllTemps();
-                markOfflineError(ctx->courId, ctx->ownerUserId, "双屏副视频处理失败，已保留原有缓存");
+                markOfflineError(ctx, runId, "双屏副视频处理失败，已保留原有缓存");
                 return;
             }
             sFinalInfo = validateVideoFile(ctx->secondaryStaging);
-            if (!sFinalInfo.valid) {
+            if (isStale()) { cleanupStaging(); return; }
+            if (!sFinalInfo.valid || (rawSInfo.hasAudio && !sFinalInfo.hasAudio)) {
                 cleanupAllTemps();
-                markOfflineError(ctx->courId, ctx->ownerUserId, "双屏副视频校验失败：" + (sFinalInfo.error.empty() ? "无有效视频轨道" : sFinalInfo.error));
+                markOfflineError(ctx, runId, "双屏副视频校验失败：" + (sFinalInfo.error.empty() ? "无有效视频轨道" : sFinalInfo.error));
                 return;
             }
         }
@@ -2176,17 +2489,22 @@ void StorageManager::launchJobWorker(const std::shared_ptr<JobContext>& ctx, uin
             return;
         }
 
-        // 3. Atomically replace final destination files ONLY after all validations succeed
+        // Keep account changes, pause/delete and replacement from interleaving
+        // between the final ownership check, file moves and index publication.
+        std::unique_lock<std::mutex> publish(ioMu_);
+        if (!currentJobLocked(ctx, runId)) { cleanupStaging(); return; }
         if (!moveFileReplaceSafe(ctx->primaryStaging, ctx->primaryDest)) {
             cleanupAllTemps();
-            markOfflineError(ctx->courId, ctx->ownerUserId, "替换正式主视频文件失败");
+            publish.unlock();
+            markOfflineError(ctx, runId, "替换正式主视频文件失败");
             return;
         }
         int64_t secSize = 0;
         if (ctx->needSecondary) {
             if (!moveFileReplaceSafe(ctx->secondaryStaging, ctx->secondaryDest)) {
                 cleanupAllTemps();
-                markOfflineError(ctx->courId, ctx->ownerUserId, "替换正式副视频文件失败");
+                publish.unlock();
+                markOfflineError(ctx, runId, "替换正式副视频文件失败");
                 return;
             }
             secSize = std::max<int64_t>(0, getFileSize(ctx->secondaryDest));
@@ -2198,7 +2516,6 @@ void StorageManager::launchJobWorker(const std::shared_ptr<JobContext>& ctx, uin
         int64_t priSize = std::max<int64_t>(0, getFileSize(ctx->primaryDest));
         int64_t totalSize = priSize + secSize;
 
-        std::lock_guard<std::mutex> lk(ioMu_);
         activeJobs_.erase(ctx->courId);
         if (activeUserId_ == ctx->ownerUserId) {
             if (auto it = offlineRecords_.find(ctx->courId); it != offlineRecords_.end()) {
@@ -2226,7 +2543,11 @@ void StorageManager::launchJobWorker(const std::shared_ptr<JobContext>& ctx, uin
                 it->second.primaryDone = true;
                 it->second.secondaryDone = ctx->needSecondary;
                 it->second.audioDone = ctx->needAudio;
-                saveOfflineIndexLocked(ctx->ownerUserId);
+                if (!saveOfflineIndexLocked(ctx->ownerUserId)) {
+                    it->second.status = "error";
+                    it->second.stage = "保存失败";
+                    it->second.error = "视频已生成，但离线索引写入失败，请检查磁盘空间";
+                }
             }
         }
     }).detach();

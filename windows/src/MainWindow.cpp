@@ -23,6 +23,7 @@ namespace ft {
 namespace {
 constexpr const wchar_t* kMainClassName = L"ButianCloudClassroomWindowClass";
 constexpr UINT WM_DISPATCH_UI = WM_APP + 1;
+constexpr UINT_PTR kResizeTimerId = 42;
 constexpr const wchar_t* kWebView2DownloadUrl = L"https://go.microsoft.com/fwlink/p/?LinkId=2124703";
 } // namespace
 
@@ -81,8 +82,7 @@ bool MainWindow::createAndShow() {
 
     // Load saved theme before creating window
     try {
-        std::string raw = StorageManager::shared().readPrefs();
-        json prefs = json::parse(raw);
+        json prefs = StorageManager::shared().readPrefs({}, true).body;
         if (prefs.contains("theme") && prefs["theme"].is_string()) {
             themeMode_ = prefs["theme"].get<std::string>();
         }
@@ -92,7 +92,7 @@ bool MainWindow::createAndShow() {
     HINSTANCE hInst = GetModuleHandleW(nullptr);
     WNDCLASSEXW wc{};
     wc.cbSize = sizeof(wc);
-    wc.style = CS_HREDRAW | CS_VREDRAW;
+    wc.style = 0;
     wc.lpfnWndProc = MainWindow::wndProc;
     wc.hInstance = hInst;
     wc.hCursor = LoadCursorW(nullptr, IDC_ARROW);
@@ -119,7 +119,7 @@ bool MainWindow::createAndShow() {
         0,
         kMainClassName,
         L"补天云课堂",
-        WS_OVERLAPPEDWINDOW,
+        WS_OVERLAPPEDWINDOW | WS_CLIPCHILDREN,
         x, y, w, h,
         nullptr,
         nullptr,
@@ -167,6 +167,7 @@ void MainWindow::applyThemeMode(const std::string& mode) {
     else darkMode_ = isSystemDarkMode();
 
     applyDwmDarkTitlebar(hwnd_, darkMode_);
+    applyWebViewBackgroundColor();
     if (hwnd_) InvalidateRect(hwnd_, nullptr, TRUE);
     if (loginWin_) loginWin_->setDarkMode(darkMode_);
 }
@@ -247,6 +248,8 @@ void MainWindow::initWebView() {
                             controller_ = ctrl;
                             controller_->AddRef();
                             controller_->get_CoreWebView2(&webView_);
+                            applyWebViewBackgroundColor();
+                            lastWebBounds_ = RECT{0, 0, 0, 0};
                             resizeWebView();
 
                             if (webView_) {
@@ -319,6 +322,13 @@ void MainWindow::initWebView() {
                                     ).get(),
                                     &tok
                                 );
+                                // Inject per-process bearer token only into the main app WebView (never LoginWindow).
+                                std::wstring tokenJs =
+                                    L"Object.defineProperty(window, '__feitianLocalToken', { value: '" +
+                                    utf8ToWide(server_.authToken()) +
+                                    L"', writable: false, configurable: false });";
+                                webView_->AddScriptToExecuteOnDocumentCreated(tokenJs.c_str(), nullptr);
+
                                 webView_->Navigate(url.c_str());
                             }
                             return S_OK;
@@ -345,20 +355,57 @@ void MainWindow::initWebView() {
     }
 }
 
+void MainWindow::applyWebViewBackgroundColor() {
+    if (!controller_) return;
+    ICoreWebView2Controller2* ctrl2 = nullptr;
+    if (SUCCEEDED(controller_->QueryInterface(IID_ICoreWebView2Controller2, reinterpret_cast<void**>(&ctrl2))) && ctrl2) {
+        COREWEBVIEW2_COLOR bg{};
+        bg.A = 255;
+        if (darkMode_) {
+            bg.R = 13; bg.G = 14; bg.B = 18;
+        } else {
+            bg.R = 251; bg.G = 248; bg.B = 254;
+        }
+        ctrl2->put_DefaultBackgroundColor(bg);
+        ctrl2->Release();
+    }
+}
+
 void MainWindow::resizeWebView() {
     if (!controller_ || !hwnd_) return;
     RECT rc{};
     GetClientRect(hwnd_, &rc);
     int cw = rc.right - rc.left;
     int ch = rc.bottom - rc.top;
+    RECT bounds{};
     if (isFullscreen_ || IsZoomed(hwnd_)) {
-        controller_->put_Bounds(RECT{0, 0, cw, ch});
+        bounds = RECT{0, 0, cw, ch};
     } else {
         // Leave a 2–3px invisible same-color perimeter so native WM_NCHITTEST edge resizing stays responsive
         UINT dpi = GetDpiForWindow(hwnd_);
         int edge = std::max(3, static_cast<int>(3 * ((dpi > 0) ? dpi : 96) / 96));
         int topEdge = std::max(2, static_cast<int>(2 * ((dpi > 0) ? dpi : 96) / 96));
-        controller_->put_Bounds(RECT{edge, topEdge, std::max(edge, cw - edge), std::max(topEdge, ch - edge)});
+        bounds = RECT{edge, topEdge, std::max(edge, cw - edge), std::max(topEdge, ch - edge)};
+    }
+    if (!EqualRect(&bounds, &lastWebBounds_)) {
+        lastWebBounds_ = bounds;
+        controller_->put_Bounds(bounds);
+    }
+}
+
+void MainWindow::scheduleResizeWebView() {
+    if (!controller_ || !hwnd_) return;
+    if (!inSizeMove_) {
+        resizeWebView();
+        return;
+    }
+    ULONGLONG now = GetTickCount64();
+    if (now - lastResizeTick_ >= 16) {
+        lastResizeTick_ = now;
+        KillTimer(hwnd_, kResizeTimerId);
+        resizeWebView();
+    } else {
+        SetTimer(hwnd_, kResizeTimerId, 16, nullptr);
     }
 }
 
@@ -719,8 +766,28 @@ LRESULT MainWindow::handleMessage(UINT msg, WPARAM wp, LPARAM lp) {
         return 1;
     }
 
-    case WM_SIZE:
+    case WM_ENTERSIZEMOVE:
+        inSizeMove_ = true;
+        return 0;
+
+    case WM_EXITSIZEMOVE:
+        inSizeMove_ = false;
+        KillTimer(hwnd_, kResizeTimerId);
+        lastResizeTick_ = GetTickCount64();
         resizeWebView();
+        return 0;
+
+    case WM_TIMER:
+        if (wp == kResizeTimerId) {
+            KillTimer(hwnd_, kResizeTimerId);
+            lastResizeTick_ = GetTickCount64();
+            resizeWebView();
+            return 0;
+        }
+        return DefWindowProcW(hwnd_, msg, wp, lp);
+
+    case WM_SIZE:
+        scheduleResizeWebView();
         if (wp == SIZE_MAXIMIZED || wp == SIZE_RESTORED) {
             notifyWindowState();
         }

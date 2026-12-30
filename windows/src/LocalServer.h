@@ -17,6 +17,7 @@ public:
     bool start(uint16_t& outPort, std::string& outError);
     void stop();
     uint16_t port() const { return port_; }
+    const std::string& authToken() const { return authToken_; }
 
 private:
     struct HttpRequest {
@@ -24,7 +25,10 @@ private:
         std::string target;
         std::map<std::string, std::string> headers;
         std::string body;
+        bool payloadTooLarge = false;
     };
+
+    bool isAuthorized(const HttpRequest& req, const std::string& query, bool allowQueryToken) const;
 
     void acceptLoop();
     void handleClient(SOCKET s);
@@ -43,6 +47,7 @@ private:
     static const char* reasonPhrase(int status);
 
     std::wstring webRoot_;
+    std::string authToken_;
     SOCKET listenSock_ = INVALID_SOCKET;
     uint16_t port_ = 0;
     std::atomic<bool> running_{false};

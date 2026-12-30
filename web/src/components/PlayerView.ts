@@ -1,4 +1,5 @@
-import Hls from 'hls.js';
+import type Hls from 'hls.js';
+import { decorateLocalMediaUrl, getLocalAuthToken } from '../services/api.ts';
 import type {
   CourseItem,
   CoursewareFile,
@@ -103,6 +104,7 @@ export interface PlayerControllerOptions {
   onSubtitleToggle: (enabled: boolean) => void;
   onSidebarToggle: (open: boolean) => void;
   onCreateNote: (payload: {
+    courId: string;
     timeSec: number;
     text: string;
     slideTitle?: string;
@@ -111,8 +113,8 @@ export interface PlayerControllerOptions {
     teacherName?: string;
     imageDataUrl?: string;
   }) => Promise<LectureNote>;
-  onUpdateNote: (noteId: string, text: string) => Promise<void>;
-  onDeleteNote: (noteId: string) => Promise<void>;
+  onUpdateNote: (noteId: string, text: string, courId: string) => Promise<void>;
+  onDeleteNote: (noteId: string, courId: string) => Promise<void>;
   onExportPdf: (filename: string, notes: LectureNote[]) => Promise<void>;
   onExportMarkdown: (filename: string, content: string, imageNames: string[]) => Promise<void>;
   onExportSubtitles: (filename: string, content: string) => Promise<void>;
@@ -249,7 +251,7 @@ export class PlayerController {
   private inMiniMode = false;
   private miniProgressCb: ((pct: number, playing: boolean) => void) | null = null;
   private autoFocusNoteId: string | null = null;
-  private noteSaveTimers = new Map<string, number>();
+  private noteSaveTimers = new Map<string, { timer: number; flush: () => void }>();
   private suppressMediaPauseEvents = false;
   private userPickedSideTab = false;
   private openModalKind: 'summary' | 'courseware' | 'offline' | null = null;
@@ -265,16 +267,7 @@ export class PlayerController {
 
   private onToastAction: ((msg: string, tone?: 'ok' | 'warn' | 'error', action?: { label: string; onClick: () => void }) => void) | null = null;
   private transition: LectureTransitionTracker;
-  private lastCapturePayload: {
-    timeSec: number;
-    text: string;
-    slideTitle?: string;
-    courseName?: string;
-    teclId?: string;
-    teacherName?: string;
-    imageDataUrl?: string;
-  } | null = null;
-  private quickNoteSubmitting = false;
+  private playbackStarted = false;
 
   // Persistent media elements (never recreated on layout switch!)
   private videoPpt: HTMLVideoElement | null = null;
@@ -379,7 +372,8 @@ export class PlayerController {
     this.applyZoomTransform();
   }
 
-  public updateNotes(notes: LectureNote[]): void {
+  public setNotes(notes: LectureNote[]): void {
+    if (this.destroyed || this.transition.isTransitioning) return;
     this.notes = [...notes];
     this.renderSidePanelContent();
     this.renderTimelineMarkers();
@@ -561,6 +555,7 @@ export class PlayerController {
   }
 
   private teardownMediaOnly(): void {
+    this.playbackStarted = false;
     if (this.demoTimer !== null) {
       window.clearInterval(this.demoTimer);
       this.demoTimer = null;
@@ -590,6 +585,7 @@ export class PlayerController {
   }
 
   public beginLectureTransition(targetLecture: LectureItem): void {
+    this.flushNoteEdits();
     this.cancelAutoNextCountdown();
     this.pendingInitialSeekSec = null;
     // Only flush progress when a real lecture was completely loaded (never overwrite unloaded targets!)
@@ -602,6 +598,8 @@ export class PlayerController {
     this.duration = 0;
     this.updatePlayIcon();
     this.teardownMediaOnly();
+    this.notes = [];
+    this.autoFocusNoteId = null;
 
     // Update visible header title to show loading target, WITHOUT mutating `this.opts.detail.courId` yet!
     const titleEl = this.opts.container.querySelector<HTMLElement>('#pHeaderTitle');
@@ -624,15 +622,14 @@ export class PlayerController {
     this.renderHeatmap();
     this.renderTimelineMarkers();
     this.updateTimeDisplay();
-    if (this.sideTab === 'lectures' || this.sideTab === 'transcript') {
-      this.renderSidePanelContent();
-    }
+    this.renderSidePanelContent();
     this.showStageError(null);
     this.showStageLoading();
   }
 
   public failLectureTransition(message: string): void {
     if (this.destroyed) return;
+    const targetId = this.transition.pendingCourId ?? this.transition.loadedCourId;
     this.transition.failTransition();
     this.teardownMediaOnly();
     this.playing = false;
@@ -640,13 +637,14 @@ export class PlayerController {
     this.duration = 0;
     this.updatePlayIcon();
     this.hideStageLoading();
-    this.showStageError(message);
+    this.showStageError(message, targetId);
+    this.updateTimeDisplay();
     if (this.sideTab === 'lectures') {
       this.renderSidePanelContent();
     }
   }
 
-  private showStageError(message: string | null): void {
+  private showStageError(message: string | null, targetId?: string): void {
     const el = this.opts.container.querySelector<HTMLElement>('#pStageError');
     if (!el) return;
     if (!message) {
@@ -654,12 +652,20 @@ export class PlayerController {
       el.innerHTML = '';
       return;
     }
+    const retry = this.opts.lectures.find((lec) => lec.courId === targetId)
+      ?? (targetId === this.opts.detail.courId ? {
+        courId: targetId, teclId: this.opts.course.teclId, title: this.opts.detail.title,
+        courBeginTime: this.opts.detail.beginTime, courEndTime: this.opts.detail.endTime,
+        clroName: this.opts.detail.clroName, durationSec: this.opts.detail.durationSec,
+        letiNumber: 0, hasAi: this.opts.detail.hasAiTranscript, hasPpt: this.opts.detail.streams.some((s) => s.role === 'ppt'),
+      } : null);
     el.classList.remove('hidden');
     el.innerHTML = `<div class="max-w-[360px] text-center space-y-2.5 px-4">
       <div class="text-[14px] font-semibold text-white">加载回放失败</div>
       <div class="text-[12px] text-white/75 leading-relaxed">${escapeHtml(message)}</div>
-      <div class="text-[11px] text-white/55">可重新点击右侧课次目录再次尝试</div>
+      ${retry ? '<button type="button" id="pRetryLecture" class="rounded-full bg-white/20 px-4 py-2 text-[12px] text-white">重新加载本节</button>' : '<div class="text-[11px] text-white/55">可重新点击右侧课次目录再次尝试</div>'}
     </div>`;
+    if (retry) el.querySelector('#pRetryLecture')?.addEventListener('click', () => this.opts.onSwitchLecture(retry));
   }
 
   public applySwitchedLecture(payload: {
@@ -856,12 +862,9 @@ export class PlayerController {
 
   private switchAudioSource(nextRole: StreamRole): void {
     const prevTime = this.currentTime;
-    const wasPlaying = this.playing;
     this.audioRole = nextRole;
     this.resyncSuppressUntil = Date.now() + 700;
 
-    // Ensure the new audio master stays mounted (in visible slot or hidden #pAudioHost)
-    this.applyLayout();
     const nextMaster = this.getMediaEl(nextRole) || this.getMasterVideo();
     if (nextMaster) {
       if (Number.isFinite(nextMaster.duration) && nextMaster.duration > 0) {
@@ -875,10 +878,10 @@ export class PlayerController {
         this.vocalEnhancer.attach(nextMaster);
         this.vocalEnhancer.setEnabled(true);
       }
-      if (wasPlaying) {
-        nextMaster.play().catch(() => { /* ignore */ });
-      }
     }
+    // A previously hidden stream can be minutes behind. Align the clock before
+    // applyLayout copies its time to visible streams, including while paused.
+    this.applyLayout();
     this.setVolume(this.volume, this.muted);
     this.updateTimeDisplay();
   }
@@ -992,9 +995,9 @@ export class PlayerController {
         target.classList.add('w-full', 'h-full', 'object-contain', 'bg-black');
         slot.appendChild(target);
         if (wasPlaying) {
-          target.play().catch(() => { /* ignore */ });
+          this.playVideo(target);
           requestAnimationFrame(() => {
-            if (this.inMiniMode && this.playing && target.paused) target.play().catch(() => { /* ignore */ });
+            if (this.inMiniMode && this.playing && target.paused) this.playVideo(target);
           });
         }
       }
@@ -1037,6 +1040,7 @@ export class PlayerController {
   }
 
   public destroy(): void {
+    this.flushNoteEdits();
     this.destroyed = true;
     this.cancelAutoNextCountdown();
     if (this.controlsHideTimer !== null) {
@@ -1050,10 +1054,6 @@ export class PlayerController {
       window.clearInterval(this.progressSaveTimer);
       this.progressSaveTimer = null;
     }
-    for (const timer of this.noteSaveTimers.values()) {
-      window.clearTimeout(timer);
-    }
-    this.noteSaveTimers.clear();
     this.teardownMediaOnly();
     this.vocalEnhancer.destroy();
   }
@@ -1187,20 +1187,20 @@ export class PlayerController {
                 <div id="pAudioHost" class="sr-only pointer-events-none" aria-hidden="true"></div>
 
                 <!-- Calm Monochrome Frosted Buffering Bumper -->
-                <div id="pStageLoading" class="${this.opts.isDemo ? 'hidden' : ''} pointer-events-none absolute inset-0 z-15 flex flex-col items-center justify-center gap-3 transition-opacity duration-200" style="background: #000000;">
+                <div id="pStageLoading" class="${this.opts.isDemo ? 'hidden' : ''} pointer-events-none absolute inset-0 z-[28] flex flex-col items-center justify-center gap-3 transition-opacity duration-200" style="background: #000000;">
                   ${renderStageBumperInnerHtml(this.opts.loadingStartedAt)}
                 </div>
 
                 <!-- Transition / Playback Error Overlay -->
-                <div id="pStageError" class="hidden absolute inset-0 z-20 flex flex-col items-center justify-center bg-black/88 backdrop-blur-sm"></div>
+                <div id="pStageError" class="hidden absolute inset-0 z-30 flex flex-col items-center justify-center bg-black/88 backdrop-blur-sm"></div>
 
                 <!-- Centered Play/Pause Flash Feedback -->
-                <div id="pCenterFlash" class="pointer-events-none hidden absolute inset-0 z-20 flex items-center justify-center">
+                <div id="pCenterFlash" class="pointer-events-none hidden absolute inset-0 z-30 flex items-center justify-center">
                   <div class="w-16 h-16 rounded-full flex items-center justify-center text-white backdrop-blur-md ft-center-flash" style="background: rgba(13,14,18,0.62);"></div>
                 </div>
 
                 <!-- Clean Synced Subtitle Overlay -->
-                <div id="pSubOverlay" class="pointer-events-none absolute bottom-[88px] left-1/2 -translate-x-1/2 max-w-[84%] z-20 hidden transition-all duration-200">
+                <div id="pSubOverlay" class="pointer-events-none absolute bottom-[88px] left-1/2 -translate-x-1/2 max-w-[84%] z-[22] hidden transition-all duration-200">
                   <div class="px-4 py-1.5 rounded-xl text-[14px] leading-snug text-white text-center backdrop-blur-md shadow-lg" style="background: rgba(8,9,14,0.74);">
                     <span id="pSubText"></span>
                   </div>
@@ -1220,7 +1220,7 @@ export class PlayerController {
                 </div>
 
                 <!-- Interactive Crop Selection Overlay (drag rectangle over PPT/blackboard) -->
-                <div id="pCropOverlay" class="hidden absolute inset-0 z-30 cursor-crosshair select-none" style="background: rgba(8,9,12,0.32);">
+                <div id="pCropOverlay" class="hidden absolute inset-0 z-[32] cursor-crosshair select-none" style="background: rgba(8,9,12,0.32);">
                   <div class="absolute top-3 left-1/2 -translate-x-1/2 px-3.5 py-1.5 rounded-full text-[12px] font-medium text-white shadow-lg" style="background: rgba(24,25,32,0.88);">
                     拖动鼠标框选要放大的 PPT 或黑板区域 · 按 Esc 取消
                   </div>
@@ -1228,7 +1228,7 @@ export class PlayerController {
                 </div>
 
                 <!-- Floating Auto-Hiding Glass Control Overlay -->
-                <div id="pControlsOverlay" class="ft-controls-overlay absolute inset-x-0 bottom-0 z-25 pt-10 pb-2.5 px-4 space-y-1.5" style="background: linear-gradient(to top, rgba(8,10,18,0.90) 0%, rgba(8,10,18,0.56) 62%, rgba(8,10,18,0) 100%);">
+                <div id="pControlsOverlay" class="ft-controls-overlay absolute inset-x-0 bottom-0 z-[35] pt-10 pb-2.5 px-4 space-y-1.5" style="background: linear-gradient(to top, rgba(8,10,18,0.90) 0%, rgba(8,10,18,0.56) 62%, rgba(8,10,18,0) 100%);">
                   <!-- Sleek Heatmap + Scrub Bar -->
                   <div id="pTimeline" class="relative pt-2 pb-1 cursor-pointer group" role="slider" aria-label="播放进度">
                     <svg id="pHeatSvg" viewBox="0 0 1000 24" preserveAspectRatio="none" class="w-full h-4 block overflow-visible transition-opacity duration-200 opacity-55 group-hover:opacity-95 ${this.opts.heatmap.length ? '' : 'hidden'}">
@@ -1434,39 +1434,32 @@ export class PlayerController {
   }
 
   private startAutoplay(): void {
+    const videos = this.getActiveVideos();
+    if (!videos.length) {
+      this.failLectureTransition('本节没有可播放的视频流');
+      return;
+    }
     this.playing = true;
     this.vocalEnhancer.setPaused(false);
     this.updatePlayIcon();
-    const videos = this.getAllVideos();
-    let startedAny = false;
-    for (const v of videos) {
-      v.defaultPlaybackRate = this.speed;
-      v.playbackRate = this.speed;
-      (v as HTMLVideoElement & { preservesPitch?: boolean }).preservesPitch = true;
-      v.play()
-        .then(() => {
-          if (!this.destroyed) {
-            this.playing = true;
-            if (this.audioEnhance) this.vocalEnhancer.resumeIfNeeded();
-            this.updatePlayIcon();
-          }
-        })
-        .catch(() => {
-          if (!startedAny && !this.destroyed) {
-            // Wait for canplay retry once
-            v.addEventListener(
-              'canplay',
-              () => {
-                if (!this.destroyed && this.playing) {
-                  v.play().catch(() => { /* ignore */ });
-                }
-              },
-              { once: true }
-            );
-          }
-        });
-      startedAny = true;
-    }
+    for (const v of videos) this.playVideo(v);
+  }
+
+  private playVideo(v: HTMLVideoElement): void {
+    if (this.destroyed || !this.playing || !this.getActiveVideos().includes(v)) return;
+    const gen = this.transition.mediaGeneration;
+    v.play().catch((err) => {
+      if (this.destroyed || !this.playing || !this.transition.isEventCurrent(gen) || v !== this.getMasterVideo()) return;
+      // Seeking, reparenting or pausing a stream can interrupt its outstanding play request.
+      if (err?.name === 'AbortError') return;
+      if (err?.name === 'NotAllowedError') {
+        this.togglePlay();
+        this.hideStageLoading();
+        this.opts.onToast('自动播放受限，请点击播放按钮', 'warn');
+        return;
+      }
+      this.failLectureTransition('视频无法播放，请检查网络连接或本地缓存后重试');
+    });
   }
 
   private applyVideoFitAndEnhance(): void {
@@ -1564,13 +1557,50 @@ export class PlayerController {
     const isCurrentMaster = () =>
       !this.destroyed && this.transition.isEventCurrent(gen) && v === this.getMasterVideo();
 
-    if (streamUrl.toLowerCase().includes('.m3u8') && Hls.isSupported()) {
-      const hls = new Hls({ enableWorker: true });
-      hls.loadSource(streamUrl);
-      hls.attachMedia(v);
-      this.hlsInstances.push(hls);
+    const handleMediaError = () => {
+      if (isCurrentMaster()) this.failLectureTransition('视频无法加载，请检查网络连接或本地缓存后重试');
+    };
+    v.addEventListener('error', handleMediaError);
+
+    const resolvedStreamUrl = decorateLocalMediaUrl(streamUrl);
+    if (resolvedStreamUrl.toLowerCase().includes('.m3u8')) {
+      void import('hls.js')
+        .then(({ default: HlsCtor }) => {
+          if (this.destroyed || !this.transition.isEventCurrent(gen)) return;
+          if (HlsCtor.isSupported()) {
+            const hls = new HlsCtor({
+              enableWorker: true,
+              xhrSetup: (xhr, reqUrl) => {
+                const tok = getLocalAuthToken();
+                if (!tok) return;
+                const isSameOriginLocal =
+                  reqUrl.startsWith('/media') ||
+                  reqUrl.startsWith('/api') ||
+                  reqUrl.startsWith('/local/') ||
+                  (typeof window !== 'undefined' &&
+                    reqUrl.startsWith(window.location.origin) &&
+                    /\/(media|api|local)(\/|\?|$)/.test(reqUrl.slice(window.location.origin.length)));
+                if (isSameOriginLocal) {
+                  xhr.setRequestHeader('X-Feitian-Token', tok);
+                }
+              },
+            });
+            hls.on(HlsCtor.Events.ERROR, (_, data) => {
+              if (data.fatal) handleMediaError();
+            });
+            hls.loadSource(resolvedStreamUrl);
+            hls.attachMedia(v);
+            this.hlsInstances.push(hls);
+          } else {
+            v.src = resolvedStreamUrl;
+          }
+        })
+        .catch(() => {
+          if (this.destroyed || !this.transition.isEventCurrent(gen)) return;
+          handleMediaError();
+        });
     } else {
-      v.src = streamUrl;
+      v.src = resolvedStreamUrl;
     }
 
     v.addEventListener('loadedmetadata', () => {
@@ -1639,7 +1669,7 @@ export class PlayerController {
       this.updateTimeDisplay();
     });
     v.addEventListener('ended', () => {
-      if (!isCurrentMaster()) return;
+      if (!isCurrentMaster() || !this.playbackStarted) return;
       this.playing = false;
       this.vocalEnhancer.setPaused(true);
       this.updatePlayIcon();
@@ -1648,6 +1678,7 @@ export class PlayerController {
     });
     v.addEventListener('playing', () => {
       if (!isCurrentMaster()) return;
+      this.playbackStarted = true;
       this.hideStageLoading();
       if (!this.playing) {
         this.playing = true;
@@ -1892,7 +1923,7 @@ export class PlayerController {
           if (Math.abs(v.playbackRate - this.speed) > 0.01) v.playbackRate = this.speed;
           if (wasPlaying) {
             if (this.audioEnhance && v === master) this.vocalEnhancer.resumeIfNeeded();
-            v.play().catch(() => { /* ignore */ });
+            this.playVideo(v);
           }
         } else if (!v.paused) {
           v.pause();
@@ -1902,7 +1933,7 @@ export class PlayerController {
         requestAnimationFrame(() => {
           if (this.destroyed || !this.playing) return;
           for (const v of this.getActiveVideos()) {
-            if (v.paused) v.play().catch(() => { /* ignore */ });
+            if (v.paused) this.playVideo(v);
           }
         });
       }
@@ -1944,6 +1975,7 @@ export class PlayerController {
   }
 
   private togglePlay(): void {
+    if (this.destroyed || this.transition.isTransitioning) return;
     this.cancelAutoNextCountdown();
     this.playing = !this.playing;
     if (this.opts.isDemo) {
@@ -1981,12 +2013,12 @@ export class PlayerController {
         this.vocalEnhancer.setPaused(false);
         if (master) {
           if (Math.abs(master.playbackRate - this.speed) > 0.01) master.playbackRate = this.speed;
-          master.play().catch(() => { /* ignore autoplay block */ });
+          this.playVideo(master);
         }
         for (const v of this.getActiveVideos()) {
           if (v === master) continue;
           if (Math.abs(v.playbackRate - this.speed) > 0.01) v.playbackRate = this.speed;
-          v.play().catch(() => { /* ignore autoplay block */ });
+          this.playVideo(v);
         }
       }
     }
@@ -2022,7 +2054,7 @@ export class PlayerController {
           if (this.destroyed || !this.playing) return;
           if (this.audioEnhance) this.vocalEnhancer.resumeIfNeeded();
           if (Math.abs(master.playbackRate - this.speed) > 0.01) master.playbackRate = this.speed;
-          master.play().catch(() => { /* ignore */ });
+          this.playVideo(master);
         },
         { once: true }
       );
@@ -2525,7 +2557,7 @@ export class PlayerController {
                   </div>
                   ${
                     n.imageUrl
-                      ? `<img src="${escapeHtml(n.imageUrl)}" alt="课堂截图" class="w-full rounded-lg border border-hairline object-contain bg-black/40" />`
+                      ? `<img src="${escapeHtml(decorateLocalMediaUrl(n.imageUrl))}" alt="课堂截图" class="w-full rounded-lg border border-hairline object-contain bg-black/40" />`
                       : ''
                   }
                   <textarea
@@ -2581,55 +2613,57 @@ export class PlayerController {
     body.querySelectorAll<HTMLButtonElement>('[data-note-jump]').forEach((btn) => {
       btn.addEventListener('click', () => this.seekTo(Number(btn.dataset.noteJump)));
     });
+    const courId = this.transition.loadedCourId;
+    const generation = this.transition.mediaGeneration;
+    const isCurrent = () => this.isCurrentLecture(courId, generation);
+
     body.querySelectorAll<HTMLButtonElement>('[data-note-del]').forEach((btn) => {
-      btn.addEventListener('click', async () => {
-        const id = btn.dataset.noteDel || '';
+      const id = btn.dataset.noteDel || '';
+      const removeNote = async () => {
+        if (this.destroyed) return;
         try {
-          await this.opts.onDeleteNote(id);
+          await this.opts.onDeleteNote(id, courId);
+          if (!isCurrent()) return;
           this.notes = this.notes.filter((n) => n.id !== id);
           this.renderSidePanelContent();
           this.renderTimelineMarkers();
         } catch (err) {
-          const msg = err instanceof Error ? err.message : '删除笔记失败';
-          this.opts.onToast(msg, 'error');
+          this.reportNoteError(err, '删除笔记失败', removeNote);
         }
+      };
+      btn.addEventListener('click', () => {
+        if (isCurrent()) void removeNote();
       });
     });
 
-    // Inline note editing with 450ms debounce + flush on blur + failure feedback
+    // Bind each edit to the lecture and text at submission, including retries.
     body.querySelectorAll<HTMLTextAreaElement>('[data-note-edit]').forEach((ta) => {
       const id = ta.dataset.noteEdit || '';
-      const commit = async () => {
+      const commit = async (text: string) => {
+        if (this.destroyed) return;
         try {
-          await this.opts.onUpdateNote(id, ta.value);
+          await this.opts.onUpdateNote(id, text, courId);
+          if (!isCurrent() || ta.value !== text) return;
           const target = this.notes.find((n) => n.id === id);
-          if (target) target.text = ta.value;
+          if (target) target.text = text;
         } catch (err) {
-          const msg = err instanceof Error ? err.message : '保存笔记修改失败';
-          if (this.onToastAction) {
-            this.onToastAction(msg, 'error', { label: '重试', onClick: () => void commit() });
-          } else {
-            this.opts.onToast(msg, 'error');
-          }
+          if (ta.value === text) this.reportNoteError(err, '保存笔记修改失败', () => commit(text));
         }
       };
+      const flush = () => {
+        const pending = this.noteSaveTimers.get(id);
+        if (pending?.flush !== flush) return;
+        window.clearTimeout(pending.timer);
+        this.noteSaveTimers.delete(id);
+        void commit(ta.value);
+      };
       ta.addEventListener('input', () => {
+        if (!isCurrent()) return;
         const prev = this.noteSaveTimers.get(id);
-        if (prev !== undefined) window.clearTimeout(prev);
-        const timer = window.setTimeout(() => {
-          this.noteSaveTimers.delete(id);
-          void commit();
-        }, 450);
-        this.noteSaveTimers.set(id, timer);
+        if (prev) window.clearTimeout(prev.timer);
+        this.noteSaveTimers.set(id, { timer: window.setTimeout(flush, 450), flush });
       });
-      ta.addEventListener('blur', () => {
-        const prev = this.noteSaveTimers.get(id);
-        if (prev !== undefined) {
-          window.clearTimeout(prev);
-          this.noteSaveTimers.delete(id);
-          void commit();
-        }
-      });
+      ta.addEventListener('blur', flush);
     });
 
     if (this.autoFocusNoteId) {
@@ -2708,43 +2742,42 @@ export class PlayerController {
     });
   }
 
+  private flushNoteEdits(): void {
+    for (const pending of this.noteSaveTimers.values()) pending.flush();
+  }
+
+  private isCurrentLecture(courId: string, generation: number): boolean {
+    return !this.destroyed && !this.transition.isTransitioning &&
+      this.transition.isEventCurrent(generation) && this.transition.loadedCourId === courId;
+  }
+
+  private reportNoteError(err: unknown, fallback: string, retry: () => Promise<void>): void {
+    if (this.destroyed) return;
+    const msg = err instanceof Error ? err.message : fallback;
+    if (this.onToastAction) {
+      this.onToastAction(msg, 'error', { label: '重试', onClick: () => void retry() });
+    } else {
+      this.opts.onToast(msg, 'error');
+    }
+  }
+
   private bindQuickNoteComposer(body: HTMLElement): void {
     const input = body.querySelector<HTMLInputElement>('#pQuickNoteInput');
     const send = body.querySelector<HTMLButtonElement>('#pQuickNoteSend');
-    const submit = async () => {
-      if (this.quickNoteSubmitting) return;
-      const txt = input?.value.trim() || '';
-      if (!txt) return;
-      this.quickNoteSubmitting = true;
-      if (send) send.disabled = true;
-      try {
-        const note = await this.opts.onCreateNote({
-          timeSec: Math.round(this.currentTime),
-          text: txt,
-          slideTitle: this.opts.detail.title,
-          courseName: this.opts.detail.subjName || this.opts.course.subjName,
-          teclId: this.opts.course.teclId,
-          teacherName: this.opts.detail.teacherName || this.opts.course.teacNames,
-        });
-        // ONLY clear input and update list AFTER confirmed save success (P1-02)
-        if (input) input.value = '';
-        this.notes.unshift(note);
-        this.sideTab = 'notes';
-        this.syncSideTabs();
-        this.renderSidePanelContent();
-        this.renderTimelineMarkers();
-        this.opts.onToast(`已记录至 ${formatTime(note.timeSec)}`);
-      } catch (err) {
-        const msg = err instanceof Error ? err.message : '保存笔记失败，请重试';
-        if (this.onToastAction) {
-          this.onToastAction(msg, 'error', { label: '重试', onClick: () => void submit() });
-        } else {
-          this.opts.onToast(msg, 'error');
-        }
-      } finally {
-        this.quickNoteSubmitting = false;
-        if (send) send.disabled = false;
-      }
+    const courId = this.transition.loadedCourId;
+    const generation = this.transition.mediaGeneration;
+    const submit = () => {
+      const text = input?.value.trim();
+      if (!input || !text || send?.disabled || !this.isCurrentLecture(courId, generation)) return;
+      void this.submitNewNote({
+        courId,
+        timeSec: Math.round(this.currentTime),
+        text,
+        slideTitle: this.opts.detail.title,
+        courseName: this.opts.detail.subjName || this.opts.course.subjName,
+        teclId: this.opts.course.teclId,
+        teacherName: this.opts.detail.teacherName || this.opts.course.teacNames,
+      }, generation, input, send);
     };
     send?.addEventListener('click', () => void submit());
     input?.addEventListener('keydown', (e) => {
@@ -2756,6 +2789,7 @@ export class PlayerController {
   }
 
   private async capturePptScreenshot(): Promise<void> {
+    if (this.destroyed || this.transition.isTransitioning) return;
     let imageDataUrl: string | undefined;
     const activeRole = this.layout === 'single' ? this.singleRole : this.primaryRole;
     const activeVideo = this.getMediaEl(activeRole) || this.getMasterVideo();
@@ -2836,7 +2870,8 @@ export class PlayerController {
       }
     }
 
-    const payload = {
+    await this.submitNewNote({
+      courId: this.transition.loadedCourId,
       timeSec: Math.round(this.currentTime),
       text: '',
       slideTitle: this.opts.detail.title,
@@ -2844,41 +2879,38 @@ export class PlayerController {
       teclId: this.opts.course.teclId,
       teacherName: this.opts.detail.teacherName || this.opts.course.teacNames,
       imageDataUrl,
-    };
-    this.lastCapturePayload = payload;
-    await this.submitScreenshotNote(payload);
+    }, this.transition.mediaGeneration);
   }
 
-  private async submitScreenshotNote(payload: {
-    timeSec: number;
-    text: string;
-    slideTitle?: string;
-    courseName?: string;
-    teclId?: string;
-    teacherName?: string;
-    imageDataUrl?: string;
-  }): Promise<void> {
+  private async submitNewNote(
+    payload: Parameters<PlayerControllerOptions['onCreateNote']>[0],
+    generation: number,
+    input?: HTMLInputElement,
+    send?: HTMLButtonElement | null
+  ): Promise<void> {
+    if (this.destroyed || send?.disabled) return;
+    if (send) send.disabled = true;
     try {
       const note = await this.opts.onCreateNote(payload);
-      this.lastCapturePayload = null;
+      if (!this.isCurrentLecture(payload.courId, generation)) return;
       this.notes.unshift(note);
-      this.autoFocusNoteId = note.id;
+      // A new draft may have been typed while the write was pending.
+      if (input && input.value.trim() !== payload.text) {
+        this.syncSideTabs();
+        this.renderTimelineMarkers();
+        return;
+      }
+      if (input) input.value = '';
+      else this.autoFocusNoteId = note.id;
       this.sideTab = 'notes';
       this.syncSideTabs();
       this.renderSidePanelContent();
       this.renderTimelineMarkers();
-      this.opts.onToast(`已保存截图笔记（${formatTime(note.timeSec)}）`);
+      this.opts.onToast(input ? `已记录至 ${formatTime(note.timeSec)}` : `已保存截图笔记（${formatTime(note.timeSec)}）`);
     } catch (err) {
-      const msg = err instanceof Error ? err.message : '截图笔记保存失败';
-      const retryPayload = this.lastCapturePayload ?? payload;
-      if (this.onToastAction) {
-        this.onToastAction(msg, 'error', {
-          label: '重试保存',
-          onClick: () => void this.submitScreenshotNote(retryPayload),
-        });
-      } else {
-        this.opts.onToast(msg, 'error');
-      }
+      this.reportNoteError(err, '保存笔记失败', () => this.submitNewNote(payload, generation, input, send));
+    } finally {
+      if (send) send.disabled = false;
     }
   }
 
@@ -3123,7 +3155,7 @@ export class PlayerController {
       if (this.audioEnhance && master) {
         this.vocalEnhancer.attach(master);
         this.vocalEnhancer.setEnabled(true);
-        if (this.playing) master.play().catch(() => { /* ignore */ });
+        if (this.playing) this.playVideo(master);
       } else {
         this.vocalEnhancer.setEnabled(false);
       }
@@ -3968,6 +4000,8 @@ export class PlayerController {
   }
 
   private saveProgressNow(completed = false, overrideCourId?: string): void {
+    // Metadata and a requested seek (even one near the end) do not prove playback started.
+    if (!this.opts.isDemo && !this.playbackStarted) return;
     const courId = overrideCourId ?? this.transition.loadedCourId;
     if (!overrideCourId && !this.transition.canSaveProgress()) return;
     if (!courId || this.duration <= 0) return;

@@ -14,6 +14,8 @@ final class LocalServer {
     private let acceptQueue = DispatchQueue(label: "edu.nuaa.feitian.accept")
     private let workerQueue = DispatchQueue(label: "edu.nuaa.feitian.worker", attributes: .concurrent)
     private let webRoot: URL
+    let authToken: String
+    private static let maxRequestBodyBytes: Int = 32 * 1024 * 1024
 
     private let apiDelegate = NoRedirectDelegate()
     private var _apiSession: URLSession?
@@ -51,8 +53,43 @@ final class LocalServer {
         return s
     }
 
-    init(webRoot: URL) {
+    init(webRoot: URL, authToken: String? = nil) {
         self.webRoot = webRoot
+        if let provided = authToken, !provided.isEmpty {
+            self.authToken = provided
+        } else {
+            var bytes = [UInt8](repeating: 0, count: 32)
+            arc4random_buf(&bytes, bytes.count)
+            self.authToken = bytes.map { String(format: "%02x", $0) }.joined()
+        }
+    }
+
+    private func tokenMatches(_ candidate: String) -> Bool {
+        let expectedBytes = Array(authToken.utf8)
+        let candidateBytes = Array(candidate.utf8)
+        guard !expectedBytes.isEmpty, expectedBytes.count == candidateBytes.count else { return false }
+        var diff: UInt8 = 0
+        for i in 0..<expectedBytes.count {
+            diff |= expectedBytes[i] ^ candidateBytes[i]
+        }
+        return diff == 0
+    }
+
+    private func isAuthorized(headers: [String: String], query: String, allowQueryToken: Bool) -> Bool {
+        if let hdr = headers["x-feitian-token"], tokenMatches(hdr) {
+            return true
+        }
+        if let auth = headers["authorization"] {
+            let trimmed = auth.trimmingCharacters(in: .whitespaces)
+            if trimmed.count > 7 && trimmed.prefix(7).lowercased() == "bearer " {
+                let bearer = String(trimmed.dropFirst(7)).trimmingCharacters(in: .whitespaces)
+                if tokenMatches(bearer) { return true }
+            }
+        }
+        if allowQueryToken, let qTok = queryParam(query, name: "token")?.removingPercentEncoding, tokenMatches(qTok) {
+            return true
+        }
+        return false
     }
 
     func start() throws -> UInt16 {
@@ -142,20 +179,46 @@ final class LocalServer {
         }
     }
 
+    #if STORAGE_TESTS
+    func exerciseRequest(_ fd: Int32) { handleClient(fd) }
+    #endif
+
     private func handleClient(_ fd: Int32) {
         defer { Darwin.close(fd) }
 
-        guard let request = readHTTPRequest(fd) else { return }
+        let request: HTTPRequest
+        switch readHTTPRequest(fd) {
+        case .ok(let req):
+            request = req
+        case .payloadTooLarge:
+            sendJSON(fd: fd, status: 413, obj: ["error": "请求体超过 32 MB 上限", "errorCode": "payload_too_large"])
+            return
+        case .failed:
+            return
+        }
 
         let parts = request.target.split(separator: "?", maxSplits: 1, omittingEmptySubsequences: false)
         let path = String(parts[0])
         let query = parts.count > 1 ? String(parts[1]) : ""
 
         if path == "/api" || path.hasPrefix("/api/") {
+            guard isAuthorized(headers: request.headers, query: query, allowQueryToken: false) else {
+                sendJSON(fd: fd, status: 403, obj: ["error": "未授权的本地请求", "errorCode": "unauthorized_local"])
+                return
+            }
             handleApiProxy(fd: fd, method: request.method, path: path, query: query, headers: request.headers, body: request.body)
         } else if path == "/media" {
+            guard isAuthorized(headers: request.headers, query: query, allowQueryToken: true) else {
+                sendJSON(fd: fd, status: 403, obj: ["error": "未授权的本地请求", "errorCode": "unauthorized_local"])
+                return
+            }
             handleMediaStream(fd: fd, method: request.method, query: query, headers: request.headers)
         } else if path.hasPrefix("/local/") {
+            let allowQueryToken = path.hasPrefix("/local/note-image/") || path.hasPrefix("/local/offline-video/")
+            guard isAuthorized(headers: request.headers, query: query, allowQueryToken: allowQueryToken) else {
+                sendJSON(fd: fd, status: 403, obj: ["error": "未授权的本地请求", "errorCode": "unauthorized_local"])
+                return
+            }
             handleLocalAPI(fd: fd, method: request.method, path: path, query: query, headers: request.headers, body: request.body)
         } else {
             handleStatic(fd: fd, path: path)
@@ -277,13 +340,16 @@ final class LocalServer {
         if res.ok {
             sendJSON(fd: fd, status: res.statusCode, obj: res.body)
         } else {
-            var errObj: [String: Any] = ["error": res.errorMessage ?? "操作失败"]
+            var errObj = res.body
+            errObj["error"] = res.errorMessage ?? "操作失败"
             if let code = res.errorCode { errObj["errorCode"] = code }
             sendJSON(fd: fd, status: res.statusCode, obj: errObj)
         }
     }
 
     private func handleLocalAPI(fd: Int32, method: String, path: String, query: String, headers: [String: String], body: Data) {
+        let expectedAccount = headers["x-feitian-account"] ?? ""
+        let expectedSession = headers["x-feitian-session"] ?? ""
         if path == "/local/account" {
             if method == "GET" {
                 sendJSON(fd: fd, status: 200, obj: StorageManager.shared.getAccountState())
@@ -306,75 +372,69 @@ final class LocalServer {
                     persistLastActive: persistLastActive,
                     clearLastActive: clearLastActive
                 )
-                sendJSON(fd: fd, status: 200, obj: state)
+                sendJSON(fd: fd, status: state["error"] == nil ? 200 : 500, obj: state)
                 return
             }
         }
 
         if path == "/local/legacy-data/claim" && method == "POST" {
-            sendStorageResult(fd: fd, StorageManager.shared.claimLegacyData())
+            sendStorageResult(fd: fd, StorageManager.shared.claimLegacyData(expectedUserId: expectedAccount, expectedSessionId: expectedSession))
             return
         }
 
         if path == "/local/legacy-data/dismiss" && method == "POST" {
-            let ok = StorageManager.shared.dismissLegacyData()
-            sendJSON(fd: fd, status: ok ? 200 : 500, obj: ["ok": ok])
+            sendStorageResult(fd: fd, StorageManager.shared.dismissLegacyData(expectedUserId: expectedAccount, expectedSessionId: expectedSession))
             return
         }
 
         if path == "/local/user-data" {
             if method == "GET" {
-                sendStorageResult(fd: fd, StorageManager.shared.readUserData())
+                sendStorageResult(fd: fd, StorageManager.shared.readUserData(expectedUserId: expectedAccount, expectedSessionId: expectedSession))
                 return
             }
             if method == "PUT" || method == "POST" {
-                sendStorageResult(fd: fd, StorageManager.shared.writeUserData(body))
+                sendStorageResult(fd: fd, StorageManager.shared.writeUserData(body, expectedUserId: expectedAccount, expectedSessionId: expectedSession))
                 return
             }
         }
 
         if path == "/local/prefs" {
             if method == "GET" {
-                sendRaw(fd: fd, status: 200, contentType: "application/json; charset=utf-8", body: StorageManager.shared.readPrefs())
+                let sharedOnly = queryParam(query, name: "sharedOnly") == "1"
+                sendStorageResult(fd: fd, StorageManager.shared.prefsSnapshot(sharedOnly: sharedOnly, expectedUserId: expectedAccount, expectedSessionId: expectedSession))
                 return
             }
             if method == "PUT" || method == "POST" {
-                sendStorageResult(fd: fd, StorageManager.shared.writePrefs(body))
+                sendStorageResult(fd: fd, StorageManager.shared.writePrefs(body, expectedUserId: expectedAccount, expectedSessionId: expectedSession))
                 return
             }
         }
 
         if path == "/local/search-index" && method == "GET" {
-            sendRaw(
-                fd: fd,
-                status: 200,
-                contentType: "application/json; charset=utf-8",
-                body: StorageManager.shared.readAllSearchIndices()
-            )
+            sendStorageResult(fd: fd, StorageManager.shared.readCollection(.searchIndex, expectedUserId: expectedAccount, expectedSessionId: expectedSession))
             return
         }
 
         if path == "/local/search-index" && method == "DELETE" {
-            sendStorageResult(fd: fd, StorageManager.shared.clearAllSearchIndices())
+            sendStorageResult(fd: fd, StorageManager.shared.clearAllSearchIndices(expectedUserId: expectedAccount, expectedSessionId: expectedSession))
             return
         }
 
         if path.hasPrefix("/local/search-index/") && (method == "PUT" || method == "POST") {
             let teclId = String(path.dropFirst("/local/search-index/".count)).removingPercentEncoding ?? ""
-            sendStorageResult(fd: fd, StorageManager.shared.writeSearchIndex(teclId: teclId, data: body))
+            sendStorageResult(fd: fd, StorageManager.shared.writeSearchIndex(teclId: teclId, data: body, expectedUserId: expectedAccount, expectedSessionId: expectedSession))
             return
         }
 
         if path == "/local/notes" && method == "GET" {
-            let notes = StorageManager.shared.listAllNotes()
-            sendJSON(fd: fd, status: 200, obj: ["notes": notes])
+            sendStorageResult(fd: fd, StorageManager.shared.readCollection(.notes, expectedUserId: expectedAccount, expectedSessionId: expectedSession))
             return
         }
 
         if path.hasPrefix("/local/notes/") {
             let courId = String(path.dropFirst("/local/notes/".count)).removingPercentEncoding ?? ""
             if method == "GET" {
-                sendStorageResult(fd: fd, StorageManager.shared.listNotes(courId: courId))
+                sendStorageResult(fd: fd, StorageManager.shared.listNotes(courId: courId, expectedUserId: expectedAccount, expectedSessionId: expectedSession))
                 return
             }
             if method == "POST" {
@@ -382,7 +442,7 @@ final class LocalServer {
                     sendJSON(fd: fd, status: 400, obj: ["error": "invalid json"])
                     return
                 }
-                sendStorageResult(fd: fd, StorageManager.shared.createNote(courId: courId, payload: payload))
+                sendStorageResult(fd: fd, StorageManager.shared.createNote(courId: courId, payload: payload, expectedUserId: expectedAccount, expectedSessionId: expectedSession))
                 return
             }
             if method == "PATCH" || method == "PUT" {
@@ -392,20 +452,26 @@ final class LocalServer {
                     sendJSON(fd: fd, status: 400, obj: ["error": "invalid json"])
                     return
                 }
-                sendStorageResult(fd: fd, StorageManager.shared.updateNote(courId: courId, noteId: noteId, text: text))
+                sendStorageResult(fd: fd, StorageManager.shared.updateNote(courId: courId, noteId: noteId, text: text, expectedUserId: expectedAccount, expectedSessionId: expectedSession))
                 return
             }
             if method == "DELETE" {
                 let noteId = queryParam(query, name: "id")?.removingPercentEncoding ?? ""
-                sendStorageResult(fd: fd, StorageManager.shared.deleteNote(courId: courId, noteId: noteId))
+                sendStorageResult(fd: fd, StorageManager.shared.deleteNote(courId: courId, noteId: noteId, expectedUserId: expectedAccount, expectedSessionId: expectedSession))
                 return
             }
         }
 
         if path.hasPrefix("/local/note-image/") {
             let name = String(path.dropFirst("/local/note-image/".count)).removingPercentEncoding ?? ""
-            guard let url = StorageManager.shared.noteImageURL(fileName: name),
-                  let data = try? Data(contentsOf: url) else {
+            let reqAccount = !expectedAccount.isEmpty ? expectedAccount : (queryParam(query, name: "account")?.removingPercentEncoding ?? "")
+            let reqSession = !expectedSession.isEmpty ? expectedSession : (queryParam(query, name: "session")?.removingPercentEncoding ?? "")
+            let resolved = StorageManager.shared.noteImageURL(fileName: name, expectedUserId: reqAccount, expectedSessionId: reqSession)
+            if let err = resolved.error {
+                sendStorageResult(fd: fd, err)
+                return
+            }
+            guard let url = resolved.url, let data = try? Data(contentsOf: url) else {
                 sendJSON(fd: fd, status: 404, obj: ["error": "not found"])
                 return
             }
@@ -456,8 +522,7 @@ final class LocalServer {
         if path == "/local/offline/open-folder" && method == "POST" {
             let obj = (try? JSONSerialization.jsonObject(with: body)) as? [String: Any]
             let fileName = obj?["fileName"] as? String
-            let ok = StorageManager.shared.openOfflineFolder(fileName: fileName)
-            sendJSON(fd: fd, status: 200, obj: ["ok": ok])
+            sendStorageResult(fd: fd, StorageManager.shared.openOfflineFolder(fileName: fileName, expectedUserId: expectedAccount, expectedSessionId: expectedSession))
             return
         }
 
@@ -469,9 +534,13 @@ final class LocalServer {
                 return
             }
             let imageNames = (obj["imageNames"] as? [String]) ?? []
-            let result = StorageManager.shared.saveMarkdownBundleWithPanel(defaultName: filename, content: content, imageNames: imageNames)
-            let ok = (result["saved"] as? Bool) == true || (result["cancelled"] as? Bool) == true
-            sendJSON(fd: fd, status: ok ? 200 : 500, obj: result)
+            sendStorageResult(fd: fd, StorageManager.shared.saveMarkdownBundleWithPanel(
+                defaultName: filename,
+                content: content,
+                imageNames: imageNames,
+                expectedUserId: expectedAccount,
+                expectedSessionId: expectedSession
+            ))
             return
         }
 
@@ -485,14 +554,15 @@ final class LocalServer {
                 return
             }
             let teacherName = (obj["teacherName"] as? String) ?? ""
-            let saved = StorageManager.shared.exportNotesPDFWithPanel(
+            sendStorageResult(fd: fd, StorageManager.shared.exportNotesPDFWithPanel(
                 defaultName: filename,
                 courseName: courseName,
                 lectureTitle: lectureTitle,
                 teacherName: teacherName,
-                notes: notes
-            )
-            sendJSON(fd: fd, status: 200, obj: ["saved": saved])
+                notes: notes,
+                expectedUserId: expectedAccount,
+                expectedSessionId: expectedSession
+            ))
             return
         }
 
@@ -506,14 +576,15 @@ final class LocalServer {
                 return
             }
             let teacherName = (obj["teacherName"] as? String) ?? ""
-            let saved = StorageManager.shared.exportNotesHTMLWithPanel(
+            sendStorageResult(fd: fd, StorageManager.shared.exportNotesHTMLWithPanel(
                 defaultName: filename,
                 courseName: courseName,
                 lectureTitle: lectureTitle,
                 teacherName: teacherName,
-                notes: notes
-            )
-            sendJSON(fd: fd, status: 200, obj: ["saved": saved])
+                notes: notes,
+                expectedUserId: expectedAccount,
+                expectedSessionId: expectedSession
+            ))
             return
         }
 
@@ -524,15 +595,17 @@ final class LocalServer {
                 sendJSON(fd: fd, status: 400, obj: ["error": "invalid payload"])
                 return
             }
-            let saved = StorageManager.shared.downloadAndSavePDF(urlString: urlStr, defaultName: filename)
-            sendJSON(fd: fd, status: 200, obj: ["saved": saved])
+            sendStorageResult(fd: fd, StorageManager.shared.downloadAndSavePDF(
+                urlString: urlStr,
+                defaultName: filename,
+                expectedUserId: expectedAccount,
+                expectedSessionId: expectedSession
+            ))
             return
         }
 
         if path == "/local/offline" && method == "GET" {
-            let list = StorageManager.shared.listOffline()
-            let data = (try? JSONEncoder().encode(["records": list])) ?? Data("{\"records\":[]}".utf8)
-            sendRaw(fd: fd, status: 200, contentType: "application/json; charset=utf-8", body: data)
+            sendStorageResult(fd: fd, StorageManager.shared.readCollection(.offline, expectedUserId: expectedAccount, expectedSessionId: expectedSession))
             return
         }
 
@@ -541,7 +614,7 @@ final class LocalServer {
                 sendJSON(fd: fd, status: 400, obj: ["error": "invalid offline request"])
                 return
             }
-            sendStorageResult(fd: fd, StorageManager.shared.startOfflineDownload(payload: payload))
+            sendStorageResult(fd: fd, StorageManager.shared.startOfflineDownload(payload: payload, expectedUserId: expectedAccount, expectedSessionId: expectedSession))
             return
         }
 
@@ -551,7 +624,7 @@ final class LocalServer {
                 sendJSON(fd: fd, status: 400, obj: ["error": "invalid payload"])
                 return
             }
-            sendStorageResult(fd: fd, StorageManager.shared.pauseOffline(courId: courId))
+            sendStorageResult(fd: fd, StorageManager.shared.pauseOffline(courId: courId, expectedUserId: expectedAccount, expectedSessionId: expectedSession))
             return
         }
 
@@ -561,7 +634,7 @@ final class LocalServer {
                 sendJSON(fd: fd, status: 400, obj: ["error": "invalid payload"])
                 return
             }
-            sendStorageResult(fd: fd, StorageManager.shared.resumeOffline(courId: courId))
+            sendStorageResult(fd: fd, StorageManager.shared.resumeOffline(courId: courId, expectedUserId: expectedAccount, expectedSessionId: expectedSession))
             return
         }
 
@@ -571,19 +644,26 @@ final class LocalServer {
                 sendJSON(fd: fd, status: 400, obj: ["error": "invalid payload"])
                 return
             }
-            sendStorageResult(fd: fd, StorageManager.shared.retryOffline(courId: courId))
+            sendStorageResult(fd: fd, StorageManager.shared.retryOffline(courId: courId, expectedUserId: expectedAccount, expectedSessionId: expectedSession))
             return
         }
 
         if path.hasPrefix("/local/offline/") && method == "DELETE" {
             let courId = String(path.dropFirst("/local/offline/".count)).removingPercentEncoding ?? ""
-            sendStorageResult(fd: fd, StorageManager.shared.deleteOffline(courId: courId))
+            sendStorageResult(fd: fd, StorageManager.shared.deleteOffline(courId: courId, expectedUserId: expectedAccount, expectedSessionId: expectedSession))
             return
         }
 
         if path.hasPrefix("/local/offline-video/") {
             let fileName = String(path.dropFirst("/local/offline-video/".count)).removingPercentEncoding ?? ""
-            guard let fileURL = StorageManager.shared.offlineVideoURL(fileName: fileName) else {
+            let reqAccount = !expectedAccount.isEmpty ? expectedAccount : (queryParam(query, name: "account")?.removingPercentEncoding ?? "")
+            let reqSession = !expectedSession.isEmpty ? expectedSession : (queryParam(query, name: "session")?.removingPercentEncoding ?? "")
+            let resolved = StorageManager.shared.offlineVideoURL(fileName: fileName, expectedUserId: reqAccount, expectedSessionId: reqSession)
+            if let err = resolved.error {
+                sendStorageResult(fd: fd, err)
+                return
+            }
+            guard let fileURL = resolved.url else {
                 sendJSON(fd: fd, status: 404, obj: ["error": "video not found"])
                 return
             }
@@ -620,6 +700,7 @@ final class LocalServer {
         let contentLength = max(0, end - start + 1)
         var header = "HTTP/1.1 \(status) \(status == 206 ? "Partial Content" : "OK")\r\n"
         header += "Content-Type: video/mp4\r\n"
+        header += "Cache-Control: no-store\r\n"
         header += "Accept-Ranges: bytes\r\n"
         header += "Content-Length: \(contentLength)\r\n"
         if status == 206 {
@@ -643,8 +724,11 @@ final class LocalServer {
     // MARK: - Static SPA Bundle
     private func handleStatic(fd: Int32, path: String) {
         let rel = path == "/" ? "index.html" : String(path.dropFirst())
-        let candidate = webRoot.appendingPathComponent(rel).standardizedFileURL
-        guard candidate.path.hasPrefix(webRoot.standardizedFileURL.path) else {
+        let rootURL = webRoot.standardizedFileURL
+        let rootPath = rootURL.path
+        let rootPrefix = rootPath.hasSuffix("/") ? rootPath : rootPath + "/"
+        let candidate = rootURL.appendingPathComponent(rel).standardizedFileURL
+        guard candidate.path == rootPath || candidate.path.hasPrefix(rootPrefix) else {
             sendJSON(fd: fd, status: 403, obj: ["error": "forbidden"])
             return
         }
@@ -686,7 +770,13 @@ final class LocalServer {
         var body: Data
     }
 
-    private func readHTTPRequest(_ fd: Int32) -> HTTPRequest? {
+    private enum ReadRequestResult {
+        case ok(HTTPRequest)
+        case payloadTooLarge
+        case failed
+    }
+
+    private func readHTTPRequest(_ fd: Int32) -> ReadRequestResult {
         var buffer = Data()
         var temp = [UInt8](repeating: 0, count: 16384)
         let separator = Data("\r\n\r\n".utf8)
@@ -694,21 +784,21 @@ final class LocalServer {
 
         while headerEnd == nil {
             let n = Darwin.read(fd, &temp, temp.count)
-            if n <= 0 { return nil }
+            if n <= 0 { return .failed }
             buffer.append(temp, count: n)
             headerEnd = buffer.range(of: separator)
-            if buffer.count > 1024 * 1024 { return nil }
+            if buffer.count > 1024 * 1024 { return .failed }
         }
 
-        guard let range = headerEnd else { return nil }
+        guard let range = headerEnd else { return .failed }
         let headerData = buffer.subdata(in: 0..<range.lowerBound)
         var body = buffer.subdata(in: range.upperBound..<buffer.count)
 
-        guard let headerText = String(data: headerData, encoding: .utf8) else { return nil }
+        guard let headerText = String(data: headerData, encoding: .utf8) else { return .failed }
         let lines = headerText.components(separatedBy: "\r\n")
-        guard let requestLine = lines.first else { return nil }
+        guard let requestLine = lines.first else { return .failed }
         let reqParts = requestLine.split(separator: " ", maxSplits: 2)
-        guard reqParts.count >= 2 else { return nil }
+        guard reqParts.count >= 2 else { return .failed }
 
         let method = String(reqParts[0]).uppercased()
         let target = String(reqParts[1])
@@ -721,17 +811,30 @@ final class LocalServer {
             }
         }
 
-        if let clStr = headers["content-length"], let cl = Int(clStr), cl > 0 {
-            let maxBody = 32 * 1024 * 1024 // allow large PPT PNG note uploads
-            let targetLen = min(cl, maxBody)
-            while body.count < targetLen {
-                let n = Darwin.read(fd, &temp, min(temp.count, targetLen - body.count))
-                if n <= 0 { break }
-                body.append(temp, count: n)
+        let maxBody = Self.maxRequestBodyBytes
+        if let rawCl = headers["content-length"]?.trimmingCharacters(in: .whitespaces), !rawCl.isEmpty {
+            if let cl = UInt64(rawCl) {
+                if cl > UInt64(maxBody) {
+                    return .payloadTooLarge
+                }
+                let targetLen = Int(cl)
+                if body.count > maxBody {
+                    return .payloadTooLarge
+                }
+                while body.count < targetLen {
+                    let n = Darwin.read(fd, &temp, min(temp.count, targetLen - body.count))
+                    if n <= 0 { break }
+                    body.append(temp, count: n)
+                }
+            } else if rawCl.allSatisfy({ $0.isNumber }) {
+                return .payloadTooLarge
             }
         }
+        if body.count > maxBody {
+            return .payloadTooLarge
+        }
 
-        return HTTPRequest(method: method, target: target, headers: headers, body: body)
+        return .ok(HTTPRequest(method: method, target: target, headers: headers, body: body))
     }
 
     private func queryParam(_ query: String, name: String) -> String? {
@@ -759,6 +862,8 @@ final class LocalServer {
         case 403: reason = "Forbidden"
         case 404: reason = "Not Found"
         case 409: reason = "Conflict"
+        case 413: reason = "Payload Too Large"
+        case 422: reason = "Unprocessable Entity"
         case 500: reason = "Internal Server Error"
         case 502: reason = "Bad Gateway"
         default: reason = "Error"

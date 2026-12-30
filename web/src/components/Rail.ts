@@ -1,5 +1,6 @@
 import type { NavSection, ResolvedTheme, ThemeMode, UserInfo } from '../types/api.ts';
 import { modKeyLabel } from '../services/theme.ts';
+import { escapeHtml } from '../utils/format.ts';
 import { icons } from './icons.ts';
 
 export interface RailProps {
@@ -93,15 +94,13 @@ export function renderRail(container: HTMLElement, props: RailProps): void {
         <button
           id="railAccountBtn"
           type="button"
-          title="${props.isDemo ? '当前为演示模式，点击登录学校账号' : `${props.user?.userName ?? ''} · 点击管理登录`}"
+          title="${escapeHtml(props.isDemo ? '当前为演示模式，点击登录学校账号' : `${props.user?.userName ?? ''} · 点击管理登录`)}"
           class="mt-0.5 w-9 h-9 rounded-full flex items-center justify-center text-[12px] font-semibold transition-all ${
             props.isDemo
               ? 'bg-surface-highest text-fg-muted hover:bg-primary hover:text-primary-fg'
               : 'bg-primary-container text-primary-container-fg hover:opacity-90'
           }"
-        >
-          ${initials}
-        </button>
+        ></button>
       </div>
     </aside>
   `;
@@ -113,5 +112,9 @@ export function renderRail(container: HTMLElement, props: RailProps): void {
   container.querySelector('#railDarkLightBtn')?.addEventListener('click', () => {
     props.onSetTheme(isDark ? 'light' : 'dark');
   });
-  container.querySelector('#railAccountBtn')?.addEventListener('click', props.onOpenAccount);
+  const acctBtn = container.querySelector<HTMLButtonElement>('#railAccountBtn');
+  if (acctBtn) {
+    acctBtn.textContent = initials;
+    acctBtn.addEventListener('click', props.onOpenAccount);
+  }
 }
