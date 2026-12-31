@@ -164,7 +164,7 @@ jobs:
           TAG: ${{ needs.build-windows.outputs.tag }}
         run: |
           for attempt in {1..18}; do
-            if git ls-remote --exit-code "https://gitee.com/$GITEE_OWNER/$GITEE_REPO.git" "refs/tags/$TAG" >/dev/null 2>&1; then
+            if git ls-remote --exit-code "https://oauth2:$GITEE_TOKEN@gitee.com/$GITEE_OWNER/$GITEE_REPO.git" "refs/tags/$TAG" >/dev/null 2>&1; then
               exit 0
             fi
             sleep 10
