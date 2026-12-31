@@ -176,7 +176,7 @@ jobs:
         run: |
           set -euo pipefail
           api="https://gitee.com/api/v5/repos/$GITEE_OWNER/$GITEE_REPO"
-          if curl --fail --silent --show-error -G "$api" --data-urlencode "access_token=$GITEE_TOKEN" >/dev/null; then
+          if curl --fail --silent --show-error "$api" >/dev/null; then
             echo "Gitee repository already exists"
             exit 0
           fi
