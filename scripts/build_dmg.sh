@@ -126,7 +126,10 @@ fi
 echo "  Verified .DS_Store ($(wc -c < "$MOUNT_DIR/.DS_Store") bytes)"
 
 chmod -Rf go-w "$MOUNT_DIR" 2>/dev/null || true
-hdiutil detach "$MOUNT_DIR" -quiet
+if ! hdiutil detach "$MOUNT_DIR" -force -quiet; then
+  sleep 2
+  hdiutil detach "$MOUNT_DIR" -force -quiet
+fi
 MOUNT_DIR=""
 
 echo "[5/5] Compressing final read-only DMG ($OUT_DMG)..."
