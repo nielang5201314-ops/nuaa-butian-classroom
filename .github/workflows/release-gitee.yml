@@ -241,13 +241,8 @@ jobs:
             echo "Gitee repository already exists"
             exit 0
           fi
-          curl --fail-with-body --silent --show-error -X POST "https://gitee.com/api/v5/user/repos" \
-            --data-urlencode "access_token=$GITEE_TOKEN" \
-            --data-urlencode "name=$GITEE_REPO" \
-            --data-urlencode "path=$GITEE_REPO" \
-            --data-urlencode "description=补天云课堂桌面端发布文件" \
-            --data-urlencode "public=1" \
-            --data-urlencode "auto_init=false"
+          echo "Gitee repository $GITEE_OWNER/$GITEE_REPO was not found. Create a public empty repository with this exact name, then rerun the workflow." >&2
+          exit 1
       - name: Push release files to Gitee
         env:
           TAG: ${{ needs.build-windows.outputs.tag }}

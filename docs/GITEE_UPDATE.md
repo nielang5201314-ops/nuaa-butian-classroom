@@ -7,7 +7,7 @@
 - GitHub 发布文件仓库是 `nielang5201314-ops/nuaa-butian-classroom-releases`
 - Gitee 发布文件仓库是 `liucheng270/nuaa-butian-classroom-releases`
 - 两个仓库都需要公开
-- Gitee 发布仓库由工作流首次发布时自动创建
+- Gitee 发布仓库需要手动创建为公开空仓库，名称必须是 `nuaa-butian-classroom-releases`
 
 发布文件仓库的结构如下：
 
@@ -31,6 +31,8 @@ https://gitee.com/liucheng270/nuaa-butian-classroom-releases/raw/main/update.jso
 
 - `RELEASE_REPO_TOKEN` 使用 GitHub Fine-grained personal access token 创建，只授予 `nielang5201314-ops/nuaa-butian-classroom-releases` 仓库的 Contents read and write 权限。
 - `GITEE_TOKEN` 使用 Gitee 个人令牌，授予仓库读写权限。它只在 GitHub Actions 中使用，不会放进客户端。
+
+Gitee 的仓库级令牌不能创建新仓库，所以首次使用前要在 Gitee 手动创建一个公开空仓库。创建完成后，工作流会自动推送文件和 Tag。
 
 工作流在源码仓库的 Tag 以 `v` 开头时触发，也可以手动运行。它会完成以下工作：
 
