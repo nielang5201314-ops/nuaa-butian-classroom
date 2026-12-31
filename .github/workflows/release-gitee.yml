@@ -78,60 +78,8 @@ jobs:
             补天云课堂-v${{ steps.meta.outputs.version }}-Portable-win64.zip
           if-no-files-found: error
 
-  build-macos:
-    runs-on: macos-15
-    outputs:
-      version: ${{ steps.meta.outputs.version }}
-      tag: ${{ steps.meta.outputs.tag }}
-    steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
-        with:
-          node-version: 20
-      - id: meta
-        shell: bash
-        run: |
-          if [[ "$GITHUB_EVENT_NAME" == "workflow_dispatch" ]]; then
-            tag="${{ inputs.tag }}"
-          else
-            tag="$GITHUB_REF_NAME"
-          fi
-          [[ "$tag" == v* ]] || { echo "Tag must start with v" >&2; exit 1; }
-          echo "tag=$tag" >> "$GITHUB_OUTPUT"
-          version="$(printf '%s' "$tag" | sed 's/^v//')"
-          echo "version=$version" >> "$GITHUB_OUTPUT"
-      - name: Set web release version
-        env:
-          VERSION: ${{ steps.meta.outputs.version }}
-        run: |
-          sed -i -E "s/^export const APP_VERSION = .*/export const APP_VERSION = '$VERSION';/" web/src/version.ts
-          sed -i -E "s/^export const APP_VERSION_SEMVER = .*/export const APP_VERSION_SEMVER = '$VERSION';/" web/src/version.ts
-          sed -i -E "s/^export const APP_CHANNEL = .*/export const APP_CHANNEL = 'stable';/" web/src/version.ts
-      - name: Install web dependencies and test
-        working-directory: web
-        run: |
-          npm ci
-          npm run typecheck
-          npm test
-      - name: Build macOS DMG
-        env:
-          VERSION: ${{ steps.meta.outputs.version }}
-          FEITIAN_UPDATE_MANIFEST_URL: ${{ env.MANIFEST_URL }}
-          APP_VERSION: ${{ steps.meta.outputs.version }}
-        run: |
-          /usr/libexec/PlistBuddy -c "Set :CFBundleShortVersionString $VERSION" macos/Info.plist
-          /usr/libexec/PlistBuddy -c "Set :CFBundleVersion $GITHUB_RUN_NUMBER" macos/Info.plist
-          chmod +x scripts/build_app.sh scripts/build_dmg.sh
-          ./scripts/build_app.sh
-          ./scripts/build_dmg.sh
-      - uses: actions/upload-artifact@v4
-        with:
-          name: macos-${{ steps.meta.outputs.version }}
-          path: build/.cache/补天云课堂-v${{ steps.meta.outputs.version }}-Setup-macOS-arm64.dmg
-          if-no-files-found: error
-
   publish-files:
-    needs: [build-windows, build-macos]
+    needs: [build-windows]
     runs-on: ubuntu-latest
     env:
       RELEASE_REPO_TOKEN: ${{ secrets.RELEASE_REPO_TOKEN }}
@@ -170,22 +118,18 @@ jobs:
         run: |
           set -euo pipefail
           win_file="$(find release -type f -name '*-Setup-win64.exe' | head -n 1)"
-          mac_file="$(find release -type f -name '*-Setup-macOS-arm64.dmg' | head -n 1)"
-          test -n "$win_file" && test -n "$mac_file"
+          test -n "$win_file"
           win_name="$(basename "$win_file")"
-          mac_name="$(basename "$mac_file")"
           win_sha="$(sha256sum "$win_file" | awk '{print $1}')"
-          mac_sha="$(sha256sum "$mac_file" | awk '{print $1}')"
           release_dir="release-repository/releases/$TAG"
           mkdir -p "$release_dir"
           cp "$win_file" "$release_dir/$win_name"
-          cp "$mac_file" "$release_dir/$mac_name"
-          python3 - "$VERSION" "$TAG" "$win_name" "$win_sha" "$mac_name" "$mac_sha" "$GITEE_OWNER" "$GITEE_REPO" <<'PY'
+          python3 - "$VERSION" "$TAG" "$win_name" "$win_sha" "$GITEE_OWNER" "$GITEE_REPO" <<'PY'
           import json
           import pathlib
           import sys
 
-          version, tag, win_name, win_sha, mac_name, mac_sha, owner, repo = sys.argv[1:]
+          version, tag, win_name, win_sha, owner, repo = sys.argv[1:]
           base = f"https://gitee.com/{owner}/{repo}/raw/main/releases/{tag}"
           manifest = {
               "version": version,
@@ -195,11 +139,6 @@ jobs:
                       "url": f"{base}/{win_name}",
                       "fileName": win_name,
                       "sha256": win_sha,
-                  },
-                  "macos-arm64": {
-                      "url": f"{base}/{mac_name}",
-                      "fileName": mac_name,
-                      "sha256": mac_sha,
                   },
               },
           }

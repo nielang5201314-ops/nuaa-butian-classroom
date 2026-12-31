@@ -6,11 +6,6 @@
       "url": "https://gitee.com/liucheng270/nuaa-butian-classroom-releases/raw/main/releases/v1.2.1/补天云课堂-v1.2.1-Setup-win64.exe",
       "fileName": "补天云课堂-v1.2.1-Setup-win64.exe",
       "sha256": "把安装包的 SHA-256 填在这里"
-    },
-    "macos-arm64": {
-      "url": "https://gitee.com/liucheng270/nuaa-butian-classroom-releases/raw/main/releases/v1.2.1/补天云课堂-v1.2.1-Setup-macOS-arm64.dmg",
-      "fileName": "补天云课堂-v1.2.1-Setup-macOS-arm64.dmg",
-      "sha256": "把安装包的 SHA-256 填在这里"
     }
   }
 }

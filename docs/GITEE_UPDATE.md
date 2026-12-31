@@ -1,6 +1,6 @@
 # 补天云课堂桌面端更新
 
-桌面端更新使用 GitHub Actions 构建，使用 GitHub 发布文件仓库保存安装包，再由 GitHub Actions 推送到 Gitee 发布文件仓库提供国内下载。
+Windows 桌面端更新使用 GitHub Actions 构建，使用 GitHub 发布文件仓库保存安装包，再由 GitHub Actions 推送到 Gitee 发布文件仓库提供国内下载。
 
 ## 发布仓库
 
@@ -15,8 +15,7 @@
 update.json
 releases/
 └── v1.2.1/
-    ├── 补天云课堂-v1.2.1-Setup-win64.exe
-    └── 补天云课堂-v1.2.1-Setup-macOS-arm64.dmg
+    └── 补天云课堂-v1.2.1-Setup-win64.exe
 ```
 
 客户端固定读取：
@@ -37,13 +36,12 @@ Gitee 的仓库级令牌不能创建新仓库，所以首次使用前要在 Gite
 工作流在源码仓库的 Tag 以 `v` 开头时触发，也可以手动运行。它会完成以下工作：
 
 1. 编译 Windows 安装程序。
-2. 编译 macOS DMG。
-3. 计算两个安装包的 SHA-256。
-4. 将安装包提交到发布文件仓库的 `releases/<版本>/`。
-5. 生成并提交 `update.json`。
-6. 在发布文件仓库创建同名 Tag。
-7. 将同一批文件和 Tag 推送到 Gitee。
-8. 检查 Gitee 是否出现最新清单。
+2. 计算 Windows 安装包的 SHA-256。
+3. 将安装包提交到发布文件仓库的 `releases/<版本>/`。
+4. 生成并提交 `update.json`。
+5. 在发布文件仓库创建同名 Tag。
+6. 将同一批文件和 Tag 推送到 Gitee。
+7. 检查 Gitee 是否出现最新清单。
 
 工作流不再上传 Gitee Release 附件。安装包作为普通仓库文件提交，Gitee 端直接收到分支、文件和 Tag。
 
@@ -60,11 +58,6 @@ Gitee 的仓库级令牌不能创建新仓库，所以首次使用前要在 Gite
       "url": "https://gitee.com/liucheng270/nuaa-butian-classroom-releases/raw/main/releases/v1.2.1/补天云课堂-v1.2.1-Setup-win64.exe",
       "fileName": "补天云课堂-v1.2.1-Setup-win64.exe",
       "sha256": "..."
-    },
-    "macos-arm64": {
-      "url": "https://gitee.com/liucheng270/nuaa-butian-classroom-releases/raw/main/releases/v1.2.1/补天云课堂-v1.2.1-Setup-macOS-arm64.dmg",
-      "fileName": "补天云课堂-v1.2.1-Setup-macOS-arm64.dmg",
-      "sha256": "..."
     }
   }
 }
@@ -77,11 +70,8 @@ Gitee 的仓库级令牌不能创建新仓库，所以首次使用前要在 Gite
 - 软件启动后后台检查更新
 - 手动菜单可以再次检查
 - Windows 下载 EXE，校验 SHA-256 后打开安装程序
-- macOS 下载 DMG，校验 SHA-256 后打开磁盘映像
 - 用户选择稍后时不下载
 - 没有配置真实 Gitee 地址时不访问网络
-
-macOS 当前采用打开 DMG 的安装方式，用户仍需要按 macOS 安装流程完成替换。后续如果需要静默替换，可以再增加独立更新辅助程序。
 
 ## 发布检查
 
@@ -93,4 +83,4 @@ macOS 当前采用打开 DMG 的安装方式，用户仍需要按 macOS 安装�
 4. 从旧版本客户端执行检查更新。
 5. 确认下载后 SHA-256 校验通过。
 
-建议保留最近几个版本，避免使用强制推送清理仓库历史。单个安装包接近 Gitee 文件大小限制时，应改用对象存储或 CDN。
+建议保留最近几个版本，避免使用强制推送清理仓库历史。安卓端暂未接入此工作流。后续接入安卓时，建议在清单中增加 Android 的平台键，并由安卓端使用自己的安装包和签名校验流程。单个安装包接近 Gitee 文件大小限制时，应改用对象存储或 CDN。
