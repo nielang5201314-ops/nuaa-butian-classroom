@@ -182,15 +182,50 @@ jobs:
           fi
           echo "Gitee repository $GITEE_OWNER/$GITEE_REPO was not found. Create a public empty repository with this exact name, then rerun the workflow." >&2
           exit 1
-      - name: Push release files to Gitee
+      - name: Upload release files to Gitee repository
         env:
           TAG: ${{ needs.build-windows.outputs.tag }}
         run: |
           set -euo pipefail
           cd release-repository
-          git remote add gitee "https://oauth2:${GITEE_TOKEN}@gitee.com/$GITEE_OWNER/$GITEE_REPO.git"
-          git push gitee main
-          git push gitee "$TAG"
+          api="https://gitee.com/api/v5/repos/$GITEE_OWNER/$GITEE_REPO/contents"
+
+          upload_file() {
+            local path="$1"
+            local encoded_path current sha content method payload
+            encoded_path="$(python3 - "$path" <<'PY'
+          import sys
+          from urllib.parse import quote
+          print(quote(sys.argv[1], safe="/"))
+          PY
+            )"
+            current="$(curl --silent --show-error -G "$api/$encoded_path" \
+              --data-urlencode "access_token=$GITEE_TOKEN" \
+              --data-urlencode "ref=main" || true)"
+            sha="$(printf '%s' "$current" | jq -r 'if type == "object" then (.sha // "") else "" end')"
+            content="$(base64 -w 0 "$path")"
+            if [[ -n "$sha" ]]; then
+              method="PUT"
+            else
+              method="POST"
+            fi
+            payload="$(jq -n \
+              --arg access_token "$GITEE_TOKEN" \
+              --arg content "$content" \
+              --arg message "release: $TAG" \
+              --arg branch "main" \
+              --arg sha "$sha" \
+              '{access_token:$access_token,content:$content,message:$message,branch:$branch} + (if $sha != "" then {sha:$sha} else {} end)')"
+            curl --fail --silent --show-error -X "$method" "$api/$encoded_path" \
+              -H 'Content-Type: application/json' \
+              --data-binary "$payload" >/dev/null
+            echo "Uploaded $path to Gitee"
+          }
+
+          win_file="$(find "releases/$TAG" -type f -name '*-Setup-win64.exe' -print -quit)"
+          test -n "$win_file"
+          upload_file update.json
+          upload_file "$win_file"
       - name: Check Gitee repository
         env:
           VERSION: ${{ needs.build-windows.outputs.version }}
