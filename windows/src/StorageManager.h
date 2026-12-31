@@ -55,6 +55,7 @@ struct OfflineRecord {
     bool primaryDone = false;
     bool secondaryDone = false;
     bool audioDone = false;
+    std::string storageDir;
 
     nlohmann::json toJson() const;
     static OfflineRecord fromJson(const nlohmann::json& j);
@@ -141,6 +142,17 @@ public:
     StorageApiResult downloadAndSavePDF(const AccountSession& expected, const std::string& urlString, const std::string& defaultName);
     StorageApiResult openOfflineFolder(const AccountSession& expected, const std::string& fileName);
 
+    // Privacy-Safe Diagnostic Logging
+    void appendDiagnosticLog(const std::string& level, const std::string& category, const std::string& message);
+    std::string buildDiagnosticsReport(const std::string& clientSummary, const std::string& clientLogs);
+    StorageApiResult exportDiagnosticsWithDialog(const std::string& clientSummary, const std::string& clientLogs);
+    StorageApiResult clearDiagnosticLogs();
+
+    // Custom Offline Cache Directory
+    StorageApiResult getOfflineCacheDirInfo(const AccountSession& expected);
+    StorageApiResult setCustomOfflineCacheDir(const AccountSession& expected, const std::string& path);
+    StorageApiResult pickCustomOfflineCacheDir(const AccountSession& expected);
+
     // Offline Video Downloads
     StorageApiResult listOffline(const AccountSession& expected);
     StorageApiResult startOfflineDownload(const AccountSession& expected, const nlohmann::json& payload);
@@ -216,9 +228,14 @@ private:
     std::wstring searchIndexDirFor(const std::string& userId) const;
     std::wstring searchIndexFileFor(const std::string& teclId, const std::string& userId) const;
     std::wstring offlineRootDirFor(const std::string& userId) const;
+    std::wstring defaultOfflineVideosDirFor(const std::string& userId) const;
+    std::wstring defaultOfflineTmpDirFor(const std::string& userId) const;
     std::wstring offlineVideosDirFor(const std::string& userId) const;
     std::wstring offlineTmpDirFor(const std::string& userId) const;
     std::wstring offlineIndexPathFor(const std::string& userId) const;
+    std::vector<std::wstring> candidateOfflineVideoDirsLocked(const std::string& userId, const std::string& fileName) const;
+    nlohmann::json offlineCacheDirInfoLocked(const std::string& userId) const;
+    bool hasActiveDownloadsLocked() const;
     void ensureUserDirs(const std::string& userId) const;
 
     nlohmann::json readSharedPrefsDictLocked() const;
@@ -265,12 +282,15 @@ private:
     std::wstring prefsPath_;
     std::wstring usersDir_;
     std::wstring legacyMigrationPath_;
+    std::wstring diagnosticsLogPath_;
+    std::wstring customOfflineCacheDir_;
 
     HWND ownerHwnd_ = nullptr;
     std::function<void(std::function<void()>)> dispatchUi_;
     std::function<bool(const std::wstring& html, const std::wstring& destPdf)> printHtmlToPdf_;
 
     std::mutex ioMu_;
+    std::mutex diagMu_;
     std::string activeUserId_;
     std::string sessionId_;
     bool legacyDismissed_ = false;

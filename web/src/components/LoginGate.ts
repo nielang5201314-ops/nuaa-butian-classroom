@@ -2,6 +2,7 @@ import {
   AUTHOR_GITHUB_URL,
   COMMUNITY_QQ_GROUP,
   copyTextNative,
+  isAndroidPlatform,
   isWindowsPlatform,
   openExternalUrl,
   renderWinControlsHtml,
@@ -10,9 +11,11 @@ import { escapeHtml } from '../utils/format.ts';
 import { icons } from './icons.ts';
 import type { ResolvedTheme, ThemeMode } from '../types/api.ts';
 
+const DEMO_ENABLED = import.meta.env.DEV || import.meta.env.MODE === 'test';
+
 export interface LoginGateCallbacks {
   onOpenLogin: () => void;
-  onEnterDemo: () => void;
+  onEnterDemo?: () => void;
   onEnterOffline?: () => void;
   onSetTheme: (mode: ThemeMode) => void;
 }
@@ -31,6 +34,11 @@ export function renderLoginGate(
   opts?: LoginGateOptions
 ): void {
   const isDark = resolvedTheme === 'dark';
+  const platformLabel = isAndroidPlatform()
+    ? '安卓平板播放器'
+    : isWindowsPlatform()
+      ? 'Windows 桌面播放器'
+      : 'Mac 桌面播放器';
   const offlineCount = opts?.offlineCount ?? 0;
   const showOfflineBtn = offlineCount > 0 && Boolean(cb.onEnterOffline);
 
@@ -55,13 +63,13 @@ export function renderLoginGate(
           <div class="space-y-2">
             <h1 class="text-[26px] font-semibold tracking-tight text-fg font-display">补天云课堂</h1>
             <p class="text-[13px] leading-relaxed text-fg-muted">
-              为南航课程回放重新设计的 ${isWindowsPlatform() ? 'Windows' : 'Mac'} 桌面播放器<br/>
+              为南航课程回放重新设计的 ${platformLabel}<br/>
               清晰双屏课件 · AI 字幕搜索 · 截图笔记 · 深浅色跟随系统
             </p>
             ${
               opts?.networkOffline
                 ? `<div class="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-surface-container text-warning text-[12px] font-medium mt-1">
-                    当前无法连接校园网，请检查网络或进入演示模式
+                    当前无法连接校园网，请检查网络或使用已缓存课程
                   </div>`
                 : ''
             }
@@ -82,9 +90,9 @@ export function renderLoginGate(
                 : ''
             }
 
-            <button id="enterDemoBtn" type="button" class="ft-press w-full h-10 rounded-full bg-surface-container text-fg-muted hover:text-fg hover:bg-surface-high text-[13px] font-medium transition-colors">
+            ${DEMO_ENABLED && cb.onEnterDemo ? `<button id="enterDemoBtn" type="button" class="ft-press w-full h-10 rounded-full bg-surface-container text-fg-muted hover:text-fg hover:bg-surface-high text-[13px] font-medium transition-colors">
               先进入演示模式体验界面
-            </button>
+            </button>` : ''}
           </div>
 
           <p class="text-xs text-fg-subtle pt-3 leading-relaxed">
@@ -92,10 +100,13 @@ export function renderLoginGate(
             本软件不读取、不保存你的学号与密码。
           </p>
 
-          <div class="flex items-center justify-center gap-2 text-[11px] text-fg-subtle pt-1">
-            <button id="loginCopyQqBtn" type="button" class="hover:text-fg transition-colors underline-offset-2 hover:underline">交流群 QQ：${COMMUNITY_QQ_GROUP}</button>
-            <span aria-hidden="true">·</span>
-            <button id="loginOpenGithubBtn" type="button" class="hover:text-primary transition-colors underline-offset-2 hover:underline">作者 GitHub</button>
+          <div class="grid grid-cols-1 sm:grid-cols-2 gap-2 pt-1 text-[12px]">
+            <button id="loginCopyQqBtn" type="button" class="ft-press inline-flex items-center justify-center gap-1.5 rounded-full bg-surface-low border border-hairline px-3 py-2 text-fg-muted hover:text-fg hover:bg-surface-high transition-colors">
+              交流群 QQ：${COMMUNITY_QQ_GROUP}
+            </button>
+            <button id="loginOpenGithubBtn" type="button" class="ft-press inline-flex items-center justify-center gap-1.5 rounded-full bg-surface-low border border-hairline px-3 py-2 text-fg-muted hover:text-primary hover:bg-surface-high transition-colors">
+              作者 GitHub ${icons.externalLink(12)}
+            </button>
           </div>
         </div>
       </main>
@@ -104,7 +115,7 @@ export function renderLoginGate(
 
   container.querySelector('#openLoginBtn')?.addEventListener('click', cb.onOpenLogin);
   container.querySelector('#enterOfflineBtn')?.addEventListener('click', () => cb.onEnterOffline?.());
-  container.querySelector('#enterDemoBtn')?.addEventListener('click', cb.onEnterDemo);
+  if (DEMO_ENABLED && cb.onEnterDemo) container.querySelector('#enterDemoBtn')?.addEventListener('click', cb.onEnterDemo);
   container.querySelector('#loginDarkLightBtn')?.addEventListener('click', () => {
     cb.onSetTheme(isDark ? 'light' : 'dark');
   });

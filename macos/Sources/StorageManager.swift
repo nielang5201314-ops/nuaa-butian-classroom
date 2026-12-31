@@ -221,6 +221,7 @@ struct OfflineRecordModel: Codable {
     var primaryDone: Bool?
     var secondaryDone: Bool?
     var audioDone: Bool?
+    var storageDir: String?
 }
 
 struct StorageApiResult {
@@ -371,9 +372,14 @@ final class StorageManager: NSObject, URLSessionDownloadDelegate {
     let prefsURL: URL
     let usersDir: URL
     let legacyMigrationURL: URL
+    let diagnosticsLogURL: URL
 
     private let ioLock = NSLock()
+    private let diagLock = NSLock()
+    private static let maxDiagLogBytes: Int = 512 * 1024
+    private static let trimDiagKeepBytes: Int = 256 * 1024
     private var activeUserId: String? = nil
+    private var customOfflineCacheDir: URL? = nil
     private var sessionId = UUID().uuidString
     private var legacyDismissed = false
     private var jobGenerationCounter: UInt64 = 0
@@ -421,7 +427,7 @@ final class StorageManager: NSObject, URLSessionDownloadDelegate {
     var offlineTmpDir: URL { offlineRootDir.appendingPathComponent("tmp", isDirectory: true) }
     var offlineIndexURL: URL { offlineRootDir.appendingPathComponent("index.json") }
 
-    private func offlineDirs(for userId: String) -> (root: URL, videos: URL, tmp: URL, index: URL) {
+    private func defaultOfflineDirs(for userId: String) -> (root: URL, videos: URL, tmp: URL, index: URL) {
         let root = userDir(for: userId).appendingPathComponent("offline", isDirectory: true)
         return (
             root,
@@ -429,6 +435,20 @@ final class StorageManager: NSObject, URLSessionDownloadDelegate {
             root.appendingPathComponent("tmp", isDirectory: true),
             root.appendingPathComponent("index.json")
         )
+    }
+
+    private func offlineDirs(for userId: String) -> (root: URL, videos: URL, tmp: URL, index: URL) {
+        let def = defaultOfflineDirs(for: userId)
+        if let customRoot = customOfflineCacheDir {
+            let userCustom = customRoot.appendingPathComponent(Self.sanitizeToken(userId), isDirectory: true)
+            return (
+                def.root,
+                userCustom.appendingPathComponent("videos", isDirectory: true),
+                userCustom.appendingPathComponent("tmp", isDirectory: true),
+                def.index
+            )
+        }
+        return def
     }
 
     private func notesDir(for userId: String) -> URL {
@@ -448,12 +468,340 @@ final class StorageManager: NSObject, URLSessionDownloadDelegate {
         prefsURL = baseDir.appendingPathComponent("prefs.json")
         usersDir = baseDir.appendingPathComponent("users", isDirectory: true)
         legacyMigrationURL = baseDir.appendingPathComponent("legacy_migration.json")
+        diagnosticsLogURL = baseDir.appendingPathComponent("logs/diagnostics.log")
         super.init()
 
         let fm = FileManager.default
         try? fm.createDirectory(at: baseDir, withIntermediateDirectories: true)
         try? fm.createDirectory(at: usersDir, withIntermediateDirectories: true)
+        try? fm.createDirectory(at: diagnosticsLogURL.deletingLastPathComponent(), withIntermediateDirectories: true)
+
+        // Restore custom offline cache directory from shared prefs (if still present)
+        let prefs = readSharedPrefsDictLocked()
+        if let rawDir = (prefs["offlineCacheDir"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines),
+           !rawDir.isEmpty {
+            var isDir: ObjCBool = false
+            if fm.fileExists(atPath: rawDir, isDirectory: &isDir), isDir.boolValue {
+                customOfflineCacheDir = URL(fileURLWithPath: rawDir, isDirectory: true).standardizedFileURL
+            }
+        }
         // Do NOT auto-bind or delete legacy root data!
+    }
+
+    // MARK: - Privacy-Safe Diagnostic Logging
+    private static let diagHeaderRegex = try! NSRegularExpression(
+        pattern: "(?i)(authorization|cookie|set-cookie|x-feitian-token|x-feitian-account|x-feitian-session)\\s*:\\s*[^\\r\\n]+",
+        options: []
+    )
+    private static let diagKvRegex = try! NSRegularExpression(
+        pattern: "(?i)\\b(token|session|account|ticket|jsessionid|password|passwd)=([^&\\s\"'\\r\\n]+)",
+        options: []
+    )
+    private static let diagJsonFieldRegex = try! NSRegularExpression(
+        pattern: "(?i)\"(userId|userName|orgaName|studentId|学号)\"\\s*:\\s*\"[^\"]*\"",
+        options: []
+    )
+    private static let diagMacPathRegex = try! NSRegularExpression(
+        pattern: "/Users/[^/\\s\"'\\r\\n]+/",
+        options: [.caseInsensitive]
+    )
+    private static let diagWinPathRegex = try! NSRegularExpression(
+        pattern: "[A-Za-z]:\\\\Users\\\\[^\\\\\\s\"'\\r\\n]+\\\\",
+        options: [.caseInsensitive]
+    )
+
+    static func redactDiagnosticText(_ raw: String, activeUserId: String? = nil) -> String {
+        var text = raw
+        if let uid = activeUserId, !uid.isEmpty {
+            text = text.replacingOccurrences(of: uid, with: "<uid>")
+        }
+        func apply(_ regex: NSRegularExpression, _ template: String) {
+            let range = NSRange(text.startIndex..<text.endIndex, in: text)
+            text = regex.stringByReplacingMatches(in: text, options: [], range: range, withTemplate: template)
+        }
+        apply(Self.diagHeaderRegex, "$1: <redacted>")
+        apply(Self.diagKvRegex, "$1=<redacted>")
+        apply(Self.diagJsonFieldRegex, "\"$1\":\"<redacted>\"")
+        apply(Self.diagMacPathRegex, "/Users/<user>/")
+        apply(Self.diagWinPathRegex, "C:\\\\Users\\\\<user>\\\\")
+        return text
+    }
+
+    func appendDiagnosticLog(level: String, category: String, message: String) {
+        ioLock.lock()
+        let uid = activeUserId
+        ioLock.unlock()
+
+        let sanitizedLevel = level.uppercased().prefix(8)
+        let sanitizedCat = category
+            .replacingOccurrences(of: "\n", with: " ")
+            .replacingOccurrences(of: "\r", with: " ")
+            .prefix(32)
+        let cleanMsg = Self.redactDiagnosticText(message, activeUserId: uid)
+            .replacingOccurrences(of: "\r\n", with: " ")
+            .replacingOccurrences(of: "\n", with: " ")
+            .replacingOccurrences(of: "\r", with: " ")
+        let capped = cleanMsg.count > 1000 ? String(cleanMsg.prefix(1000)) + "…" : cleanMsg
+
+        let fmt = ISO8601DateFormatter()
+        let line = "[\(fmt.string(from: Date()))] [\(sanitizedLevel)] [\(sanitizedCat)] \(capped)\n"
+        guard let lineData = line.data(using: .utf8) else { return }
+
+        diagLock.lock()
+        defer { diagLock.unlock() }
+        let fm = FileManager.default
+        let dir = diagnosticsLogURL.deletingLastPathComponent()
+        try? fm.createDirectory(at: dir, withIntermediateDirectories: true)
+        if !fm.fileExists(atPath: diagnosticsLogURL.path) {
+            fm.createFile(atPath: diagnosticsLogURL.path, contents: nil)
+        }
+        if let fh = try? FileHandle(forWritingTo: diagnosticsLogURL) {
+            _ = try? fh.seekToEnd()
+            try? fh.write(contentsOf: lineData)
+            try? fh.close()
+        }
+        if let attrs = try? fm.attributesOfItem(atPath: diagnosticsLogURL.path),
+           let size = attrs[.size] as? Int,
+           size > Self.maxDiagLogBytes,
+           let allData = try? Data(contentsOf: diagnosticsLogURL) {
+            let tailStart = max(0, allData.count - Self.trimDiagKeepBytes)
+            var slice = allData.subdata(in: tailStart..<allData.count)
+            if let nlIdx = slice.firstIndex(of: 0x0A) {
+                slice = slice.subdata(in: (nlIdx + 1)..<slice.count)
+            }
+            let marker = Data("[... older logs trimmed ...]\n".utf8)
+            _ = StoragePathHelper.writeDataAtomically(marker + slice, to: diagnosticsLogURL)
+        }
+    }
+
+    func buildDiagnosticsReport(clientSummary: String, clientLogs: String) -> String {
+        ioLock.lock()
+        let uid = activeUserId
+        let isCustomCache = customOfflineCacheDir != nil
+        let cacheRootRaw = customOfflineCacheDir?.path ?? baseDir.path
+        ioLock.unlock()
+
+        let info = Bundle.main.infoDictionary
+        let shortVer = (info?["CFBundleShortVersionString"] as? String) ?? "1.2.0"
+        let buildVer = (info?["CFBundleVersion"] as? String) ?? "12"
+        let osVer = ProcessInfo.processInfo.operatingSystemVersionString
+        let fmt = ISO8601DateFormatter()
+
+        var sections: [String] = []
+        sections.append("""
+        ========================================
+        补天云课堂 诊断日志（已自动脱敏）
+        ========================================
+        导出时间: \(fmt.string(from: Date()))
+        应用版本: \(shortVer) (build \(buildVer))
+        系统环境: macOS \(osVer) (arm64)
+        缓存模式: \(isCustomCache ? "自定义目录" : "默认目录")
+        缓存根路径: \(Self.redactDiagnosticText(cacheRootRaw, activeUserId: uid))
+        """)
+
+        let cleanSummary = Self.redactDiagnosticText(clientSummary, activeUserId: uid).trimmingCharacters(in: .whitespacesAndNewlines)
+        if !cleanSummary.isEmpty {
+            sections.append("----- 前端环境摘要 -----\n\(cleanSummary)")
+        }
+
+        let cleanClientLogs = Self.redactDiagnosticText(clientLogs, activeUserId: uid).trimmingCharacters(in: .whitespacesAndNewlines)
+        sections.append("----- 前端诊断日志 -----\n\(cleanClientLogs.isEmpty ? "(无)" : cleanClientLogs)")
+
+        diagLock.lock()
+        let nativeRaw = (try? String(contentsOf: diagnosticsLogURL, encoding: .utf8)) ?? ""
+        diagLock.unlock()
+        let cleanNativeLogs = Self.redactDiagnosticText(nativeRaw, activeUserId: uid).trimmingCharacters(in: .whitespacesAndNewlines)
+        sections.append("----- 原生服务日志 -----\n\(cleanNativeLogs.isEmpty ? "(无)" : cleanNativeLogs)")
+
+        return sections.joined(separator: "\n\n") + "\n"
+    }
+
+    func exportDiagnosticsWithPanel(clientSummary: String, clientLogs: String) -> StorageApiResult {
+        let report = buildDiagnosticsReport(clientSummary: clientSummary, clientLogs: clientLogs)
+        let df = DateFormatter()
+        df.dateFormat = "yyyyMMdd-HHmmss"
+        let defaultName = "补天云课堂-诊断日志-\(df.string(from: Date())).log"
+
+        var saved = false
+        var cancelled = true
+        var writeErr: Error?
+        let run = {
+            let panel = NSSavePanel()
+            panel.nameFieldStringValue = defaultName
+            panel.canCreateDirectories = true
+            panel.title = "导出脱敏诊断日志"
+            if panel.runModal() == .OK, let dest = panel.url {
+                cancelled = false
+                if let err = StoragePathHelper.writeDataAtomically(Data(report.utf8), to: dest) {
+                    writeErr = err
+                } else {
+                    saved = true
+                    NSWorkspace.shared.activateFileViewerSelecting([dest])
+                }
+            }
+        }
+        if Thread.isMainThread { run() } else { DispatchQueue.main.sync(execute: run) }
+        if let err = writeErr {
+            return StorageApiResult(ok: false, statusCode: 500, errorCode: "write_failed", errorMessage: "导出诊断日志失败：\(err.localizedDescription)", body: [:])
+        }
+        return StorageApiResult(ok: true, statusCode: 200, errorCode: nil, errorMessage: nil, body: ["saved": saved, "cancelled": cancelled])
+    }
+
+    func clearDiagnosticLogs() -> StorageApiResult {
+        diagLock.lock()
+        defer { diagLock.unlock() }
+        try? FileManager.default.removeItem(at: diagnosticsLogURL)
+        return StorageApiResult(ok: true, statusCode: 200, errorCode: nil, errorMessage: nil, body: ["ok": true])
+    }
+
+    // MARK: - Custom Offline Cache Directory
+    private func offlineCacheDirInfoLocked(for userId: String?) -> [String: Any] {
+        let customPath = customOfflineCacheDir?.path
+        if let uid = userId, !uid.isEmpty {
+            let defDir = defaultOfflineDirs(for: uid).videos.path
+            let effDir = offlineDirs(for: uid).videos.path
+            return [
+                "customDir": customPath as Any? ?? NSNull(),
+                "effectiveDir": effDir,
+                "defaultDir": defDir,
+                "isCustom": customOfflineCacheDir != nil,
+            ]
+        }
+        let defRoot = usersDir.path
+        return [
+            "customDir": customPath as Any? ?? NSNull(),
+            "effectiveDir": customPath ?? defRoot,
+            "defaultDir": defRoot,
+            "isCustom": customOfflineCacheDir != nil,
+        ]
+    }
+
+    func getOfflineCacheDirInfo(expectedUserId: String, expectedSessionId: String) -> StorageApiResult {
+        ioLock.lock()
+        defer { ioLock.unlock() }
+        if let err = checkAccountLock(expectedUserId, expectedSessionId, actionLabel: "读取缓存目录设置") {
+            return err
+        }
+        return StorageApiResult(ok: true, statusCode: 200, errorCode: nil, errorMessage: nil, body: offlineCacheDirInfoLocked(for: activeUserId))
+    }
+
+    private func hasActiveDownloadsLocked() -> Bool {
+        if !activeTasks.isEmpty { return true }
+        return offlineRecords.values.contains { $0.status == "downloading" }
+    }
+
+    func setCustomOfflineCacheDir(path: String?, expectedUserId: String, expectedSessionId: String) -> StorageApiResult {
+        ioLock.lock()
+        if let err = checkAccountLock(expectedUserId, expectedSessionId, actionLabel: "修改缓存目录") {
+            ioLock.unlock()
+            return err
+        }
+        if hasActiveDownloadsLocked() {
+            ioLock.unlock()
+            return StorageApiResult(
+                ok: false,
+                statusCode: 409,
+                errorCode: "download_in_progress",
+                errorMessage: "当前有正在进行的离线下载，请先暂停或等待完成后再更改缓存目录",
+                body: [:]
+            )
+        }
+
+        let fm = FileManager.default
+        let trimmed = path?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        var resolvedURL: URL? = nil
+        if !trimmed.isEmpty {
+            let candidate = URL(fileURLWithPath: trimmed, isDirectory: true).standardizedFileURL
+            do {
+                try fm.createDirectory(at: candidate, withIntermediateDirectories: true)
+                let probe = candidate.appendingPathComponent(".feitian_write_probe_\(UUID().uuidString)")
+                try Data("ok".utf8).write(to: probe, options: .atomic)
+                try? fm.removeItem(at: probe)
+                resolvedURL = candidate
+            } catch {
+                ioLock.unlock()
+                appendDiagnosticLog(level: "ERROR", category: "cache-dir", message: "Directory not writable: \(trimmed) (\(error.localizedDescription))")
+                return StorageApiResult(
+                    ok: false,
+                    statusCode: 400,
+                    errorCode: "dir_not_writable",
+                    errorMessage: "所选目录不可写或无法创建，请换一个有写入权限的文件夹",
+                    body: [:]
+                )
+            }
+        }
+
+        var prefs = readSharedPrefsDictLocked()
+        if let u = resolvedURL {
+            prefs["offlineCacheDir"] = u.path
+        } else {
+            prefs.removeValue(forKey: "offlineCacheDir")
+        }
+        if let err = writeSharedPrefsDictLocked(prefs) {
+            ioLock.unlock()
+            return StorageApiResult(ok: false, statusCode: 500, errorCode: "write_failed", errorMessage: "保存缓存目录设置失败：\(err.localizedDescription)", body: [:])
+        }
+        customOfflineCacheDir = resolvedURL
+        let uid = activeUserId
+        if let uid = uid {
+            ensureUserDirectories(for: uid)
+        }
+        var body = offlineCacheDirInfoLocked(for: uid)
+        body["changed"] = true
+        body["cancelled"] = false
+        ioLock.unlock()
+
+        appendDiagnosticLog(level: "INFO", category: "cache-dir", message: resolvedURL != nil ? "Updated custom cache dir to \(resolvedURL!.path)" : "Reset cache dir to default")
+        return StorageApiResult(ok: true, statusCode: 200, errorCode: nil, errorMessage: nil, body: body)
+    }
+
+    func pickCustomOfflineCacheDir(expectedUserId: String, expectedSessionId: String) -> StorageApiResult {
+        ioLock.lock()
+        if let err = checkAccountLock(expectedUserId, expectedSessionId, actionLabel: "修改缓存目录") {
+            ioLock.unlock()
+            return err
+        }
+        if hasActiveDownloadsLocked() {
+            ioLock.unlock()
+            return StorageApiResult(
+                ok: false,
+                statusCode: 409,
+                errorCode: "download_in_progress",
+                errorMessage: "当前有正在进行的离线下载，请先暂停或等待完成后再更改缓存目录",
+                body: [:]
+            )
+        }
+        let currentBody = offlineCacheDirInfoLocked(for: activeUserId)
+        let currentEffective = (currentBody["effectiveDir"] as? String) ?? baseDir.path
+        ioLock.unlock()
+
+        var pickedURL: URL?
+        let run = {
+            let panel = NSOpenPanel()
+            panel.title = "选择离线视频缓存目录"
+            panel.message = "新下载的视频将保存到该目录下的账号专属子文件夹，原有缓存仍可正常播放"
+            panel.prompt = "选择目录"
+            panel.canChooseFiles = false
+            panel.canChooseDirectories = true
+            panel.canCreateDirectories = true
+            panel.allowsMultipleSelection = false
+            let hintURL = URL(fileURLWithPath: currentEffective, isDirectory: true)
+            if FileManager.default.fileExists(atPath: hintURL.path) {
+                panel.directoryURL = hintURL
+            }
+            if panel.runModal() == .OK {
+                pickedURL = panel.url
+            }
+        }
+        if Thread.isMainThread { run() } else { DispatchQueue.main.sync(execute: run) }
+
+        guard let chosen = pickedURL else {
+            var body = currentBody
+            body["changed"] = false
+            body["cancelled"] = true
+            return StorageApiResult(ok: true, statusCode: 200, errorCode: nil, errorMessage: nil, body: body)
+        }
+        return setCustomOfflineCacheDir(path: chosen.path, expectedUserId: expectedUserId, expectedSessionId: expectedSessionId)
     }
 
     private func ensureUserDirectories(for userId: String) {
@@ -1181,6 +1529,22 @@ final class StorageManager: NSObject, URLSessionDownloadDelegate {
         let cleaned = raw.unicodeScalars.map { allowed.contains($0) ? Character($0) : "_" }
         let s = String(cleaned)
         return s.isEmpty ? "item" : String(s.prefix(80))
+    }
+
+    private static func readableFilePart(_ raw: String, fallback: String, maxLength: Int = 48) -> String {
+        let invalid = CharacterSet(charactersIn: "/\\:*?\"<>|\n\r\t")
+        let replaced = raw.unicodeScalars.map { invalid.contains($0) ? Character("_") : Character($0) }
+        let compact = String(replaced).split(whereSeparator: { $0.isWhitespace }).joined(separator: " ").trimmingCharacters(in: .whitespacesAndNewlines)
+        let value = compact.isEmpty ? fallback : compact
+        return String(value.prefix(maxLength)).trimmingCharacters(in: CharacterSet(charactersIn: ". "))
+    }
+
+    private static func offlineVideoFileName(courseName: String, lectureTitle: String, courId: String, viewMode: String, qualityLabel: String, teacherStream: Bool = false) -> String {
+        let course = readableFilePart(courseName, fallback: "课程")
+        let lecture = readableFilePart(lectureTitle, fallback: "课程回放")
+        let stream = teacherStream ? "教师画面" : (viewMode == "dual" ? "双屏PPT" : (viewMode == "teacher" ? "教师画面" : "仅PPT"))
+        let id = readableFilePart(String(sanitizeToken(courId).suffix(8)), fallback: "未知")
+        return "\(course)_\(lecture)_\(stream)_\(qualityLabel)_课次\(id).mp4"
     }
 
     static func isAllowedNuaaURL(_ url: URL) -> Bool {
@@ -1932,6 +2296,24 @@ final class StorageManager: NSObject, URLSessionDownloadDelegate {
         return written
     }
 
+    private func candidateOfflineVideoDirsLocked(for uid: String, fileName: String) -> [URL] {
+        var dirs: [URL] = []
+        let safe = URL(fileURLWithPath: fileName).lastPathComponent
+        if let match = offlineRecords.values.first(where: {
+            URL(fileURLWithPath: $0.fileName).lastPathComponent == safe ||
+            ($0.secondaryFileName.map { URL(fileURLWithPath: $0).lastPathComponent == safe } ?? false)
+        }), let sd = match.storageDir, !sd.isEmpty {
+            dirs.append(URL(fileURLWithPath: sd, isDirectory: true))
+        }
+        let current = offlineDirs(for: uid)
+        let def = defaultOfflineDirs(for: uid)
+        dirs.append(current.videos)
+        dirs.append(def.videos)
+        dirs.append(def.root)
+        var seen = Set<String>()
+        return dirs.filter { seen.insert($0.standardizedFileURL.path).inserted }
+    }
+
     func openOfflineFolder(fileName: String?, expectedUserId: String, expectedSessionId: String) -> StorageApiResult {
         ioLock.lock()
         if let failure = checkAccountLock(expectedUserId, expectedSessionId, actionLabel: "打开下载目录") {
@@ -1939,17 +2321,21 @@ final class StorageManager: NSObject, URLSessionDownloadDelegate {
             return failure
         }
         let dir = offlineDirs(for: expectedUserId).videos
+        let revealCandidates = fileName.map { candidateOfflineVideoDirsLocked(for: expectedUserId, fileName: $0) } ?? []
         ioLock.unlock()
         let fm = FileManager.default
         try? fm.createDirectory(at: dir, withIntermediateDirectories: true)
         var ok = false
         let run = {
             if let name = fileName, name.hasSuffix(".mp4") {
-                let file = dir.appendingPathComponent(URL(fileURLWithPath: name).lastPathComponent)
-                if fm.fileExists(atPath: file.path) {
-                    NSWorkspace.shared.activateFileViewerSelecting([file])
-                    ok = true
-                    return
+                let safe = URL(fileURLWithPath: name).lastPathComponent
+                for candDir in revealCandidates {
+                    let file = candDir.appendingPathComponent(safe)
+                    if fm.fileExists(atPath: file.path) {
+                        NSWorkspace.shared.activateFileViewerSelecting([file])
+                        ok = true
+                        return
+                    }
                 }
             }
             ok = NSWorkspace.shared.open(dir)
@@ -2521,10 +2907,10 @@ final class StorageManager: NSObject, URLSessionDownloadDelegate {
         }
         var dirty = false
         let fm = FileManager.default
-        let reconcilePartFlag: (String?, Bool?, String) -> (Bool, Bool) = { partName, flag, defaultName in
+        let reconcilePartFlag: ([URL], String?, Bool?, String) -> (Bool, Bool) = { tmpDirs, partName, flag, defaultName in
             guard flag == true else { return (false, false) }
-            let url = odirs.tmp.appendingPathComponent(partName ?? defaultName)
-            guard fm.fileExists(atPath: url.path) else {
+            let candidates = tmpDirs.map { $0.appendingPathComponent(partName ?? defaultName) }
+            guard let url = candidates.first(where: { fm.fileExists(atPath: $0.path) }) else {
                 return (false, true)
             }
             if Self.validateDownloadedRawFile(url, expectedBytes: -1) != nil {
@@ -2534,18 +2920,29 @@ final class StorageManager: NSObject, URLSessionDownloadDelegate {
             return (true, false)
         }
         for var rec in arr {
+            var recordVideoDirs = [odirs.videos, defaultOfflineDirs(for: userId).videos, odirs.root]
+            var recordTmpDirs = [odirs.tmp, defaultOfflineDirs(for: userId).tmp]
+            if let stored = rec.storageDir, !stored.isEmpty {
+                let storedVideos = URL(fileURLWithPath: stored, isDirectory: true).standardizedFileURL
+                recordVideoDirs.insert(storedVideos, at: 0)
+                recordTmpDirs.insert(storedVideos.deletingLastPathComponent().appendingPathComponent("tmp", isDirectory: true), at: 0)
+            }
+            var seenVideo = Set<String>()
+            recordVideoDirs = recordVideoDirs.filter { seenVideo.insert($0.standardizedFileURL.path).inserted }
+            var seenTmp = Set<String>()
+            recordTmpDirs = recordTmpDirs.filter { seenTmp.insert($0.standardizedFileURL.path).inserted }
             if rec.status == "downloading" || rec.status == "paused" {
                 let tok = Self.sanitizeToken(rec.courId)
-                let (pOk, pChg) = reconcilePartFlag(rec.primaryPartName, rec.primaryDone, "\(tok)_primary.part")
+                let (pOk, pChg) = reconcilePartFlag(recordTmpDirs, rec.primaryPartName, rec.primaryDone, "\(tok)_primary.part")
                 rec.primaryDone = pOk
                 if pChg { dirty = true }
                 if rec.secondaryUrl != nil && !(rec.secondaryUrl!.isEmpty) {
-                    let (sOk, sChg) = reconcilePartFlag(rec.secondaryPartName, rec.secondaryDone, "\(tok)_secondary.part")
+                    let (sOk, sChg) = reconcilePartFlag(recordTmpDirs, rec.secondaryPartName, rec.secondaryDone, "\(tok)_secondary.part")
                     rec.secondaryDone = sOk
                     if sChg { dirty = true }
                 }
                 if rec.audioUrl != nil && !(rec.audioUrl!.isEmpty) {
-                    let (aOk, aChg) = reconcilePartFlag(rec.audioPartName, rec.audioDone, "\(tok)_audio.part")
+                    let (aOk, aChg) = reconcilePartFlag(recordTmpDirs, rec.audioPartName, rec.audioDone, "\(tok)_audio.part")
                     rec.audioDone = aOk
                     if aChg { dirty = true }
                 }
@@ -2566,9 +2963,8 @@ final class StorageManager: NSObject, URLSessionDownloadDelegate {
                 dirty = true
             } else if rec.status == "done" {
                 // Validate existing done records without breaking valid legacy caches
-                let pURL = odirs.videos.appendingPathComponent(URL(fileURLWithPath: rec.fileName).lastPathComponent)
-                let pLegacy = odirs.root.appendingPathComponent(URL(fileURLWithPath: rec.fileName).lastPathComponent)
-                let actualPrimary = fm.fileExists(atPath: pURL.path) ? pURL : (fm.fileExists(atPath: pLegacy.path) ? pLegacy : nil)
+                let safePrimary = URL(fileURLWithPath: rec.fileName).lastPathComponent
+                let actualPrimary = recordVideoDirs.map { $0.appendingPathComponent(safePrimary) }.first { fm.fileExists(atPath: $0.path) }
                 guard let validP = actualPrimary else {
                     rec.status = "error"
                     rec.stage = "缓存异常"
@@ -2617,9 +3013,8 @@ final class StorageManager: NSObject, URLSessionDownloadDelegate {
                 }
                 // Also probe/verify secondary file if dual mode
                 if rec.status == "done", let secName = rec.secondaryFileName, !secName.isEmpty {
-                    let sURL = odirs.videos.appendingPathComponent(URL(fileURLWithPath: secName).lastPathComponent)
-                    let sLegacy = odirs.root.appendingPathComponent(URL(fileURLWithPath: secName).lastPathComponent)
-                    let actualSec = fm.fileExists(atPath: sURL.path) ? sURL : (fm.fileExists(atPath: sLegacy.path) ? sLegacy : nil)
+                    let safeSecondary = URL(fileURLWithPath: secName).lastPathComponent
+                    let actualSec = recordVideoDirs.map { $0.appendingPathComponent(safeSecondary) }.first { fm.fileExists(atPath: $0.path) }
                     if let validS = actualSec {
                         if rec.secondaryHasAudio == nil || rec.secondaryRole == nil {
                             let sInfo = validatePlayableVideoFile(validS)
@@ -2764,9 +3159,10 @@ final class StorageManager: NSObject, URLSessionDownloadDelegate {
         default: qualityLabel = "720P"
         }
 
+        let courseName = (payload["courseName"] as? String) ?? "课程回放"
+        let lectureTitle = (payload["lectureTitle"] as? String) ?? ""
         let baseToken = Self.sanitizeToken(courId)
-        let suffix = viewMode == "dual" ? "dual_ppt" : (viewMode == "teacher" ? "teacher" : "ppt")
-        let fileName = "\(baseToken)_\(suffix)_\(quality).mp4"
+        let fileName = Self.offlineVideoFileName(courseName: courseName, lectureTitle: lectureTitle, courId: courId, viewMode: viewMode, qualityLabel: qualityLabel)
 
         var secondaryFileName: String?
         var secondaryLocalUrl: String?
@@ -2775,7 +3171,7 @@ final class StorageManager: NSObject, URLSessionDownloadDelegate {
            let secStr = payload["secondaryUrl"] as? String,
            let sURL = URL(string: secStr),
            Self.isAllowedNuaaURL(sURL) {
-            let sName = "\(baseToken)_dual_teacher_\(quality).mp4"
+            let sName = Self.offlineVideoFileName(courseName: courseName, lectureTitle: lectureTitle, courId: courId, viewMode: viewMode, qualityLabel: qualityLabel, teacherStream: true)
             secondaryFileName = sName
             secondaryLocalUrl = "/local/offline-video/\(sName)"
             secondaryURL = sURL
@@ -2865,7 +3261,8 @@ final class StorageManager: NSObject, URLSessionDownloadDelegate {
             audioPartName: aPartName,
             primaryDone: false,
             secondaryDone: false,
-            audioDone: false
+            audioDone: false,
+            storageDir: odirs.videos.path
         )
 
         guard let ctx = buildJobContext(from: record, userId: uid, generation: gen) else {
@@ -2903,6 +3300,8 @@ final class StorageManager: NSObject, URLSessionDownloadDelegate {
         } else {
             for t in toStart { t.resume() }
         }
+
+        appendDiagnosticLog(level: "INFO", category: "offline-download", message: "started courId=\(courId) quality=\(quality) view=\(viewMode) streams=\(toStart.count)")
 
         let recObj = (try? JSONSerialization.jsonObject(with: JSONEncoder().encode(record))) ?? [:]
         return StorageApiResult(ok: true, statusCode: 200, errorCode: nil, errorMessage: nil, body: ["record": recObj])
@@ -3190,12 +3589,17 @@ final class StorageManager: NSObject, URLSessionDownloadDelegate {
                 tempFiles.append(odirs.tmp.appendingPathComponent(URL(fileURLWithPath: aPart).lastPathComponent))
             }
             let primaryName = URL(fileURLWithPath: rec.fileName).lastPathComponent
-            try? FileManager.default.removeItem(at: odirs.videos.appendingPathComponent(primaryName))
-            try? FileManager.default.removeItem(at: odirs.root.appendingPathComponent(primaryName))
-            if let sec = rec.secondaryFileName {
-                let secName = URL(fileURLWithPath: sec).lastPathComponent
-                try? FileManager.default.removeItem(at: odirs.videos.appendingPathComponent(secName))
-                try? FileManager.default.removeItem(at: odirs.root.appendingPathComponent(secName))
+            let defDirs = defaultOfflineDirs(for: uid)
+            var delDirs: [URL] = [odirs.videos, defDirs.videos, defDirs.root]
+            if let sd = rec.storageDir, !sd.isEmpty {
+                delDirs.insert(URL(fileURLWithPath: sd, isDirectory: true), at: 0)
+            }
+            for d in delDirs {
+                try? FileManager.default.removeItem(at: d.appendingPathComponent(primaryName))
+                if let sec = rec.secondaryFileName {
+                    let secName = URL(fileURLWithPath: sec).lastPathComponent
+                    try? FileManager.default.removeItem(at: d.appendingPathComponent(secName))
+                }
             }
             saveOfflineIndexLocked(for: uid)
         }
@@ -3215,13 +3619,13 @@ final class StorageManager: NSObject, URLSessionDownloadDelegate {
         guard let uid = activeUserId else { return (nil, nil) }
         let safe = URL(fileURLWithPath: fileName).lastPathComponent
         guard !safe.isEmpty, safe.hasSuffix(".mp4") else { return (nil, nil) }
-        let odirs = offlineDirs(for: uid)
-        let url = odirs.videos.appendingPathComponent(safe)
-        if FileManager.default.fileExists(atPath: url.path) {
-            return (url, nil)
+        for dir in candidateOfflineVideoDirsLocked(for: uid, fileName: safe) {
+            let url = dir.appendingPathComponent(safe)
+            if FileManager.default.fileExists(atPath: url.path) {
+                return (url, nil)
+            }
         }
-        let legacyURL = odirs.root.appendingPathComponent(safe)
-        return (FileManager.default.fileExists(atPath: legacyURL.path) ? legacyURL : nil, nil)
+        return (nil, nil)
     }
 
     // Helper: validate HTTP response metadata (status + Content-Type + auth redirect)
@@ -3507,6 +3911,8 @@ final class StorageManager: NSObject, URLSessionDownloadDelegate {
         saveOfflineIndexLocked(for: ctx.ownerUserId)
         ioLock.unlock()
         for t in toCancel { t.cancel() }
+        let failedStage = rec.stage ?? "失败"
+        appendDiagnosticLog(level: "ERROR", category: "offline-download", message: "failed courId=\(ctx.courId) stage=\(failedStage) reason=\(message)")
     }
 
     private func updateOfflineStage(ctx: OfflineJobContext, stage: String, progress: Double) {
@@ -3727,6 +4133,7 @@ final class StorageManager: NSObject, URLSessionDownloadDelegate {
             jobContexts.removeValue(forKey: ctx.courId)
         }
         ioLock.unlock()
+        appendDiagnosticLog(level: "INFO", category: "offline-download", message: "finished courId=\(ctx.courId) quality=\(ctx.quality)")
     }
 
     private func moveReplace(from: URL, to: URL) -> Bool {

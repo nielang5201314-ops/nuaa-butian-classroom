@@ -43,6 +43,12 @@ html.light {
   --track-bg: rgba(49, 50, 59, 0.14);
   --overlay-bg: rgba(255, 255, 255, 0.86);
   --glass-bg: rgba(244, 242, 251, 0.82);
+  --glass-surface: rgba(255, 255, 255, 0.64);
+  --glass-surface-strong: rgba(255, 255, 255, 0.78);
+  --glass-border: rgba(255, 255, 255, 0.72);
+  --glass-highlight: rgba(255, 255, 255, 0.88);
+  --glass-shadow: 0 12px 34px rgba(49, 50, 59, 0.10);
+  --glass-blur: 18px;
   --shadow-soft: 0 8px 28px rgba(49, 50, 59, 0.08);
   --shadow-pip: 0 12px 32px rgba(13, 14, 18, 0.28);
   --highlight-bg: rgba(81, 93, 140, 0.16);
@@ -90,6 +96,12 @@ html.dark {
   --track-bg: rgba(229, 228, 240, 0.16);
   --overlay-bg: rgba(18, 19, 24, 0.84);
   --glass-bg: rgba(24, 25, 32, 0.78);
+  --glass-surface: rgba(24, 25, 32, 0.70);
+  --glass-surface-strong: rgba(30, 31, 38, 0.84);
+  --glass-border: rgba(255, 255, 255, 0.14);
+  --glass-highlight: rgba(255, 255, 255, 0.22);
+  --glass-shadow: 0 14px 38px rgba(0, 0, 0, 0.28);
+  --glass-blur: 18px;
   --shadow-soft: 0 12px 36px rgba(0, 0, 0, 0.36);
   --shadow-pip: 0 16px 40px rgba(0, 0, 0, 0.56);
   --highlight-bg: rgba(189, 197, 238, 0.22);
@@ -173,6 +185,42 @@ html.dark {
   border-color: var(--outline-variant);
 }
 
+/* 1.2 restrained glass surfaces. Keep the material limited to chrome and
+   supporting panels so course text and video remain easy to read. */
+.ft-glass-surface {
+  background: var(--glass-surface);
+  border: 1px solid var(--glass-border);
+  box-shadow: var(--glass-shadow);
+  -webkit-backdrop-filter: blur(var(--glass-blur)) saturate(115%);
+  backdrop-filter: blur(var(--glass-blur)) saturate(115%);
+}
+.ft-glass-toolbar {
+  background: color-mix(in srgb, var(--glass-surface) 72%, transparent);
+  border-bottom: 1px solid color-mix(in srgb, var(--glass-border) 72%, transparent);
+  -webkit-backdrop-filter: blur(var(--glass-blur)) saturate(115%);
+  backdrop-filter: blur(var(--glass-blur)) saturate(115%);
+}
+.ft-glass-control {
+  background: var(--glass-surface);
+  border: 1px solid color-mix(in srgb, var(--glass-border) 82%, transparent);
+  -webkit-backdrop-filter: blur(14px) saturate(112%);
+  backdrop-filter: blur(14px) saturate(112%);
+  transition: background-color 160ms var(--ease-out-expo), border-color 160ms var(--ease-out-expo), box-shadow 160ms var(--ease-out-expo), transform 160ms var(--ease-out-expo);
+}
+.ft-glass-control:hover {
+  background: var(--glass-surface-strong);
+  border-color: var(--glass-highlight);
+}
+.ft-glass-control:focus-within {
+  box-shadow: 0 0 0 3px var(--highlight-bg), 0 8px 22px rgba(49, 50, 59, 0.08);
+}
+@supports not (color: color-mix(in srgb, white, black)) {
+  .ft-glass-toolbar,
+  .ft-glass-control {
+    border-color: var(--glass-border);
+  }
+}
+
 /* Course card subtle hover elevation (shadow applied directly on rounded thumbnail) */
 .ft-course-card {
   contain: layout paint style;
@@ -196,6 +244,7 @@ html.dark {
   position: absolute;
   width: clamp(156px, 24%, 240px);
   aspect-ratio: 16 / 9;
+  container-type: inline-size;
   border-radius: 12px;
   overflow: hidden;
   cursor: grab;
@@ -210,8 +259,88 @@ html.dark {
   box-shadow: var(--shadow-pip), 0 0 0 2px var(--primary);
 }
 .ft-pip-controls {
+  position: absolute;
+  z-index: 5;
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity 160ms ease-out;
+}
+.ft-pip-controls button {
+  pointer-events: auto;
+}
+.ft-pip-resize-handle {
+  position: absolute;
+  z-index: 4;
+  touch-action: none;
   opacity: 0;
   transition: opacity 160ms ease-out;
+}
+.ft-pip-resize-handle:focus-visible {
+  opacity: 1;
+  outline: 2px solid var(--primary);
+  outline-offset: -2px;
+}
+.ft-pip-resize-n,
+.ft-pip-resize-s { left: 12px; right: 12px; height: 12px; }
+.ft-pip-resize-n { top: 0; cursor: ns-resize; }
+.ft-pip-resize-s { bottom: 0; cursor: ns-resize; }
+.ft-pip-resize-e,
+.ft-pip-resize-w { top: 12px; bottom: 12px; width: 12px; }
+.ft-pip-resize-e { right: 0; cursor: ew-resize; }
+.ft-pip-resize-w { left: 0; cursor: ew-resize; }
+.ft-pip-resize-ne,
+.ft-pip-resize-se,
+.ft-pip-resize-sw,
+.ft-pip-resize-nw { width: 18px; height: 18px; }
+.ft-pip-resize-ne { top: 0; right: 0; cursor: nesw-resize; }
+.ft-pip-resize-se { right: 0; bottom: 0; cursor: nwse-resize; }
+.ft-pip-resize-sw { left: 0; bottom: 0; cursor: nesw-resize; }
+.ft-pip-resize-nw { left: 0; top: 0; cursor: nwse-resize; }
+.ft-pip:hover .ft-pip-resize-handle,
+.ft-pip:focus-within .ft-pip-resize-handle,
+.ft-pip-resize-handle.is-resizing {
+  opacity: 1;
+}
+@container (max-width: 220px) {
+  .ft-pip-controls {
+    padding: 4px !important;
+  }
+  #pPipLabel {
+    max-width: 72px;
+    padding-left: 5px !important;
+    padding-right: 5px !important;
+    font-size: 10px !important;
+    line-height: 16px;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+  #pPipSwapBtn {
+    padding: 3px 6px !important;
+    font-size: 10px !important;
+    white-space: nowrap;
+    position: absolute;
+    bottom: 4px;
+    left: 50%;
+    transform: translateX(-50%);
+    z-index: 2;
+    min-height: 22px;
+    height: 22px;
+    line-height: 1;
+    box-sizing: border-box;
+  }
+}
+@container (max-width: 170px) {
+  #pPipLabel,
+  #pPipSwapBtn span {
+    display: none;
+  }
+  #pPipSwapBtn {
+    width: 22px;
+    height: 22px;
+    padding: 3px !important;
+    justify-content: center;
+  }
 }
 .ft-pip:hover .ft-pip-controls,
 .ft-pip:focus-within .ft-pip-controls {
@@ -399,7 +528,8 @@ html.dark mark.ft-mark {
   .ft-layer,
   .ft-press,
   .ft-toast,
-  .ft-course-card {
+  .ft-course-card,
+  .ft-glass-control {
     transition-duration: 0.01ms !important;
   }
 }
@@ -725,4 +855,215 @@ html.ft-resizing *,
 html.ft-resizing *::before,
 html.ft-resizing *::after {
   transition-duration: 0s !important;
+}
+
+/* Android native shell layout adjustments (phones + tablets + split-screen) */
+html.platform-android .ft-mac-drag-strip,
+html.platform-android .ft-player-titlebar,
+html.platform-android .ft-win-controls {
+  display: none !important;
+}
+html.platform-android .ft-rail-aside {
+  padding-top: 14px !important;
+}
+html.platform-android .ft-player-stage-wrap {
+  padding-top: 8px !important;
+}
+html.platform-android .ft-player-sidebar {
+  margin-top: 8px !important;
+}
+html.platform-android button {
+  -webkit-tap-highlight-color: transparent;
+}
+
+/* Compact width responsive layout (< 768px: phones & narrow tablet split-screen) */
+@media (max-width: 767px) {
+  /* The Android home rail becomes a bottom bar at compact widths. Keep the
+     floating player above that bar so it never covers navigation or the
+     bottom row of course cards. A smaller width also leaves enough room for
+     the portrait course grid and touch targets. */
+  .ft-mini-player {
+    right: 12px;
+    bottom: calc(72px + env(safe-area-inset-bottom));
+    width: min(38vw, 240px);
+    min-width: 180px;
+    border-radius: 12px;
+  }
+
+  /* Keep the dense player toolbar reachable on narrow phones. The two
+     control groups intentionally remain intrinsic-width and can be swiped
+     horizontally instead of being clipped by the player layer. */
+  .ft-player-header {
+    justify-content: flex-start !important;
+    overflow-x: auto !important;
+    overflow-y: hidden !important;
+    scrollbar-width: none;
+    -webkit-overflow-scrolling: touch;
+    touch-action: pan-x;
+  }
+  .ft-player-header::-webkit-scrollbar {
+    display: none;
+  }
+  .ft-player-header > div:first-child,
+  .ft-player-header > div:last-child {
+    flex-shrink: 0 !important;
+  }
+
+  .ft-home-shell {
+    flex-direction: column-reverse !important;
+  }
+  #railSlot {
+    width: 100% !important;
+    height: auto !important;
+  }
+  .ft-rail-aside {
+    width: 100% !important;
+    height: auto !important;
+    min-height: 58px;
+    flex-direction: row !important;
+    align-items: center !important;
+    justify-content: space-between !important;
+    padding: 4px 6px calc(4px + env(safe-area-inset-bottom)) !important;
+    border-right: none !important;
+    border-top: 1px solid var(--outline-variant) !important;
+  }
+  .ft-rail-top {
+    flex: 1 1 auto !important;
+    flex-direction: row !important;
+    gap: 0 !important;
+    width: auto !important;
+  }
+  .ft-rail-brand {
+    display: none !important;
+  }
+  .ft-rail-nav {
+    flex: 1 1 auto !important;
+    flex-direction: row !important;
+    justify-content: flex-start !important;
+    gap: 2px !important;
+    padding: 0 !important;
+    overflow-x: auto !important;
+    overflow-y: hidden !important;
+    scrollbar-width: none;
+    -webkit-overflow-scrolling: touch;
+  }
+  .ft-rail-nav::-webkit-scrollbar {
+    display: none;
+  }
+  .ft-rail-nav button {
+    padding: 6px 4px !important;
+    min-height: 44px;
+    min-width: 68px;
+    flex: 0 0 68px;
+  }
+  .ft-rail-nav button span {
+    font-size: 11px !important;
+    white-space: nowrap;
+  }
+  .ft-rail-footer {
+    flex-direction: row !important;
+    width: auto !important;
+    gap: 4px !important;
+    padding: 0 2px !important;
+    flex-shrink: 0;
+  }
+  .ft-rail-footer #railDarkLightBtn {
+    display: none !important;
+  }
+  .ft-rail-footer #railSettingsBtn {
+    width: auto !important;
+    padding: 6px 8px !important;
+    min-height: 44px;
+  }
+  .ft-rail-footer #railAccountBtn {
+    width: 34px !important;
+    height: 34px !important;
+    margin-top: 0 !important;
+  }
+
+  /* Player: vertical stack on compact widths when not fullscreen */
+  html:not(.ft-fullscreen) .ft-player-body {
+    flex-direction: column !important;
+  }
+  html:not(.ft-fullscreen) .ft-player-stage-wrap {
+    flex: 0 0 auto !important;
+    width: 100% !important;
+    aspect-ratio: 16 / 9;
+    max-height: 44vh;
+    padding: 4px 8px 6px !important;
+  }
+  html:not(.ft-fullscreen) .ft-player-sidebar {
+    display: flex !important;
+    width: 100% !important;
+    flex: 1 1 0% !important;
+    min-height: 0 !important;
+    margin: 0 !important;
+    border-radius: 16px 16px 0 0 !important;
+    border-left: none !important;
+    border-right: none !important;
+    border-bottom: none !important;
+  }
+
+  /* Player fullscreen on compact width: stage fills screen, sidebar acts as overlay drawer */
+  html.ft-fullscreen .ft-player-body {
+    position: relative;
+  }
+  html.ft-fullscreen .ft-player-stage-wrap {
+    width: 100% !important;
+    height: 100% !important;
+    padding: 0 !important;
+  }
+  html.ft-fullscreen .ft-player-sidebar:not(.hidden) {
+    position: absolute !important;
+    top: 0;
+    right: 0;
+    bottom: 0;
+    width: min(320px, 85vw) !important;
+    margin: 0 !important;
+    z-index: 40;
+    border-radius: 16px 0 0 16px !important;
+    box-shadow: -8px 0 28px rgba(0, 0, 0, 0.45);
+  }
+}
+
+/* Portrait Android has enough width for a compact title row and a full-width
+   search field. Giving the search its own row keeps the term selector and
+   title readable when the system uses a narrow tablet or split-screen width. */
+@media (max-width: 767px) and (orientation: portrait) {
+  .ft-home-header {
+    height: auto !important;
+    min-height: 96px;
+    flex-wrap: wrap !important;
+    align-content: center;
+    gap: 8px !important;
+    padding: 8px 12px !important;
+  }
+  .ft-home-header > div:first-child {
+    order: 1;
+  }
+  .ft-home-header > div:last-child {
+    order: 2;
+    margin-left: auto;
+    height: 36px !important;
+  }
+  .ft-home-header .ft-home-search {
+    order: 3;
+    flex: 1 0 100% !important;
+    width: 100%;
+    max-width: none !important;
+  }
+}
+
+/* A portrait tablet still has room for the complete five-item rail. Keep its
+   balanced spacing there and reserve the horizontal scroller for phones and
+   narrow split-screen panes. */
+@media (min-width: 521px) and (max-width: 767px) {
+  .ft-rail-nav {
+    justify-content: space-around !important;
+    overflow-x: visible !important;
+  }
+  .ft-rail-nav button {
+    min-width: 0;
+    flex: 1 1 0;
+  }
 }

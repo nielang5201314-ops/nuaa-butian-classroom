@@ -13,6 +13,7 @@ import { updateHomeMain, type HomeViewProps } from '../components/HomeView.ts';
 import { renderSettingsView, updateSettingsIndexingUI } from '../components/SettingsView.ts';
 import { renderRail } from '../components/Rail.ts';
 import { renderLoginGate } from '../components/LoginGate.ts';
+import { redactDiagnosticText } from '../services/diagnostics.ts';
 import { DEFAULT_PREFS } from '../services/api.ts';
 import type { CourseItem, LectureItem, LectureNote, TermInfo, VodDetail, WatchProgressEntry } from '../types/api.ts';
 
@@ -714,8 +715,8 @@ describe('Settings indexing update arrow animation', () => {
     expect(container.querySelector('#setBuildIdxIcon')).toBe(iconNode);
     expect(iconNode.classList.contains('ft-spin')).toBe(false);
     expect(labelNode.textContent).toBe('更新全部课程索引');
-    expect(container.innerHTML).toContain('v1.0');
-    expect(container.innerHTML).not.toContain('v1.1');
+    expect(container.innerHTML).toContain('1.2');
+    expect(container.innerHTML).not.toContain('v1.0');
   });
 
   it('uses valid Tailwind z-index layers so loading covers PiP and control popovers sit above subtitles', () => {
@@ -834,5 +835,148 @@ describe('Settings indexing update arrow animation', () => {
       { type: 'copyText', text: '1129661057' },
       { type: 'openExternal', url: 'https://github.com/nielang5201314-ops/nuaa-butian-classroom' },
     ]);
+  });
+
+  it('keeps offline and notes empty-state cards at identical height without py-20 mismatch', () => {
+    env = installMockDom({ nativeHost: false });
+    const container = env.document.createElement('div');
+    container.innerHTML = '<div id="homeMain"></div>';
+    env.document.body.appendChild(container);
+    const baseProps: HomeViewProps = {
+      nav: 'offline',
+      terms: [{ id: 't1', acyeCode: '2026', acteTerm: 1, label: '2026秋', currentTerm: true }],
+      selectedTermId: 't1',
+      courses: [],
+      history: [],
+      favorites: new Set(),
+      favoriteLectures: [],
+      favGroupMode: 'course',
+      favCourseFilter: 'ALL',
+      allNotes: [],
+      notesGroupMode: 'course',
+      notesCourseFilter: 'ALL',
+      courseRemarks: {},
+      offlineRecords: [],
+      searchQuery: '',
+      knowledgeIndex: {},
+      indexingState: { running: false, done: 0, total: 0 },
+      resolvedTheme: 'light',
+      isDemo: false,
+      loading: false,
+      onSelectTerm: () => {},
+      onSearchChange: () => {},
+      onToggleFavorite: () => {},
+      onEditCourseRemark: () => {},
+      onOpenCourse: () => {},
+      onOpenFavoriteLecture: () => {},
+      onEditFavoriteLectureRemark: () => {},
+      onRemoveFavoriteLecture: () => {},
+      onFavGroupModeChange: () => {},
+      onFavCourseFilterChange: () => {},
+      onOpenHistoryEntry: () => {},
+      onDeleteHistoryEntry: () => {},
+      onOpenOffline: () => {},
+      onOpenOfflineFolder: () => {},
+      onPauseOffline: () => {},
+      onResumeOffline: () => {},
+      onRetryOffline: () => {},
+      onDeleteOffline: () => {},
+      onNotesGroupModeChange: () => {},
+      onNotesCourseFilterChange: () => {},
+      onUpdateGlobalNote: () => {},
+      onDeleteGlobalNote: () => {},
+      onJumpToNote: () => {},
+      onExportCourseNotesPdf: () => {},
+      onExportCourseNotesMarkdown: () => {},
+      onBuildAllKnowledgeIndex: () => {},
+      onJumpToKnowledgeHit: () => {},
+      onOpenLogin: () => {},
+    };
+
+    updateHomeMain(container as unknown as HTMLElement, { ...baseProps, nav: 'offline' }, false);
+    const homeMain = container.querySelector<MockElement>('#homeMain')!;
+    const offlineCard = homeMain.children[0]!;
+    expect(offlineCard.className).toContain('min-h-[264px]');
+    expect(offlineCard.className).not.toContain('py-20');
+    expect(offlineCard.className).not.toContain('space-y-3');
+
+    updateHomeMain(container as unknown as HTMLElement, { ...baseProps, nav: 'notes' }, false);
+    const notesCard = homeMain.children[0]!;
+    expect(notesCard.className).toBe(offlineCard.className);
+  });
+
+  it('redacts sensitive tokens, headers, identity fields, and OS usernames in diagnostic logs', () => {
+    const raw = [
+      'Authorization: Bearer secret-bearer-123',
+      'Cookie: JSESSIONID=abc987; CASTGC=xyz',
+      'X-Feitian-Token: tok-999',
+      'GET /local/offline-video/a.mp4?token=abc&account=202312345&session=sess-1',
+      '{"userId":"202312345","userName":"张三","orgaName":"计算机学院","error":"disk full"}',
+      'Error at /Users/alice/Library/Application Support/FeitianClassroom/logs/diagnostics.log',
+      'Error at C:\\Users\\Bob\\AppData\\Roaming\\FeitianClassroom\\prefs.json',
+      'ticket=ST-999-cas password=hunter2',
+    ].join('\n');
+    const redacted = redactDiagnosticText(raw, ['202312345']);
+    expect(redacted).not.toContain('secret-bearer-123');
+    expect(redacted).not.toContain('JSESSIONID=abc987');
+    expect(redacted).not.toContain('tok-999');
+    expect(redacted).not.toContain('token=abc');
+    expect(redacted).not.toContain('sess-1');
+    expect(redacted).not.toContain('202312345');
+    expect(redacted).not.toContain('张三');
+    expect(redacted).not.toContain('计算机学院');
+    expect(redacted).not.toContain('/Users/alice/');
+    expect(redacted).not.toContain('C:\\Users\\Bob\\');
+    expect(redacted).not.toContain('ST-999-cas');
+    expect(redacted).not.toContain('hunter2');
+    expect(redacted).toContain('/Users/<user>/');
+    expect(redacted).toContain('C:\\Users\\<user>\\');
+    expect(redacted).toContain('"error":"disk full"');
+  });
+
+  it('renders custom cache dir controls and diagnostic log buttons in SettingsView', () => {
+    env = installMockDom({ nativeHost: false });
+    const el = env.document.createElement('div');
+    env.document.body.appendChild(el);
+    const events: string[] = [];
+    renderSettingsView(el as unknown as HTMLElement, {
+      prefs: { ...DEFAULT_PREFS },
+      resolvedTheme: 'light',
+      user: { id: 'u1', userName: '测试', orgaName: '南航' },
+      isDemo: false,
+      indexStats: {
+        indexedCourses: 0, totalCourses: 0, indexedLectures: 0, totalLectures: 0,
+        emptyLectures: 0, partialLectures: 0, failedLectures: 0,
+      },
+      indexingState: { running: false, done: 0, total: 0 },
+      offlineCount: 1,
+      offlineBytes: 1024,
+      notesCount: 2,
+      offlineCacheDir: {
+        customDir: '/Volumes/Data/Cache',
+        effectiveDir: '/Volumes/Data/Cache/u1/videos',
+        defaultDir: '/Users/x/Library/Application Support/FeitianClassroom/users/u1/offline/videos',
+        isCustom: true,
+      },
+      onSetTheme: () => {},
+      onUpdatePrefs: () => {},
+      onBuildAllKnowledgeIndex: () => {},
+      onClearKnowledgeIndex: () => {},
+      onOpenOfflineFolder: () => {},
+      onNavigateOffline: () => {},
+      onPickOfflineCacheDir: () => events.push('pick'),
+      onResetOfflineCacheDir: () => events.push('reset'),
+      onExportDiagnostics: () => events.push('export'),
+      onOpenOnboarding: () => {},
+      onRelogin: () => {},
+      onLogout: () => {},
+    });
+    expect(el.innerHTML).toContain('/Volumes/Data/Cache/u1/videos');
+    expect(el.innerHTML).toContain('自定义');
+    el.querySelector<MockElement>('#setPickCacheDirBtn')!.click();
+    el.querySelector<MockElement>('#setResetCacheDirBtn')!.click();
+    el.querySelector<MockElement>('#setExportDiagBtn')!.click();
+    expect(el.querySelector('#setClearDiagBtn')).toBeNull();
+    expect(events).toEqual(['pick', 'reset', 'export']);
   });
 });

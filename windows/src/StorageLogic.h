@@ -223,6 +223,157 @@ inline std::string validateCoursewareDownloadResponse(
     return {};
 }
 
+// Fast, deterministic, regex-free diagnostic text redaction (matches macOS/Web rules).
+inline std::string redactDiagnosticText(const std::string& raw, const std::string& activeUserId = "") {
+    std::string out = raw;
+
+    // 1. Replace active user ID everywhere
+    if (!activeUserId.empty()) {
+        size_t pos = 0;
+        while ((pos = out.find(activeUserId, pos)) != std::string::npos) {
+            out.replace(pos, activeUserId.size(), "<uid>");
+            pos += 5;
+        }
+    }
+
+    auto replaceHeaderValues = [&](const std::string& headerNameLower) {
+        std::string lower = toLowerAsciiInline(out);
+        size_t pos = 0;
+        while ((pos = lower.find(headerNameLower, pos)) != std::string::npos) {
+            size_t afterName = pos + headerNameLower.size();
+            while (afterName < out.size() && (out[afterName] == ' ' || out[afterName] == '\t')) ++afterName;
+            if (afterName >= out.size() || out[afterName] != ':') {
+                pos = afterName;
+                continue;
+            }
+            size_t valStart = afterName + 1;
+            while (valStart < out.size() && (out[valStart] == ' ' || out[valStart] == '\t')) ++valStart;
+            size_t valEnd = valStart;
+            while (valEnd < out.size() && out[valEnd] != '\r' && out[valEnd] != '\n') ++valEnd;
+            out.replace(valStart, valEnd - valStart, "<redacted>");
+            lower = toLowerAsciiInline(out);
+            pos = valStart + 10;
+        }
+    };
+    for (const char* h : {"authorization", "cookie", "set-cookie", "x-feitian-token", "x-feitian-account", "x-feitian-session"}) {
+        replaceHeaderValues(h);
+    }
+
+    auto isWordChar = [](char c) {
+        return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '_';
+    };
+    auto replaceKvParams = [&](const std::string& keyLower) {
+        std::string lower = toLowerAsciiInline(out);
+        size_t pos = 0;
+        std::string needle = keyLower + "=";
+        while ((pos = lower.find(needle, pos)) != std::string::npos) {
+            if (pos > 0 && isWordChar(lower[pos - 1])) {
+                pos += needle.size();
+                continue;
+            }
+            size_t valStart = pos + needle.size();
+            size_t valEnd = valStart;
+            while (valEnd < out.size()) {
+                char c = out[valEnd];
+                if (c == '&' || c == ' ' || c == '\t' || c == '"' || c == '\'' || c == '\r' || c == '\n') break;
+                ++valEnd;
+            }
+            if (valEnd > valStart) {
+                out.replace(valStart, valEnd - valStart, "<redacted>");
+                lower = toLowerAsciiInline(out);
+            }
+            pos = valStart + 10;
+        }
+    };
+    for (const char* k : {"token", "session", "account", "ticket", "jsessionid", "password", "passwd"}) {
+        replaceKvParams(k);
+    }
+
+    auto replaceJsonFields = [&](const std::string& fieldLower) {
+        std::string lower = toLowerAsciiInline(out);
+        std::string needle = "\"" + fieldLower + "\"";
+        size_t pos = 0;
+        while ((pos = lower.find(needle, pos)) != std::string::npos) {
+            size_t cur = pos + needle.size();
+            while (cur < out.size() && (out[cur] == ' ' || out[cur] == '\t')) ++cur;
+            if (cur >= out.size() || out[cur] != ':') {
+                pos = cur;
+                continue;
+            }
+            ++cur;
+            while (cur < out.size() && (out[cur] == ' ' || out[cur] == '\t')) ++cur;
+            if (cur >= out.size() || out[cur] != '"') {
+                pos = cur;
+                continue;
+            }
+            size_t valStart = cur + 1;
+            size_t valEnd = valStart;
+            while (valEnd < out.size() && out[valEnd] != '"') {
+                if (out[valEnd] == '\\' && valEnd + 1 < out.size()) valEnd += 2;
+                else ++valEnd;
+            }
+            if (valEnd < out.size()) {
+                out.replace(valStart, valEnd - valStart, "<redacted>");
+                lower = toLowerAsciiInline(out);
+                pos = valStart + 10;
+            } else {
+                break;
+            }
+        }
+    };
+    for (const char* f : {"userid", "username", "organame", "studentid", "学号"}) {
+        replaceJsonFields(f);
+    }
+
+    // Mask macOS home paths: /Users/<name>/ -> /Users/<user>/
+    {
+        std::string lower = toLowerAsciiInline(out);
+        size_t pos = 0;
+        const std::string needle = "/users/";
+        while ((pos = lower.find(needle, pos)) != std::string::npos) {
+            size_t nameStart = pos + needle.size();
+            size_t nameEnd = nameStart;
+            while (nameEnd < out.size()) {
+                char c = out[nameEnd];
+                if (c == '/' || c == ' ' || c == '"' || c == '\'' || c == '\r' || c == '\n') break;
+                ++nameEnd;
+            }
+            if (nameEnd < out.size() && out[nameEnd] == '/' && nameEnd > nameStart) {
+                out.replace(nameStart, nameEnd - nameStart, "<user>");
+                lower = toLowerAsciiInline(out);
+                pos = nameStart + 6;
+            } else {
+                pos = nameStart;
+            }
+        }
+    }
+
+    // Mask Windows home paths: C:/Users/<name>/ (backslash variant).
+    {
+        std::string lower = toLowerAsciiInline(out);
+        size_t pos = 0;
+        const std::string needle = ":\\users\\";
+        while ((pos = lower.find(needle, pos)) != std::string::npos) {
+            size_t nameStart = pos + needle.size();
+            size_t nameEnd = nameStart;
+            while (nameEnd < out.size()) {
+                char c = out[nameEnd];
+                if (c == '\\' || c == ' ' || c == '"' || c == '\'' || c == '\r' || c == '\n') break;
+                ++nameEnd;
+            }
+            if (nameEnd < out.size() && out[nameEnd] == '\\' && nameEnd > nameStart) {
+                out.replace(nameStart, nameEnd - nameStart, "<user>");
+                lower = toLowerAsciiInline(out);
+                pos = nameStart + 6;
+            } else {
+                pos = nameStart;
+            }
+        }
+    }
+
+    return out;
+}
+
 namespace legacy {
 using Json = nlohmann::json;
 

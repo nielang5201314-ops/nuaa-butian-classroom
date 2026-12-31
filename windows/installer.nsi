@@ -2,7 +2,7 @@
 Unicode true
 
 !define APP_NAME "补天云课堂"
-!define APP_VERSION "1.0"
+!define APP_VERSION "1.2"
 !define APP_PUBLISHER "补天云课堂"
 !define APP_EXE "补天云课堂.exe"
 !define UNINSTALL_KEY "Software\Microsoft\Windows\CurrentVersion\Uninstall\ButianCloudClassroom"
@@ -20,8 +20,8 @@ SetCompressorDictSize 32
 !include "MUI2.nsh"
 !include "LogicLib.nsh"
 
-!define MUI_ICON "..\build\AppIcon.ico"
-!define MUI_UNICON "..\build\AppIcon.ico"
+!define MUI_ICON "..\build\.cache\AppIcon.ico"
+!define MUI_UNICON "..\build\.cache\AppIcon.ico"
 !define MUI_ABORTWARNING
 !define MUI_FINISHPAGE_RUN "$INSTDIR\${APP_EXE}"
 !define MUI_FINISHPAGE_RUN_TEXT "立即启动 ${APP_NAME}"
@@ -36,7 +36,7 @@ SetCompressorDictSize 32
 
 !insertmacro MUI_LANGUAGE "SimpChinese"
 
-VIProductVersion "1.0.0.0"
+VIProductVersion "1.2.0.0"
 VIAddVersionKey /LANG=${LANG_SIMPCHINESE} "ProductName" "${APP_NAME}"
 VIAddVersionKey /LANG=${LANG_SIMPCHINESE} "CompanyName" "${APP_PUBLISHER}"
 VIAddVersionKey /LANG=${LANG_SIMPCHINESE} "FileDescription" "${APP_NAME} Windows 安装程序"
@@ -81,9 +81,9 @@ FunctionEnd
 Section "主程序" SecMain
   Call CloseRunningApp
   SetOutPath "$INSTDIR"
-  File "..\build\win64\${APP_EXE}"
-  File "..\build\win64\WebView2Loader.dll"
-  File /r "..\build\win64\web"
+  File "..\build\.cache\win64\${APP_EXE}"
+  File "..\build\.cache\win64\WebView2Loader.dll"
+  File /r "..\build\.cache\win64\web"
 
   WriteUninstaller "$INSTDIR\Uninstall.exe"
 

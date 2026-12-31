@@ -149,6 +149,7 @@ void LocalServer::handleClient(SOCKET s) {
     if (readHttpRequest(s, req)) {
         bool isHead = (req.method == "HEAD");
         if (req.payloadTooLarge) {
+            StorageManager::shared().appendDiagnosticLog("WARN", "http", "Rejected oversized request body (>32MB)");
             sendJson(s, 413, R"({"error":"请求体超过 32 MB 上限","errorCode":"payload_too_large"})", isHead);
         } else {
             std::string path = req.target;
@@ -303,6 +304,7 @@ void LocalServer::handleApiProxy(SOCKET s, const HttpRequest& req, const std::st
     std::string sendBody = (req.method != "GET" && req.method != "HEAD") ? req.body : "";
     SimpleHttpResponse res = winHttpRequest(req.method, targetUrl, headers, sendBody, true, 25000);
     if (!res.ok) {
+        StorageManager::shared().appendDiagnosticLog("ERROR", "api-proxy", req.method + " " + path + " failed: " + res.error);
         sendJson(s, 502, json({{"error", res.error}}).dump(), isHead);
         return;
     }
@@ -623,6 +625,54 @@ void LocalServer::handleLocalApi(SOCKET s, const HttpRequest& req, const std::st
         } catch (...) {
             sendJson(s, 400, R"({"error":"invalid payload"})");
         }
+        return;
+    }
+
+    if (path == "/local/diagnostics/log" && method == "POST") {
+        try {
+            json obj = json::parse(req.body);
+            std::string level = obj.value("level", "INFO");
+            std::string category = obj.value("category", "web");
+            std::string message = obj.value("message", "");
+            if (!message.empty()) {
+                store.appendDiagnosticLog(level, category, message);
+            }
+        } catch (...) {}
+        sendJson(s, 200, R"({"ok":true})");
+        return;
+    }
+
+    if (path == "/local/diagnostics/export" && method == "POST") {
+        std::string clientSummary;
+        std::string clientLogs;
+        try {
+            if (!req.body.empty()) {
+                json obj = json::parse(req.body);
+                clientSummary = obj.value("clientSummary", "");
+                clientLogs = obj.value("clientLogs", "");
+            }
+        } catch (...) {}
+        replyResult(store.exportDiagnosticsWithDialog(clientSummary, clientLogs));
+        return;
+    }
+
+    if (path == "/local/diagnostics" && method == "DELETE") {
+        replyResult(store.clearDiagnosticLogs());
+        return;
+    }
+
+    if (path == "/local/offline/cache-dir" && method == "GET") {
+        replyResult(store.getOfflineCacheDirInfo(expected));
+        return;
+    }
+
+    if (path == "/local/offline/cache-dir/pick" && method == "POST") {
+        replyResult(store.pickCustomOfflineCacheDir(expected));
+        return;
+    }
+
+    if (path == "/local/offline/cache-dir/reset" && method == "POST") {
+        replyResult(store.setCustomOfflineCacheDir(expected, ""));
         return;
     }
 

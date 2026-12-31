@@ -130,5 +130,17 @@ int main() {
     check(validateCoursewareDownloadResponse(200, "", "application/octet-stream", "PK\x03\x04pptx", false).empty(),
           "valid binary non-PDF courseware accepted");
 
+    // Diagnostic text redaction
+    std::string rawDiag = "Authorization: Bearer s3cr3t\nCookie: JSESSIONID=xyz\n?token=abc&account=20231111&session=s1\n{\"userId\":\"20231111\",\"userName\":\"Alice\",\"orgaName\":\"NUAA\"}\n/Users/alice/foo C:\\Users\\Bob\\bar";
+    std::string cleanDiag = redactDiagnosticText(rawDiag, "20231111");
+    check(cleanDiag.find("s3cr3t") == std::string::npos, "diag redacts bearer token");
+    check(cleanDiag.find("JSESSIONID=xyz") == std::string::npos, "diag redacts cookie");
+    check(cleanDiag.find("token=abc") == std::string::npos, "diag redacts query token");
+    check(cleanDiag.find("20231111") == std::string::npos, "diag redacts active user id");
+    check(cleanDiag.find("Alice") == std::string::npos, "diag redacts json userName");
+    check(cleanDiag.find("NUAA") == std::string::npos, "diag redacts json orgaName");
+    check(cleanDiag.find("/Users/<user>/") != std::string::npos, "diag masks macOS user path");
+    check(cleanDiag.find("C:\\Users\\<user>\\") != std::string::npos, "diag masks Windows user path");
+
     std::cout << "Storage checks passed: " << passed << "\n";
 }

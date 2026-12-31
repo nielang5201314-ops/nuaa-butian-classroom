@@ -8,17 +8,20 @@ import type {
   VideoFitMode,
 } from '../types/api.ts';
 import type { IndexStats, KnowledgeIndexingState } from '../services/knowledgeSearch.ts';
+import type { OfflineCacheDirInfo } from '../services/api.ts';
 import { escapeHtml, formatBytes } from '../utils/format.ts';
 import {
   AUTHOR_GITHUB_URL,
   COMMUNITY_QQ_GROUP,
   copyTextNative,
+  isAndroidPlatform,
   isWindowsPlatform,
   modKeyLabel,
   openExternalUrl,
   renderWinControlsHtml,
 } from '../services/theme.ts';
 import { icons } from './icons.ts';
+import { APP_VERSION } from '../version.ts';
 
 export interface SettingsViewProps {
   prefs: AppPrefs;
@@ -30,12 +33,16 @@ export interface SettingsViewProps {
   offlineCount: number;
   offlineBytes: number;
   notesCount: number;
+  offlineCacheDir?: OfflineCacheDirInfo | null;
   onSetTheme: (mode: ThemeMode) => void;
   onUpdatePrefs: (patch: Partial<AppPrefs>) => void;
   onBuildAllKnowledgeIndex: () => void;
   onClearKnowledgeIndex: () => void;
   onOpenOfflineFolder: () => void;
   onNavigateOffline: () => void;
+  onPickOfflineCacheDir?: () => void;
+  onResetOfflineCacheDir?: () => void;
+  onExportDiagnostics?: () => void;
   onOpenOnboarding: () => void;
   onRelogin: () => void;
   onLogout: () => void;
@@ -121,18 +128,31 @@ export function renderSettingsView(container: HTMLElement, props: SettingsViewPr
     indexingState.running && indexingState.total > 0
       ? Math.min(100, Math.round((indexingState.done / indexingState.total) * 100))
       : 0;
-  const shortcuts: Array<[string, string]> = [
-    ['Space', '播放 / 暂停'],
-    ['← / →', '快退 / 快进 5 秒'],
-    ['[ / ]', '降低 / 提高倍速'],
-    ['S', '截图保存为带图笔记'],
-    ['Z', '自由缩放 / 还原画面'],
-    ['Esc', '退出缩放或关闭弹窗'],
-    ['Tab', '多机位主副屏互换'],
-    ['F', '切换全屏模式'],
-    [modKeyLabel('K'), '搜索整门课知识点'],
-    [modKeyLabel(','), '打开设置'],
-  ];
+  const isAndroid = isAndroidPlatform();
+  const shortcuts: Array<[string, string]> = isAndroid
+    ? [
+        ['点按播放区', '显示或隐藏播放控制栏'],
+        ['拖动进度条', '定位到课程时间点'],
+        ['倍速按钮', '降低或提高播放速度'],
+        ['截图按钮', '保存当前画面为笔记'],
+        ['缩放按钮', '放大板书或公式'],
+        ['搜索按钮', '搜索整门课知识点'],
+        ['画面按钮', '切换画面'],
+        ['全屏按钮', '全屏沉浸观看'],
+        ['笔记按钮', '打开或新建笔记'],
+      ]
+    : [
+        ['Space', '播放 / 暂停'],
+        ['← / →', '快退 / 快进 5 秒'],
+        ['[ / ]', '降低 / 提高倍速'],
+        ['S', '截图保存为带图笔记'],
+        ['Z', '自由缩放 / 还原画面'],
+        ['Esc', '退出缩放或关闭弹窗'],
+        ['Tab', '多机位主副屏互换'],
+        ['F', '切换全屏模式'],
+        [modKeyLabel('K'), '搜索整门课知识点'],
+        [modKeyLabel(','), '打开设置'],
+      ];
 
   container.innerHTML = `
     <div class="flex-1 min-w-0 h-full flex flex-col bg-bg overflow-hidden">
@@ -141,7 +161,7 @@ export function renderSettingsView(container: HTMLElement, props: SettingsViewPr
       <header class="${isWindowsPlatform() ? 'h-[48px] pl-6 pr-0' : 'h-[52px] px-6'} shrink-0 flex items-center justify-between gap-4 win-drag">
         <div class="flex items-center gap-2.5">
           <h1 class="text-[16px] font-semibold text-fg">设置</h1>
-          <span class="px-2 py-0.5 rounded-full text-[11px] bg-surface-container text-fg-subtle">补天云课堂 v1.0</span>
+          <span class="px-2 py-0.5 rounded-full text-[11px] bg-surface-container text-fg-subtle">补天云课堂 ${APP_VERSION}</span>
         </div>
         ${renderWinControlsHtml(false)}
       </header>
@@ -243,7 +263,12 @@ export function renderSettingsView(container: HTMLElement, props: SettingsViewPr
             <div class="border-t border-hairline pt-2 divide-y divide-black/5 dark:divide-white/5">
               ${toggleRow('setToggleSub', '默认开启 AI 字幕', '打开课程回放时自动在画面下方显示同步字幕', prefs.subtitleEnabled)}
               ${toggleRow('setToggleAudioEnh', '默认开启人声增强', '柔和提升老师讲课人声，减少刺耳背景底噪', prefs.audioEnhance)}
-              ${toggleRow('setToggleSidebar', '默认展开右侧学习面板', '进入播放页时自动展开课次目录、字幕与笔记栏', prefs.sidebarOpen)}
+              ${toggleRow(
+                'setToggleSidebar',
+                isAndroid ? '默认展开学习面板' : '默认展开右侧学习面板',
+                isAndroid ? '进入播放页时自动展开课次目录、字幕与笔记栏' : '进入播放页时自动展开课次目录、字幕与笔记栏',
+                prefs.sidebarOpen
+              )}
             </div>
           </section>
 
@@ -259,7 +284,7 @@ export function renderSettingsView(container: HTMLElement, props: SettingsViewPr
               </span>
             </div>
             <p class="text-[12px] text-fg-muted leading-relaxed">
-              索引仅保存在本机，用于首页和播放页快速检索知识点所在的课次与时间点。平时播放课程时也会自动增量收录。
+              ${isAndroid ? '索引仅保存在此设备，用于首页和播放页快速检索知识点所在的课次与时间点。平时播放课程时也会自动增量收录。' : '索引仅保存在本机，用于首页和播放页快速检索知识点所在的课次与时间点。平时播放课程时也会自动增量收录。'}
             </p>
             <div id="setIdxProgressWrap" class="space-y-2 ${indexingState.running ? '' : 'hidden'}">
               <div class="flex items-center justify-between text-[12px] text-primary tabular-nums">
@@ -300,11 +325,30 @@ export function renderSettingsView(container: HTMLElement, props: SettingsViewPr
                 <div class="text-[16px] font-semibold text-fg tabular-nums mt-0.5">${props.notesCount} 条</div>
               </div>
             </div>
+            <div class="rounded-xl bg-surface-low border border-hairline px-3.5 py-2.5 space-y-1">
+              <div class="flex items-center justify-between gap-2 text-[12px]">
+                <span class="text-fg-subtle">当前缓存目录</span>
+                <span class="px-2 py-0.5 rounded-full text-[11px] font-medium ${props.offlineCacheDir?.isCustom && !isAndroid ? 'bg-secondary-container text-primary' : 'bg-surface-high text-fg-muted'}">${isAndroid ? '应用管理' : props.offlineCacheDir?.isCustom ? '自定义' : '默认'}</span>
+              </div>
+              <div class="text-[12px] ${isAndroid ? 'text-fg' : 'font-mono'} text-fg truncate select-text" title="${escapeHtml(isAndroid ? '由 Android 应用管理' : props.offlineCacheDir?.effectiveDir ?? (props.isDemo ? '演示模式（登录后可自定义缓存目录）' : '应用默认数据目录'))}">
+                ${escapeHtml(isAndroid ? '由 Android 应用管理' : props.offlineCacheDir?.effectiveDir ?? (props.isDemo ? '演示模式（登录后可自定义缓存目录）' : '应用默认数据目录'))}
+              </div>
+              <div class="text-[11px] text-fg-subtle">${isAndroid ? '视频保存在应用专属设备存储中，系统会在卸载应用时清理这些文件。' : '新下载的视频将保存到该目录的账号专属子文件夹；更改目录后，原有已缓存视频仍可正常播放。'}</div>
+            </div>
             <div class="flex flex-wrap items-center gap-2.5">
-              <button id="setOpenFolderBtn" type="button" class="ft-press inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-full bg-surface-low border border-hairline text-fg text-[12px] font-medium hover:bg-surface-high">
+              ${!isAndroid ? `<button id="setPickCacheDirBtn" type="button" class="ft-press inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-full bg-primary text-primary-fg text-[12px] font-semibold hover:opacity-90">
+                ${icons.folder(13)}
+                <span>更改缓存目录</span>
+              </button>` : ''}
+              ${
+                !isAndroid && props.offlineCacheDir?.isCustom
+                  ? `<button id="setResetCacheDirBtn" type="button" class="ft-press inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-full bg-surface-low border border-hairline text-fg-muted hover:text-fg text-[12px] font-medium hover:bg-surface-high">恢复默认目录</button>`
+                  : ''
+              }
+              ${!isAndroid ? `<button id="setOpenFolderBtn" type="button" class="ft-press inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-full bg-surface-low border border-hairline text-fg text-[12px] font-medium hover:bg-surface-high">
                 ${icons.folder(13)}
                 <span>打开缓存文件夹</span>
-              </button>
+              </button>` : ''}
               <button id="setGoOfflineBtn" type="button" class="ft-press inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-full bg-surface-low border border-hairline text-fg-muted hover:text-fg text-[12px] font-medium hover:bg-surface-high">
                 ${icons.download(13)}
                 <span>前往离线缓存</span>
@@ -312,11 +356,28 @@ export function renderSettingsView(container: HTMLElement, props: SettingsViewPr
             </div>
           </section>
 
-          <!-- 5. 快捷键一览 -->
+          <!-- 5. 诊断日志与问题反馈 -->
+          <section class="rounded-2xl bg-surface-container border border-hairline p-5 space-y-3.5">
+            <div class="flex items-center gap-2 text-[14px] font-semibold text-fg">
+              ${icons.shield(16)}
+              <span>诊断日志与问题反馈</span>
+            </div>
+            <p class="text-[12px] text-fg-muted leading-relaxed">
+              遇到报错或播放异常时，可导出日志发到交流群协助排查。日志会自动剔除学号、用户名、Cookie、Token 与本机路径用户名，也不会包含笔记正文或截图内容。
+            </p>
+            <div class="flex flex-wrap items-center gap-2.5">
+              <button id="setExportDiagBtn" type="button" class="ft-press inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-full bg-surface-low border border-hairline text-fg text-[12px] font-medium hover:bg-surface-high">
+                ${icons.download(13)}
+                <span>导出诊断日志</span>
+              </button>
+            </div>
+          </section>
+
+          <!-- 6. 快捷键一览 -->
           <section class="rounded-2xl bg-surface-container border border-hairline p-5 space-y-3.5">
             <div class="flex items-center gap-2 text-[14px] font-semibold text-fg">
               ${icons.keyboard(16)}
-              <span>快捷键一览</span>
+              <span>${isAndroid ? '平板操作一览' : '快捷键一览'}</span>
             </div>
             <div class="grid grid-cols-1 sm:grid-cols-2 gap-x-8 gap-y-2 text-[12px]">
               ${shortcuts
@@ -324,18 +385,22 @@ export function renderSettingsView(container: HTMLElement, props: SettingsViewPr
                   ([key, desc]) => `
                 <div class="flex items-center justify-between gap-2 py-1 border-b border-black/5 dark:border-white/5">
                   <span class="text-fg-muted">${escapeHtml(desc)}</span>
-                  <kbd class="px-2 py-0.5 rounded-md bg-surface-low border border-hairline text-fg font-mono text-[11px] font-medium whitespace-nowrap">${escapeHtml(key)}</kbd>
+                  ${
+                    isAndroid
+                      ? `<span class="px-2 py-0.5 rounded-md bg-surface-low border border-hairline text-fg text-[11px] font-medium whitespace-nowrap">${escapeHtml(key)}</span>`
+                      : `<kbd class="px-2 py-0.5 rounded-md bg-surface-low border border-hairline text-fg font-mono text-[11px] font-medium whitespace-nowrap">${escapeHtml(key)}</kbd>`
+                  }
                 </div>`
                 )
                 .join('')}
             </div>
           </section>
 
-          <!-- 6. 关于与账号 -->
+          <!-- 7. 关于与账号 -->
           <section class="rounded-2xl bg-surface-container border border-hairline p-5 space-y-3.5">
             <div class="flex flex-wrap items-center justify-between gap-3">
               <div>
-                <div class="text-[14px] font-semibold text-fg">补天云课堂 · v1.0</div>
+                <div class="text-[14px] font-semibold text-fg">补天云课堂 · ${APP_VERSION}</div>
                 <div class="text-[12px] text-fg-muted mt-0.5">
                   ${
                     props.isDemo
@@ -400,6 +465,9 @@ export function renderSettingsView(container: HTMLElement, props: SettingsViewPr
   container.querySelector('#setClearIdxBtn')?.addEventListener('click', props.onClearKnowledgeIndex);
   container.querySelector('#setOpenFolderBtn')?.addEventListener('click', props.onOpenOfflineFolder);
   container.querySelector('#setGoOfflineBtn')?.addEventListener('click', props.onNavigateOffline);
+  container.querySelector('#setPickCacheDirBtn')?.addEventListener('click', () => props.onPickOfflineCacheDir?.());
+  container.querySelector('#setResetCacheDirBtn')?.addEventListener('click', () => props.onResetOfflineCacheDir?.());
+  container.querySelector('#setExportDiagBtn')?.addEventListener('click', () => props.onExportDiagnostics?.());
   container.querySelector('#setOnboardingBtn')?.addEventListener('click', props.onOpenOnboarding);
   container.querySelector('#setReloginBtn')?.addEventListener('click', props.onRelogin);
   container.querySelector('#setLogoutBtn')?.addEventListener('click', props.onLogout);

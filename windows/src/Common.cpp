@@ -180,6 +180,24 @@ std::wstring sanitizeWindowsFilename(const std::wstring& name, const std::wstrin
     return out.empty() ? fallback : out;
 }
 
+std::string readableOfflineVideoFileName(const std::string& courseName, const std::string& lectureTitle,
+                                         const std::string& courId, const std::string& viewMode,
+                                         const std::string& qualityLabel, bool teacherStream) {
+    auto part = [](const std::string& raw, const std::string& fallback) {
+        std::wstring value = sanitizeWindowsFilename(utf8ToWide(raw), utf8ToWide(fallback));
+        while (!value.empty() && (value.back() == L' ' || value.back() == L'.')) value.pop_back();
+        if (value.empty()) value = utf8ToWide(fallback);
+        if (value.size() > 48) value.resize(48);
+        return wideToUtf8(value);
+    };
+    const std::string course = part(courseName, "课程");
+    const std::string lecture = part(lectureTitle, "课程回放");
+    const std::string stream = teacherStream ? "教师画面" : (viewMode == "dual" ? "双屏PPT" : (viewMode == "teacher" ? "教师画面" : "仅PPT"));
+    const std::string token = sanitizeToken(courId);
+    const std::string id = part(token.substr(token.size() > 8 ? token.size() - 8 : 0), "未知");
+    return course + "_" + lecture + "_" + stream + "_" + qualityLabel + "_课次" + id + ".mp4";
+}
+
 ParsedUrl parseHttpUrl(const std::string& url) {
     ParsedUrl out;
     std::wstring wurl = utf8ToWide(url);

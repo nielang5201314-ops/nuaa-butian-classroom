@@ -1,7 +1,8 @@
 import Cocoa
 import WebKit
+import UniformTypeIdentifiers
 
-final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKScriptMessageHandler, WKNavigationDelegate {
+final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKScriptMessageHandler, WKNavigationDelegate, WKUIDelegate {
     private var mainWindow: NSWindow!
     private var webView: WKWebView!
     private var localServer: LocalServer?
@@ -61,6 +62,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKSc
 
         webView = WKWebView(frame: .zero, configuration: config)
         webView.navigationDelegate = self
+        // WKWebView does not present an NSOpenPanel for <input type="file">
+        // unless its UI delegate handles the open-panel request.  Subtitle
+        // import uses that input, so wire the delegate before loading content.
+        webView.uiDelegate = self
 
         let window = NSWindow(
             contentRect: NSRect(x: 0, y: 0, width: 1440, height: 900),
@@ -165,6 +170,31 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKSc
             }
         default:
             break
+        }
+    }
+
+    // MARK: - WKUIDelegate (file input)
+    func webView(
+        _ webView: WKWebView,
+        runOpenPanelWith parameters: WKOpenPanelParameters,
+        initiatedByFrame frame: WKFrameInfo,
+        completionHandler: @escaping ([URL]?) -> Void
+    ) {
+        let panel = NSOpenPanel()
+        panel.title = "选择字幕文件"
+        panel.message = "请选择带时间戳的 SRT、VTT 或 TXT 字幕文件"
+        panel.canChooseFiles = true
+        panel.canChooseDirectories = false
+        panel.allowsMultipleSelection = parameters.allowsMultipleSelection
+        panel.allowedContentTypes = ["srt", "vtt", "txt"].compactMap { UTType(filenameExtension: $0) }
+
+        let finish: (NSApplication.ModalResponse) -> Void = { response in
+            completionHandler(response == .OK ? panel.urls : nil)
+        }
+        if let window = mainWindow {
+            panel.beginSheetModal(for: window, completionHandler: finish)
+        } else {
+            finish(panel.runModal())
         }
     }
 

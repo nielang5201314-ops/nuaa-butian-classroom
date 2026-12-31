@@ -173,6 +173,42 @@ func runLocalHTTPChecks(_ dataDir: URL) {
     check(StorageManager.validateCoursewareDownloadResponse(statusCode: 200, finalURL: nil, locationHeader: nil, contentType: "application/pdf", data: Data("NOT_A_PDF_HEADER".utf8), expectPDF: true) != nil, "PDF missing %PDF- header rejected")
     check(StorageManager.validateCoursewareDownloadResponse(statusCode: 200, finalURL: nil, locationHeader: nil, contentType: "application/octet-stream", data: Data("<!doctype html><html></html>".utf8), expectPDF: false) != nil, "HTML body rejected even for non-PDF courseware")
     check(StorageManager.validateCoursewareDownloadResponse(statusCode: 200, finalURL: nil, locationHeader: nil, contentType: "application/octet-stream", data: Data([0x50, 0x4B, 0x03, 0x04, 0x00, 0x01]), expectPDF: false) == nil, "valid binary non-PDF courseware accepted")
+
+    // 6. Diagnostic log redaction & endpoints (allowed while logged out with token, blocked without token)
+    let rawDiag = "Authorization: Bearer s3cr3t\nCookie: JSESSIONID=xyz\n?token=abc&account=20231111&session=s1\n{\"userId\":\"20231111\",\"userName\":\"张三\",\"orgaName\":\"南航\"}\n/Users/alice/foo C:\\Users\\Bob\\bar"
+    let cleanDiag = StorageManager.redactDiagnosticText(rawDiag, activeUserId: "20231111")
+    check(!cleanDiag.contains("s3cr3t") && !cleanDiag.contains("JSESSIONID=xyz") && !cleanDiag.contains("20231111") && !cleanDiag.contains("张三") && !cleanDiag.contains("/Users/alice/") && !cleanDiag.contains("C:\\Users\\Bob\\"), "diagnostic redaction strips sensitive data")
+    check(cleanDiag.contains("/Users/<user>/") && cleanDiag.contains("C:\\Users\\<user>\\"), "diagnostic redaction keeps generic path template")
+    request("POST", "/local/diagnostics/log", nil, ["level": "WARN", "category": "test", "message": "failed"], status: 403, authToken: nil)
+    request("POST", "/local/diagnostics/log", nil, ["level": "WARN", "category": "test", "message": "hello token=secret123"])
+    let logFile = dataDir.appendingPathComponent("logs/diagnostics.log")
+    let logContent = (try? String(contentsOf: logFile, encoding: .utf8)) ?? ""
+    check(logContent.contains("hello token=<redacted>") && !logContent.contains("secret123"), "diagnostic log file redacts before writing")
+    request("DELETE", "/local/diagnostics")
+    check(!FileManager.default.fileExists(atPath: logFile.path), "DELETE /local/diagnostics removes log file")
+
+    // 7. Custom offline cache directory endpoints & fallback playback
+    request("GET", "/local/offline/cache-dir", nil, nil, status: 403)
+    request("POST", "/local/offline/cache-dir/reset", nil, [:], status: 403)
+    let cacheUser = bind("CACHE_U")
+    let defInfo = request("GET", "/local/offline/cache-dir", cacheUser)
+    check(defInfo["isCustom"] as? Bool == false, "default cache dir isCustom=false")
+    let customRoot = dataDir.deletingLastPathComponent().appendingPathComponent("custom_cache_root", isDirectory: true)
+    defer { try? FileManager.default.removeItem(at: customRoot) }
+    // Seed a video in the default dir before switching
+    let defVidDir = dataDir.appendingPathComponent("users/CACHE_U/offline/videos", isDirectory: true)
+    try! FileManager.default.createDirectory(at: defVidDir, withIntermediateDirectories: true)
+    try! Data("OLD_MP4".utf8).write(to: defVidDir.appendingPathComponent("old.mp4"))
+    let setRes = StorageManager.shared.setCustomOfflineCacheDir(path: customRoot.path, expectedUserId: cacheUser.id, expectedSessionId: cacheUser.token)
+    check(setRes.ok && (setRes.body["isCustom"] as? Bool == true), "setCustomOfflineCacheDir succeeds")
+    let updatedInfo = request("GET", "/local/offline/cache-dir", cacheUser)
+    check((updatedInfo["effectiveDir"] as? String)?.hasPrefix(customRoot.standardizedFileURL.path) == true, "effectiveDir points under custom root")
+    let oldVidResp = sendRawRequest("GET", "/local/offline-video/old.mp4?token=\(server.authToken)&account=\(cacheUser.id)&session=\(cacheUser.token)")
+    check(oldVidResp.header.hasPrefix("HTTP/1.1 200 ") && oldVidResp.body == Data("OLD_MP4".utf8), "old cached video remains playable after changing cache dir")
+    let staleReset = request("POST", "/local/offline/cache-dir/reset", Binding(id: cacheUser.id, token: "stale"), [:], status: 409)
+    check(staleReset["errorCode"] as? String == "account_mismatch", "stale session rejected on cache-dir reset")
+    let resetInfo = request("POST", "/local/offline/cache-dir/reset", cacheUser, [:])
+    check(resetInfo["isCustom"] as? Bool == false, "reset restores default cache dir")
 }
 
 guard let path = ProcessInfo.processInfo.environment["FEITIAN_DATA_DIR"] else { fatalError("FEITIAN_DATA_DIR is required") }

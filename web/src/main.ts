@@ -1,3 +1,4 @@
+/// <reference types="vite/client" />
 import './styles/tokens.css';
 import type {
   AppPrefs,
@@ -24,6 +25,7 @@ import {
   deleteNote,
   dismissLegacyData,
   downloadPdfFile,
+  exportDiagnosticLogs,
   exportMarkdownFile,
   exportNotesPdfFile,
   exportTextBatchFiles,
@@ -39,6 +41,7 @@ import {
   getLastPlayCourId,
   getLectures,
   getNativeAccountState,
+  getOfflineCacheDir,
   getOfflineRecords,
   getRecentWatchRecords,
   getTerms,
@@ -53,7 +56,9 @@ import {
   NetworkUnavailableError,
   openOfflineFolder,
   pauseOfflineDownload,
+  pickOfflineCacheDir,
   removeOfflineRecord,
+  resetOfflineCacheDir,
   resumeOfflineDownload,
   retryOfflineDownload,
   saveCourseSearchIndex,
@@ -63,7 +68,9 @@ import {
   setNativeAccount,
   startOfflineDownload,
   updateNote,
+  type OfflineCacheDirInfo,
 } from './services/api.ts';
+import { installGlobalErrorCapture, logDiag } from './services/diagnostics.ts';
 import { buildMarkdownExport, escapeHtml, formatTranscriptAsSrt, formatTranscriptForCopy, safeFilename } from './utils/format.ts';
 import {
   buildLocalVodDetailFromOffline,
@@ -104,6 +111,10 @@ import { PlayerController, renderPlayerLoadingShell } from './components/PlayerV
 
 type Screen = 'loading' | 'login' | 'home' | 'player';
 
+// Demo data is available for local development and tests only. Production
+// builds never expose the demo route or the demo entry point.
+const DEMO_ENABLED = import.meta.env.DEV || import.meta.env.MODE === 'test';
+
 export class FeitianApp {
   private root: HTMLElement;
   private screen: Screen = 'loading';
@@ -126,6 +137,9 @@ export class FeitianApp {
   private allTermsCatalogLoading = false;
   private serverHistory: WatchProgressEntry[] = [];
   private offlineRecords: OfflineRecord[] = [];
+  private offlineCacheDir: OfflineCacheDirInfo | null = null;
+  private offlineCacheDirLoaded = false;
+  private offlineCacheDirLoading = false;
   private nav: NavSection = 'courses';
   private favGroupMode: 'course' | 'time' = 'course';
   private favCourseFilter = 'ALL';
@@ -172,6 +186,7 @@ export class FeitianApp {
 
     this.setupToast();
     installWinTitlebarHandlers();
+    installGlobalErrorCapture();
 
     if (typeof window !== 'undefined' && typeof window.addEventListener === 'function') {
       let resizeTimer: number | null = null;
@@ -204,6 +219,7 @@ export class FeitianApp {
       this.isDemo = false;
       void this.bootstrapSession();
     };
+    window.__feitianHandleBack = () => this.handleAndroidBack();
     window.__feitianNativeEvent = (ev) => {
       if (ev.type === 'cycleTheme') {
         this.cycleTheme();
@@ -236,9 +252,9 @@ export class FeitianApp {
       }
     });
 
-    // URL query shortcut (?demo=1 for fast visual testing)
+    // Development-only URL shortcut (?demo=1 for fast visual testing)
     const params = new URLSearchParams(window.location.search);
-    if (params.get('demo') === '1') {
+    if (DEMO_ENABLED && params.get('demo') === '1') {
       void this.initWithDemo(params.get('view') === 'player', params.get('theme') as AppPrefs['theme'] | null);
     } else {
       void this.bootstrapSession();
@@ -352,6 +368,9 @@ export class FeitianApp {
     this.terms = [];
     this.selectedTermId = '';
     this.courses = [];
+    this.offlineCacheDir = null;
+    this.offlineCacheDirLoaded = false;
+    this.offlineCacheDirLoading = false;
     this.knownCourses.clear();
     this.allTermsCatalogLoaded = false;
     this.allTermsCatalogLoading = false;
@@ -581,6 +600,10 @@ export class FeitianApp {
   }
 
   private async enterDemoMode(openPlayer = false): Promise<void> {
+    if (!DEMO_ENABLED) {
+      this.toast('正式版本不提供演示模式', 'warn');
+      return;
+    }
     this.resetAccountState();
     const session = this.sessionSeq;
     this.screen = 'loading';
@@ -2518,6 +2541,7 @@ export class FeitianApp {
     const seq = ++this.indexSeq;
     const missed = missedTerms.length ? `未覆盖学期 ${missedTerms.join('、')}，请重试` : '';
     const isSingleCourse = targetCourses.length === 1;
+    logDiag('info', 'knowledge-index', `index_started courses=${targetCourses.length} missedTerms=${missedTerms.length}`);
     const notifyHome = () => {
       if (session !== this.sessionSeq) return;
       if (this.screen === 'home') {
@@ -2541,6 +2565,7 @@ export class FeitianApp {
     };
 
     const jobs: Array<{ course: CourseItem; lec: LectureItem }> = [];
+    const skippedIdsByCourse = new Map<string, string[]>();
     this.indexingState = { running: true, done: 0, total: Math.max(1, targetCourses.length), currentCourseName: '准备课次列表' };
     notifyHome();
     onCourseProgress?.(undefined, '正在读取课次列表…');
@@ -2564,7 +2589,23 @@ export class FeitianApp {
         const hasAiLectures = lectures.some(l => l.hasAi);
         const pending = lectures.filter(l => {
           const previous = existingMap[l.courId];
-          if (!l.hasAi && hasAiLectures && !previous) return false;
+          if (!l.hasAi && hasAiLectures && !previous) {
+            upsertLectureInIndex(this.knowledgeIndex, {
+              teclId: course.teclId,
+              courseName: course.subjName,
+              teacherName: course.teacNames,
+              courId: l.courId,
+              lectureTitle: l.title,
+              courBeginTime: l.courBeginTime,
+              hasAi: false,
+              status: 'empty',
+              sourcesChecked: true,
+            }, [], []);
+            const ids = skippedIdsByCourse.get(course.teclId) ?? [];
+            ids.push(l.courId);
+            skippedIdsByCourse.set(course.teclId, ids);
+            return false;
+          }
           if (!isLectureIndexComplete(previous)) return true;
           // Old playback marked one-sided results as complete. Recheck those once.
           return !previous.sourcesChecked && (!previous.transcript?.length || !previous.summary?.length);
@@ -2575,7 +2616,15 @@ export class FeitianApp {
       }
 
       if (session !== this.sessionSeq || seq !== this.indexSeq) return;
+      for (const [courseId, ids] of skippedIdsByCourse) {
+        await this.persistIndex(courseId, ids);
+      }
+      const skippedCount = [...skippedIdsByCourse.values()].reduce((sum, ids) => sum + ids.length, 0);
+      if (skippedCount > 0) {
+        logDiag('info', 'knowledge-index', `index_skipped_non_ai count=${skippedCount}`);
+      }
       if (jobs.length === 0) {
+        logDiag('info', 'knowledge-index', `index_finished jobs=0 skipped=${skippedCount} listFetchFailed=${listFetchFailedCourses}`);
         this.indexingState = { running: false, done: 0, total: 0 };
         const onlyIdx = isSingleCourse ? this.knowledgeIndex[targetCourses[0].teclId] : undefined;
         onCourseProgress?.(onlyIdx, '');
@@ -2591,6 +2640,7 @@ export class FeitianApp {
       }
 
       this.indexingState = { running: true, done: 0, total: jobs.length, currentCourseName: jobs[0].course.subjName };
+      logDiag('info', 'knowledge-index', `index_jobs_ready total=${jobs.length} listFetchFailed=${listFetchFailedCourses}`);
       notifyHome();
       onCourseProgress?.(isSingleCourse ? this.knowledgeIndex[targetCourses[0].teclId] : undefined, `正在建立索引 0/${jobs.length}…`);
 
@@ -2637,6 +2687,9 @@ export class FeitianApp {
             currentCourseName: job.course.subjName,
           };
           if (done % 4 === 0 || done === jobs.length) {
+            logDiag('info', 'knowledge-index', `index_progress done=${done} total=${jobs.length} course=${job.course.teclId}`);
+          }
+          if (done % 4 === 0 || done === jobs.length) {
             await flushDirty();
             if (session !== this.sessionSeq || seq !== this.indexSeq) return;
             notifyHome();
@@ -2659,6 +2712,7 @@ export class FeitianApp {
       notifyHome();
 
       if (authExpired) {
+        logDiag('warn', 'knowledge-index', `index_stopped auth_expired done=${done} total=${jobs.length}`);
         this.showLoginError(new AuthRequiredError('登录已过期，请重新登录后继续建立索引'));
         return;
       }
@@ -2680,6 +2734,7 @@ export class FeitianApp {
       if (saveFailedCount > 0) parts.push(`本地保存失败 ${saveFailedCount} 节（可重试）`);
       const tone = missed || failedCount > 0 || saveFailedCount > 0 || partialCount > 0 || listFetchFailedCourses > 0 ? 'warn' : 'ok';
       this.toast(`索引更新完成：${parts.join('，') || '无新增'}`, tone);
+      logDiag(tone === 'warn' ? 'warn' : 'info', 'knowledge-index', `index_finished indexed=${indexedCount} empty=${emptyCount} partial=${partialCount} failed=${failedCount} saveFailed=${saveFailedCount}`);
     } catch (err) {
       if (session !== this.sessionSeq || seq !== this.indexSeq) return;
       this.indexingState = { running: false, done: 0, total: 0 };
@@ -2688,6 +2743,7 @@ export class FeitianApp {
       if (err instanceof AuthRequiredError) {
         this.showLoginError(err);
       } else {
+        logDiag('error', 'knowledge-index', `index_failed ${err instanceof Error ? err.message : String(err)}`);
         this.toast('建立索引时遇到网络波动，已完成部分已保存', 'warn');
       }
     }
@@ -2719,7 +2775,7 @@ export class FeitianApp {
         themeController.getResolved(),
         {
           onOpenLogin: () => postNative({ type: 'openLogin' }),
-          onEnterDemo: () => void this.enterDemoMode(false),
+          onEnterDemo: DEMO_ENABLED ? () => void this.enterDemoMode(false) : undefined,
           onEnterOffline:
             lastAcct?.id && doneOfflineCount > 0
               ? () => void this.enterOfflineModeForLastAccount()
@@ -2736,7 +2792,7 @@ export class FeitianApp {
     }
 
     if (this.screen === 'home') {
-      this.homeLayer.innerHTML = `<div class="h-full w-full flex bg-bg overflow-hidden">
+      this.homeLayer.innerHTML = `<div class="ft-home-shell h-full w-full flex bg-bg overflow-hidden">
         <div id="railSlot" class="h-full shrink-0"></div>
         <div id="homeSlot" class="flex-1 min-w-0 h-full overflow-hidden"></div>
       </div>`;
@@ -2775,6 +2831,39 @@ export class FeitianApp {
         renderHomeView(homeSlot, this.buildHomeProps());
       }
     }
+  }
+
+  private handleAndroidBack(): boolean {
+    const modals = document.querySelectorAll('.ft-modal-backdrop');
+    if (modals.length > 0) {
+      const topModal = modals[modals.length - 1] as HTMLElement;
+      topModal.remove();
+      return true;
+    }
+    if (this.screen === 'player') {
+      if (this.isFullscreen) {
+        postNative({ type: 'toggleFullscreen' });
+        return true;
+      }
+      if (this.player?.isTransitioning()) {
+        this.openSeq++;
+        this.destroyPlayer();
+        this.screen = 'home';
+        this.render();
+        return true;
+      }
+      this.screen = 'home';
+      this.render();
+      this.showMiniPlayer();
+      return true;
+    }
+    if (this.screen === 'home' && this.nav !== 'courses') {
+      this.nav = 'courses';
+      this.searchQuery = '';
+      this.render();
+      return true;
+    }
+    return false;
   }
 
   private openSettingsView(): void {
@@ -2819,9 +2908,34 @@ export class FeitianApp {
     });
   }
 
+  private ensureOfflineCacheDirLoaded(): void {
+    if (this.isDemo || !this.user || this.offlineCacheDirLoaded || this.offlineCacheDirLoading) return;
+    const session = this.sessionSeq;
+    this.offlineCacheDirLoading = true;
+    void getOfflineCacheDir()
+      .then((info) => {
+        if (session !== this.sessionSeq) return;
+        this.offlineCacheDir = info;
+        this.offlineCacheDirLoaded = true;
+        if (this.screen === 'home' && this.nav === 'settings') {
+          const homeSlot = this.homeLayer.querySelector<HTMLElement>('#homeSlot');
+          if (homeSlot) renderSettingsView(homeSlot, this.buildSettingsProps());
+        }
+      })
+      .catch(() => {
+        // Keep fallback copy silently
+      })
+      .finally(() => {
+        if (session === this.sessionSeq) {
+          this.offlineCacheDirLoading = false;
+        }
+      });
+  }
+
   private buildSettingsProps(): SettingsViewProps {
     const session = this.sessionSeq;
     this.ensureAllTermsCatalogForSettings();
+    this.ensureOfflineCacheDirLoaded();
     const doneOffline = this.offlineRecords.filter((r) => r.status === 'done');
     const offlineBytes = doneOffline.reduce((acc, r) => acc + (r.totalBytes || r.receivedBytes || 0), 0);
     return {
@@ -2834,6 +2948,7 @@ export class FeitianApp {
       offlineCount: doneOffline.length,
       offlineBytes,
       notesCount: this.allNotes.length,
+      offlineCacheDir: this.offlineCacheDir,
       onSetTheme: (mode) => {
         this.setTheme(mode);
         if (this.screen === 'home' && this.nav === 'settings') {
@@ -2893,6 +3008,63 @@ export class FeitianApp {
         this.nav = 'offline';
         this.searchQuery = '';
         this.render();
+      },
+      onPickOfflineCacheDir: () => {
+        if (this.isDemo) {
+          this.toast('演示模式：登录后即可自定义缓存目录', 'warn');
+          return;
+        }
+        void pickOfflineCacheDir()
+          .then((info) => {
+            if (session !== this.sessionSeq) return;
+            if (info.cancelled) return;
+            this.offlineCacheDir = info;
+            this.offlineCacheDirLoaded = true;
+            if (this.screen === 'home' && this.nav === 'settings') {
+              const homeSlot = this.homeLayer.querySelector<HTMLElement>('#homeSlot');
+              if (homeSlot) renderSettingsView(homeSlot, this.buildSettingsProps());
+            }
+            this.toast('已更新离线视频缓存目录');
+          })
+          .catch((err) => {
+            if (session !== this.sessionSeq) return;
+            logDiag('error', 'cache-dir', err instanceof Error ? err.message : 'pick failed');
+            this.toast(err instanceof Error ? err.message : '更改缓存目录失败', 'error');
+          });
+      },
+      onResetOfflineCacheDir: () => {
+        if (this.isDemo) return;
+        void resetOfflineCacheDir()
+          .then((info) => {
+            if (session !== this.sessionSeq) return;
+            this.offlineCacheDir = info;
+            this.offlineCacheDirLoaded = true;
+            if (this.screen === 'home' && this.nav === 'settings') {
+              const homeSlot = this.homeLayer.querySelector<HTMLElement>('#homeSlot');
+              if (homeSlot) renderSettingsView(homeSlot, this.buildSettingsProps());
+            }
+            this.toast('已恢复默认缓存目录');
+          })
+          .catch((err) => {
+            if (session !== this.sessionSeq) return;
+            logDiag('error', 'cache-dir', err instanceof Error ? err.message : 'reset failed');
+            this.toast(err instanceof Error ? err.message : '恢复默认目录失败', 'error');
+          });
+      },
+      onExportDiagnostics: () => {
+        void exportDiagnosticLogs({
+          theme: themeController.getMode(),
+          screen: `${this.screen}:${this.nav}`,
+          isDemo: this.isDemo,
+          offlineCount: doneOffline.length,
+        })
+          .then((res) => {
+            if (res.cancelled) return;
+            this.toast(res.saved ? '已导出脱敏诊断日志' : '导出诊断日志失败', res.saved ? 'ok' : 'warn');
+          })
+          .catch((err) => {
+            this.toast(err instanceof Error ? err.message : '导出诊断日志失败', 'error');
+          });
       },
       onOpenOnboarding: () => this.openOnboarding(),
       onRelogin: () => postNative({ type: 'openLogin' }),

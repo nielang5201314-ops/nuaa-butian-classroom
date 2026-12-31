@@ -2,15 +2,16 @@
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
-APP_VERSION="${APP_VERSION:-1.0}"
+APP_VERSION="${APP_VERSION:-1.2}"
 VOL_NAME="补天云课堂"
 APP_NAME="补天云课堂.app"
 APP_PATH="$ROOT/$APP_NAME"
 BUILD_DIR="$ROOT/build"
-ICON_PATH="$BUILD_DIR/AppIcon.icns"
-STAGE_DIR="$BUILD_DIR/dmg-stage"
-RW_DMG="$BUILD_DIR/dmg-rw.dmg"
-OUT_DMG="$BUILD_DIR/butian-classroom-v${APP_VERSION}-macOS-arm64.dmg"
+CACHE_DIR="$BUILD_DIR/.cache"
+ICON_PATH="$CACHE_DIR/AppIcon.icns"
+STAGE_DIR="$CACHE_DIR/dmg-stage"
+RW_DMG="$CACHE_DIR/dmg-rw.dmg"
+OUT_DMG="$CACHE_DIR/补天云课堂-v${APP_VERSION}-Setup-macOS-arm64.dmg"
 MOUNT_DIR=""
 
 if [ ! -d "$APP_PATH" ] || [ ! -f "$ICON_PATH" ]; then
@@ -30,13 +31,42 @@ trap cleanup EXIT
 echo "[1/5] Generating Retina DMG background (Minimalist Apple Light)..."
 python3 "$ROOT/scripts/generate_dmg_bg.py" --version "$APP_VERSION"
 
+# dmgbuild writes the Finder background alias into .DS_Store reliably on
+# current macOS versions. Keep the older AppleScript path below as a fallback
+# for build machines that do not have dmgbuild installed.
+if command -v dmgbuild >/dev/null 2>&1; then
+  SETTINGS_FILE="$CACHE_DIR/dmg-settings.py"
+  cat > "$SETTINGS_FILE" <<PYSETTINGS
+import os
+root = r"$ROOT"
+files = [os.path.join(root, "$APP_NAME")]
+symlinks = {"Applications": "/Applications"}
+background = os.path.join(root, "build", ".cache", "dmg-bg-2x.png")
+window_rect = ((180, 120), (840, 568))
+show_status_bar = False
+show_tab_view = False
+show_toolbar = False
+show_sidebar = False
+icon_size = 112
+text_size = 13
+icon_locations = {"$APP_NAME": (157, 212), "Applications": (503, 212)}
+PYSETTINGS
+  echo "[2/5] Creating styled DMG with dmgbuild..."
+  dmgbuild -s "$SETTINGS_FILE" "$VOL_NAME" "$OUT_DMG"
+  hdiutil verify "$OUT_DMG"
+  rm -f "$SETTINGS_FILE"
+  echo "✅ Styled DMG ready:"
+  ls -lh "$OUT_DMG"
+  exit 0
+fi
+
 echo "[2/5] Preparing staging folder..."
 hdiutil detach "/Volumes/$VOL_NAME" -quiet 2>/dev/null || true
 rm -rf "$STAGE_DIR" "$RW_DMG"
 mkdir -p "$STAGE_DIR/.background"
 cp -R "$APP_PATH" "$STAGE_DIR/"
 ln -s /Applications "$STAGE_DIR/Applications"
-cp "$BUILD_DIR/dmg-bg.tiff" "$STAGE_DIR/.background/bg.tiff"
+cp "$CACHE_DIR/dmg-bg.tiff" "$STAGE_DIR/.background/bg.tiff"
 cp "$ICON_PATH" "$STAGE_DIR/.VolumeIcon.icns"
 
 echo "[3/5] Creating writable HFS+ disk image..."
@@ -71,7 +101,8 @@ tell application "Finder"
     set arrangement of viewOptions to not arranged
     set icon size of viewOptions to 112
     set text size of viewOptions to 13
-    set background picture of viewOptions to file ".background:bg.tiff"
+    -- Finder resolves this volume-relative file reference when saving the DMG's .DS_Store.
+    set background picture of icon view options of container window to file ".background:bg.tiff"
     set position of item "$APP_NAME" of container window to {157, 212}
     set position of item "Applications" of container window to {503, 212}
     update without registering applications

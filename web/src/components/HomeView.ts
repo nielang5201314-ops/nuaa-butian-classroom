@@ -19,7 +19,7 @@ import {
   type KnowledgeMatchHit,
 } from '../services/knowledgeSearch.ts';
 import { decorateLocalMediaUrl } from '../services/api.ts';
-import { isWindowsPlatform, renderWinControlsHtml } from '../services/theme.ts';
+import { isAndroidPlatform, isWindowsPlatform, renderWinControlsHtml } from '../services/theme.ts';
 import { renderCourseCover } from './covers.ts';
 import { icons } from './icons.ts';
 
@@ -111,7 +111,7 @@ export function renderHomeView(container: HTMLElement, props: HomeViewProps): vo
       <div class="ft-mac-drag-strip h-[26px] shrink-0 mac-drag"></div>
 
       <!-- Interactive Top Bar (A1 single-row frameless header on Windows) -->
-      <header class="${isWindowsPlatform() ? 'h-[48px] pl-6 pr-0' : 'h-[52px] px-6'} shrink-0 flex items-center justify-between gap-4 relative z-20 win-drag">
+      <header class="ft-home-header ft-glass-toolbar ${isWindowsPlatform() ? 'h-[48px] pl-6 pr-0' : 'h-[52px] px-6'} shrink-0 flex items-center justify-between gap-4 relative z-20 win-drag">
         <div class="flex items-center gap-2.5 shrink-0">
           <h1 class="text-[16px] font-semibold text-fg whitespace-nowrap">${sectionTitle}</h1>
           ${
@@ -130,14 +130,14 @@ export function renderHomeView(container: HTMLElement, props: HomeViewProps): vo
         ${
           showSearch
             ? `
-          <div class="win-no-drag relative flex-1 max-w-[440px]">
+          <div class="ft-home-search win-no-drag relative flex-1 max-w-[440px]">
             <span class="absolute left-3.5 top-1/2 -translate-y-1/2 text-fg-subtle pointer-events-none">${icons.search(16)}</span>
             <input
               id="homeSearchInput"
               type="text"
               value="${escapeHtml(props.searchQuery)}"
               placeholder="${props.nav === 'history' ? '搜索观看历史...' : props.nav === 'favorites' ? '搜索收藏的课次、备注...' : props.nav === 'notes' ? '搜索笔记内容、课程或节次...' : '搜索课程、老师或知识点（如：一致收敛）...'}"
-              class="ft-field w-full h-9 pl-10 pr-4 rounded-full bg-surface-container text-[13px] text-fg placeholder:text-fg-subtle border border-transparent focus:bg-surface-high"
+              class="ft-field ft-glass-control w-full h-9 pl-10 pr-4 rounded-full text-[13px] text-fg placeholder:text-fg-subtle focus:bg-surface-high"
             />
           </div>`
             : `<div class="flex-1"></div>`
@@ -153,7 +153,7 @@ export function renderHomeView(container: HTMLElement, props: HomeViewProps): vo
               type="button"
               aria-haspopup="listbox"
               aria-expanded="false"
-              class="inline-flex items-center gap-2 h-9 px-3.5 rounded-full bg-surface-container hover:bg-surface-high transition-colors text-[12px] font-medium text-fg whitespace-nowrap"
+              class="ft-glass-control inline-flex items-center gap-2 h-9 px-3.5 rounded-full hover:bg-surface-high transition-colors text-[12px] font-medium text-fg whitespace-nowrap"
             >
               ${icons.calendar(14)}
               <span id="homeTermLabel">${escapeHtml(activeTermLabel)}</span>
@@ -690,12 +690,12 @@ function renderFavoritesSection(
 
   if (!baseFavLectures.length && !pinnedCourses.length) {
     return `
-      <div class="py-20 text-center rounded-2xl bg-surface-container space-y-2">
+      <div class="min-h-[264px] flex flex-col items-center justify-center px-6 py-10 text-center rounded-2xl bg-surface-container space-y-2">
         <div class="inline-flex items-center justify-center w-12 h-12 rounded-full bg-surface-high text-fg-muted mx-auto mb-1">
           ${icons.star(22, false)}
         </div>
         <div class="text-[14px] font-medium text-fg">${q ? `未找到包含「${escapeHtml(q)}」的收藏` : '还没有收藏的课次'}</div>
-        <p class="text-[12px] text-fg-muted">在播放页点击「收藏本节」可单独收藏某一节课并写备注；在「我的课程」点星标可置顶整门课。</p>
+        <p class="text-[12px] text-fg-muted">在播放页点击「收藏」可单独收藏某一节课并写备注；在「我的课程」点星标可置顶整门课。</p>
       </div>
     `;
   }
@@ -973,7 +973,7 @@ function renderResumeBanner(
   const heading = lecTitle && lecTitle !== course.subjName ? `${course.subjName} · ${lecTitle}` : course.subjName;
 
   return `
-    <section class="rounded-2xl bg-surface-container px-4 py-3.5 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+    <section class="ft-glass-surface rounded-2xl px-4 py-3.5 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
       <div class="flex items-center gap-4 min-w-0">
         <div class="w-[152px] aspect-video rounded-xl overflow-hidden shrink-0 relative bg-surface-high border border-hairline">
           ${renderCourseCover(course.coverSeed, theme, course.subjName, '', true)}
@@ -1096,7 +1096,7 @@ function renderHistorySection(
 
   if (!list.length) {
     return `
-      <div class="py-20 text-center rounded-2xl bg-surface-container space-y-2">
+      <div class="min-h-[264px] flex flex-col items-center justify-center px-6 py-10 text-center rounded-2xl bg-surface-container space-y-2">
         <div class="inline-flex items-center justify-center w-12 h-12 rounded-full bg-surface-high text-fg-muted mx-auto mb-1">
           ${icons.clock(22)}
         </div>
@@ -1217,12 +1217,12 @@ function renderNotesSection(props: HomeViewProps): string {
 
   if (!baseList.length) {
     return `
-      <div class="py-20 text-center rounded-2xl bg-surface-container space-y-2">
+      <div class="min-h-[264px] flex flex-col items-center justify-center px-6 py-10 text-center rounded-2xl bg-surface-container space-y-2">
         <div class="inline-flex items-center justify-center w-12 h-12 rounded-full bg-surface-high text-fg-muted mx-auto mb-1">
           ${icons.fileText(22)}
         </div>
         <div class="text-[14px] font-medium text-fg">${q ? `未找到包含「${escapeHtml(q)}」的笔记` : '还没有保存任何课堂笔记'}</div>
-        <p class="text-[12px] text-fg-muted">在播放页点击「截图」或在右侧记一条笔记，这里会自动汇总全部课程的笔记方便复习整理。</p>
+        <p class="text-[12px] text-fg-muted">在播放页点击「截图」或${isAndroidPlatform() ? '在笔记面板' : '在右侧'}记一条笔记，这里会自动汇总全部课程的笔记方便复习整理。</p>
       </div>
     `;
   }
@@ -1331,20 +1331,24 @@ function renderNotesSection(props: HomeViewProps): string {
 }
 
 function renderOfflineSection(records: OfflineRecord[]): string {
+  const isAndroid = isAndroidPlatform();
+  const offlineHelp = isAndroid
+    ? '在任意课程播放页的「课次目录」中点按「下载」，可选择 PPT、教师画面或双路视频与清晰度。'
+    : '在任意课程播放页右侧「课次目录」点击「下载」，可选「仅 PPT / 教师 / 双屏」与清晰度（原画 / 720P / 540P / 480P）。';
   if (!records.length) {
     return `
-      <div class="py-20 text-center rounded-2xl bg-surface-container space-y-3">
+      <div class="min-h-[264px] flex flex-col items-center justify-center px-6 py-10 text-center rounded-2xl bg-surface-container space-y-2">
         <div class="inline-flex items-center justify-center w-12 h-12 rounded-full bg-surface-high text-fg-muted mx-auto mb-1">
           ${icons.download(22)}
         </div>
         <div class="text-[14px] font-medium text-fg">还没有离线缓存的回放</div>
-        <p class="text-[12px] text-fg-muted">在任意课程播放页点击「离线缓存」，可选「仅 PPT / 教师 / 双屏」与清晰度（原画 / 720P / 540P / 480P）。</p>
-        <div class="pt-1">
+        <p class="text-[12px] text-fg-muted">${offlineHelp}</p>
+        ${!isAndroid ? `<div class="pt-1.5">
           <button type="button" data-offline-open-dir class="ft-press inline-flex items-center gap-1.5 px-4 py-1.5 rounded-full text-[12px] font-medium bg-surface-high text-fg hover:bg-surface-highest">
             ${icons.folder(14)}
             <span>打开缓存文件夹</span>
           </button>
-        </div>
+        </div>` : ''}
       </div>
     `;
   }
@@ -1353,10 +1357,10 @@ function renderOfflineSection(records: OfflineRecord[]): string {
     <div class="space-y-3">
       <div class="flex items-center justify-between gap-2">
         <div class="text-[12px] text-fg-subtle">共 ${records.length} 节本地缓存视频</div>
-        <button type="button" data-offline-open-dir class="ft-press inline-flex items-center gap-1.5 px-3 py-1 rounded-full text-[12px] font-medium bg-surface-container text-fg-muted hover:text-fg hover:bg-surface-high">
+        ${!isAndroid ? `<button type="button" data-offline-open-dir class="ft-press inline-flex items-center gap-1.5 px-3 py-1 rounded-full text-[12px] font-medium bg-surface-container text-fg-muted hover:text-fg hover:bg-surface-high">
           ${icons.folder(14)}
           <span>打开缓存文件夹</span>
-        </button>
+        </button>` : ''}
       </div>
       <div class="space-y-2.5">
         ${records
@@ -1394,7 +1398,7 @@ function renderOfflineSection(records: OfflineRecord[]): string {
                   ${
                     r.status === 'done'
                       ? `<button type="button" data-offline-play="${escapeHtml(r.courId)}" class="ft-press px-4 py-1.5 rounded-full bg-primary text-primary-fg text-[12px] font-medium hover:opacity-90">播放</button>
-                         <button type="button" data-offline-reveal="${escapeHtml(r.fileName)}" class="p-2 rounded-full text-fg-muted hover:text-fg hover:bg-surface-high transition-colors" title="在访达中显示视频文件">${icons.folder(15)}</button>`
+                         <button type="button" data-offline-reveal="${escapeHtml(r.fileName)}" class="p-2 rounded-full text-fg-muted hover:text-fg hover:bg-surface-high transition-colors" title="${isAndroid ? '分享视频文件' : '在访达中显示视频文件'}">${icons.folder(15)}</button>`
                       : r.status === 'downloading' && (!r.stage || r.stage === '下载中')
                         ? `<button type="button" data-offline-pause="${escapeHtml(r.courId)}" class="ft-press inline-flex items-center gap-1 px-3 py-1.5 rounded-full bg-surface-high text-fg text-[12px] font-medium hover:bg-surface-highest">${icons.pause(12)}<span>暂停</span></button>`
                         : r.status === 'paused'

@@ -15,9 +15,25 @@ declare global {
         postMessage: (msg: unknown) => void;
       };
     };
+    AndroidNative?: {
+      postMessage: (msg: string) => void;
+    };
     __feitianAuthUpdated?: () => void;
     __feitianNativeEvent?: (event: { type: string; payload?: unknown }) => void;
+    __feitianHandleBack?: () => boolean;
   }
+}
+
+export function isAndroidPlatform(): boolean {
+  if (typeof window === 'undefined') return false;
+  if (window.AndroidNative?.postMessage) return true;
+  if (typeof document !== 'undefined' && document.documentElement.classList.contains('platform-android')) {
+    return true;
+  }
+  if (typeof navigator !== 'undefined' && /Android/i.test(navigator.userAgent)) {
+    return true;
+  }
+  return false;
 }
 
 export function isWindowsPlatform(): boolean {
@@ -38,11 +54,14 @@ export function modKeyLabel(key: string): string {
 
 if (typeof document !== 'undefined') {
   document.documentElement.classList.toggle('platform-win', isWindowsPlatform());
+  document.documentElement.classList.toggle('platform-android', isAndroidPlatform());
 }
 
 export function isNativeHost(): boolean {
   return Boolean(
-    window.webkit?.messageHandlers?.native?.postMessage || window.chrome?.webview?.postMessage
+    window.webkit?.messageHandlers?.native?.postMessage ||
+      window.chrome?.webview?.postMessage ||
+      window.AndroidNative?.postMessage
   );
 }
 
@@ -55,6 +74,8 @@ export function postNative(payload: Record<string, unknown>): void {
       window.webkit.messageHandlers.native.postMessage(payload);
     } else if (window.chrome?.webview?.postMessage) {
       window.chrome.webview.postMessage(payload);
+    } else if (window.AndroidNative?.postMessage) {
+      window.AndroidNative.postMessage(JSON.stringify(payload));
     }
   } catch {
     // Ignore when running inside a standard browser

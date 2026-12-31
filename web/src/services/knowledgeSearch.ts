@@ -337,7 +337,8 @@ export function computeIndexStats(
   if (teclId) {
     const course = courses.find((c) => c.teclId === teclId);
     const t = tallyLectures(indices[teclId]);
-    const totalLectures = Math.max(t.complete + t.partial + t.failed, course?.courTimes || 0);
+    const expectedLectures = course?.hasAiTranscript === false ? 0 : (course?.courTimes || 0);
+    const totalLectures = Math.max(t.complete + t.partial + t.failed, expectedLectures);
     return {
       indexedLectures: t.complete,
       totalLectures,
@@ -366,7 +367,8 @@ export function computeIndexStats(
     emptyLectures += t.empty;
     partialLectures += t.partial;
     failedLectures += t.failed;
-    totalLectures += Math.max(t.complete + t.partial + t.failed, c.courTimes || 0);
+    const expectedLectures = c.hasAiTranscript === false ? 0 : (c.courTimes || 0);
+    totalLectures += Math.max(t.complete + t.partial + t.failed, expectedLectures);
     if (t.complete > 0) indexedCourses++;
   }
 

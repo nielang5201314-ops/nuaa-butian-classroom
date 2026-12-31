@@ -20,7 +20,8 @@ import type {
   WatchProgressEntry,
 } from '../types/api.ts';
 import type { CourseKnowledgeIndex } from './knowledgeSearch.ts';
-import { isNativeHost } from './theme.ts';
+import { buildClientDiagnosticsPayload, clearClientDiagnosticLogs, logDiag, redactDiagnosticText } from './diagnostics.ts';
+import { isNativeHost, postNative } from './theme.ts';
 import { classifyStreamRole, formatLectureTitle, getTermLabel, hashString } from '../utils/format.ts';
 
 let cachedMediaHost = 'https://vodserver.nuaa.edu.cn';
@@ -221,7 +222,12 @@ function localFetch(url: string, init: RequestInit, expectedAccountId?: string |
   return fetch(url, { ...init, headers });
 }
 
-async function fetchJson<T>(url: string, init?: RequestInit, expectedAccountId?: string | null): Promise<T> {
+async function fetchJson<T>(
+  url: string,
+  init?: RequestInit,
+  expectedAccountId?: string | null,
+  opts?: { diagnosticLevel?: 'warn' | 'error' | 'none' }
+): Promise<T> {
   const isLocal = url.startsWith('/local/');
   const needsLocalToken = isLocal || url.startsWith('/api/') || url === '/api' || url.startsWith('/media');
   let res: Response;
@@ -284,8 +290,14 @@ async function fetchJson<T>(url: string, init?: RequestInit, expectedAccountId?:
       // ignore
     }
     if (isLocal) {
+      const detail = redactDiagnosticText(txt).replace(/\s+/g, ' ').trim().slice(0, 240);
+      const level = opts?.diagnosticLevel ?? (res.status >= 500 ? 'error' : 'warn');
+      if (level !== 'none') logDiag(level, 'local-api', `${url.split('?')[0]} -> HTTP ${res.status} (${code || 'unknown'})${detail ? ` body=${detail}` : ''}`);
       throw new LocalStorageError(msg, res.status, code);
     }
+    const detail = redactDiagnosticText(txt).replace(/\s+/g, ' ').trim().slice(0, 240);
+    const level = opts?.diagnosticLevel ?? (res.status >= 500 ? 'error' : 'warn');
+    if (level !== 'none') logDiag(level, 'api', `${url.split('?')[0]} -> HTTP ${res.status}${detail ? ` body=${detail}` : ''}`);
     throw new Error(msg);
   }
 
@@ -454,8 +466,8 @@ export async function getRecentWatchRecords(): Promise<WatchProgressEntry[]> {
   try {
     const raw = await fetchJson<unknown>('/api/v1/list/recentWatchRecord', {
       method: 'POST',
-      body: JSON.stringify({ pageNum: 1, pageSize: 30 }),
-    });
+      body: JSON.stringify({ page: { pageIndex: 1, pageSize: 30 } }),
+    }, undefined, { diagnosticLevel: 'warn' });
     const d = unwrapPayload<{ list?: Array<Record<string, unknown>> }>(raw);
     const list = Array.isArray(d?.list) ? d.list : [];
     const results: WatchProgressEntry[] = [];
@@ -682,6 +694,89 @@ export async function fetchTranscriptDataResult(courId: string): Promise<ApiResu
 export async function getTranscriptData(courId: string): Promise<TranscriptData> {
   const res = await fetchTranscriptDataResult(courId);
   return res.data;
+}
+
+export interface ImportedTranscript {
+  data: TranscriptData;
+  name: string;
+  updatedAt: number;
+}
+
+// v2 starts after timestamp-only imports were introduced. Legacy entries may
+// contain synthetic three-second timings from the old plain-text fallback.
+const IMPORTED_SUBTITLE_STORAGE_KEY = 'feitian_custom_subtitles_v2';
+
+function normalizeImportedTranscriptLines(raw: unknown): TranscriptLine[] {
+  if (!Array.isArray(raw)) return [];
+  return raw
+    .map((line): TranscriptLine | null => {
+      if (!line || typeof line !== 'object') return null;
+      const candidate = line as Partial<TranscriptLine>;
+      const timeSec = typeof candidate.timeSec === 'number' ? candidate.timeSec : NaN;
+      const rawBgMs = typeof candidate.bgMs === 'number' ? candidate.bgMs : timeSec * 1000;
+      const edMs = typeof candidate.edMs === 'number' ? candidate.edMs : rawBgMs + 3000;
+      const text = typeof candidate.text === 'string' ? candidate.text.trim() : '';
+      if (!text || !Number.isFinite(timeSec) || timeSec < 0 || !Number.isFinite(rawBgMs) || rawBgMs < 0 || !Number.isFinite(edMs)) return null;
+      const startMs = Math.max(0, Math.round(timeSec * 1000));
+      const endMs = Math.max(startMs + 250, Math.round(edMs));
+      return { bgMs: startMs, edMs: endMs, timeSec: startMs / 1000, text };
+    })
+    .filter((line): line is TranscriptLine => Boolean(line))
+    .sort((a, b) => a.timeSec - b.timeSec);
+}
+
+function readImportedSubtitleStore(): Record<string, ImportedTranscript> {
+  if (typeof localStorage === 'undefined') return {};
+  try {
+    const raw = localStorage.getItem(IMPORTED_SUBTITLE_STORAGE_KEY);
+    const parsed = raw ? JSON.parse(raw) : {};
+    return parsed && typeof parsed === 'object' ? parsed as Record<string, ImportedTranscript> : {};
+  } catch {
+    return {};
+  }
+}
+
+export function loadImportedTranscript(courId: string): ImportedTranscript | null {
+  const entry = readImportedSubtitleStore()[courId];
+  if (!entry || !entry.data || !Array.isArray(entry.data.paragraphs)) return null;
+  const paragraphs = normalizeImportedTranscriptLines(entry.data.paragraphs);
+  if (paragraphs.length === 0) return null;
+  const cues = normalizeImportedTranscriptLines(entry.data.cues);
+  return {
+    data: { paragraphs, cues: cues.length > 0 ? cues : paragraphs },
+    name: typeof entry.name === 'string' && entry.name.trim() ? entry.name : '自定义字幕',
+    updatedAt: Number.isFinite(Number(entry.updatedAt)) ? Number(entry.updatedAt) : 0,
+  };
+}
+
+export function saveImportedTranscript(courId: string, data: TranscriptData, name: string): boolean {
+  const paragraphs = normalizeImportedTranscriptLines(data.paragraphs);
+  const cues = normalizeImportedTranscriptLines(data.cues);
+  if (!courId || paragraphs.length === 0 || typeof localStorage === 'undefined') return false;
+  try {
+    const store = readImportedSubtitleStore();
+    store[courId] = {
+      data: { paragraphs, cues: cues.length > 0 ? cues : paragraphs },
+      name: name || '自定义字幕',
+      updatedAt: Date.now(),
+    };
+    localStorage.setItem(IMPORTED_SUBTITLE_STORAGE_KEY, JSON.stringify(store));
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+export function clearImportedTranscript(courId: string): boolean {
+  if (typeof localStorage === 'undefined') return false;
+  try {
+    const store = readImportedSubtitleStore();
+    delete store[courId];
+    localStorage.setItem(IMPORTED_SUBTITLE_STORAGE_KEY, JSON.stringify(store));
+    return true;
+  } catch {
+    return false;
+  }
 }
 
 export async function getTranscript(courId: string): Promise<TranscriptLine[]> {
@@ -1377,6 +1472,67 @@ export async function exportTextFile(
   return true;
 }
 
+export interface OfflineCacheDirInfo {
+  customDir: string | null;
+  effectiveDir: string;
+  defaultDir: string;
+  isCustom: boolean;
+  changed?: boolean;
+  cancelled?: boolean;
+}
+
+export async function getOfflineCacheDir(): Promise<OfflineCacheDirInfo> {
+  return await fetchJson<OfflineCacheDirInfo>('/local/offline/cache-dir');
+}
+
+export async function pickOfflineCacheDir(): Promise<OfflineCacheDirInfo> {
+  return await fetchJson<OfflineCacheDirInfo>('/local/offline/cache-dir/pick', {
+    method: 'POST',
+    body: JSON.stringify({}),
+  });
+}
+
+export async function resetOfflineCacheDir(): Promise<OfflineCacheDirInfo> {
+  return await fetchJson<OfflineCacheDirInfo>('/local/offline/cache-dir/reset', {
+    method: 'POST',
+    body: JSON.stringify({}),
+  });
+}
+
+export async function exportDiagnosticLogs(extraMeta?: {
+  theme?: string;
+  screen?: string;
+  isDemo?: boolean;
+  offlineCount?: number;
+}): Promise<{ saved: boolean; cancelled?: boolean }> {
+  const payload = buildClientDiagnosticsPayload(extraMeta);
+  if (!isNativeHost()) {
+    const content = `${payload.clientSummary}\n\n----- 前端诊断日志 -----\n${payload.clientLogs || '(无)'}\n`;
+    const blob = new Blob([content], { type: 'text/plain;charset=utf-8' });
+    const a = document.createElement('a');
+    a.href = URL.createObjectURL(blob);
+    a.download = `补天云课堂-诊断日志-${new Date().toISOString().slice(0, 19).replace(/[:T]/g, '')}.log`;
+    a.click();
+    setTimeout(() => URL.revokeObjectURL(a.href), 1000);
+    return { saved: true, cancelled: false };
+  }
+  return await fetchJson<{ saved: boolean; cancelled?: boolean }>('/local/diagnostics/export', {
+    method: 'POST',
+    body: JSON.stringify(payload),
+  }, null);
+}
+
+export async function clearDiagnosticLogs(): Promise<boolean> {
+  clearClientDiagnosticLogs();
+  if (!isNativeHost()) return true;
+  try {
+    await fetchJson<{ ok: boolean }>('/local/diagnostics', { method: 'DELETE' }, null);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 export async function openOfflineFolder(fileName?: string): Promise<boolean> {
   try {
     const res = await localFetch('/local/offline/open-folder', {
@@ -1552,6 +1708,7 @@ export async function startOfflineDownload(
     },
     expectedAccountId
   );
+  postNative({ type: 'offlineDownloadStarted' });
   return res.record;
 }
 

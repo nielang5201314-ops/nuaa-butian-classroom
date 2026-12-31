@@ -191,6 +191,7 @@ final class LocalServer {
         case .ok(let req):
             request = req
         case .payloadTooLarge:
+            StorageManager.shared.appendDiagnosticLog(level: "WARN", category: "http", message: "Rejected oversized request body (>32MB)")
             sendJSON(fd: fd, status: 413, obj: ["error": "请求体超过 32 MB 上限", "errorCode": "payload_too_large"])
             return
         case .failed:
@@ -268,11 +269,13 @@ final class LocalServer {
         _ = sem.wait(timeout: .now() + 30)
 
         if let err = outErr {
+            StorageManager.shared.appendDiagnosticLog(level: "ERROR", category: "api-proxy", message: "\(method) \(path) failed: \(err.localizedDescription)")
             sendJSON(fd: fd, status: 502, obj: ["error": err.localizedDescription])
             return
         }
 
         guard let http = outResp else {
+            StorageManager.shared.appendDiagnosticLog(level: "ERROR", category: "api-proxy", message: "\(method) \(path) returned no response")
             sendJSON(fd: fd, status: 502, obj: ["error": "no response"])
             return
         }
@@ -516,6 +519,47 @@ final class LocalServer {
                 title: title
             )
             sendJSON(fd: fd, status: 200, obj: ["savedCount": savedCount])
+            return
+        }
+
+        if path == "/local/diagnostics/log" && method == "POST" {
+            if let obj = (try? JSONSerialization.jsonObject(with: body)) as? [String: Any] {
+                let level = (obj["level"] as? String) ?? "INFO"
+                let category = (obj["category"] as? String) ?? "web"
+                let message = (obj["message"] as? String) ?? ""
+                if !message.isEmpty {
+                    StorageManager.shared.appendDiagnosticLog(level: level, category: category, message: message)
+                }
+            }
+            sendJSON(fd: fd, status: 200, obj: ["ok": true])
+            return
+        }
+
+        if path == "/local/diagnostics/export" && method == "POST" {
+            let obj = (try? JSONSerialization.jsonObject(with: body)) as? [String: Any]
+            let clientSummary = (obj?["clientSummary"] as? String) ?? ""
+            let clientLogs = (obj?["clientLogs"] as? String) ?? ""
+            sendStorageResult(fd: fd, StorageManager.shared.exportDiagnosticsWithPanel(clientSummary: clientSummary, clientLogs: clientLogs))
+            return
+        }
+
+        if path == "/local/diagnostics" && method == "DELETE" {
+            sendStorageResult(fd: fd, StorageManager.shared.clearDiagnosticLogs())
+            return
+        }
+
+        if path == "/local/offline/cache-dir" && method == "GET" {
+            sendStorageResult(fd: fd, StorageManager.shared.getOfflineCacheDirInfo(expectedUserId: expectedAccount, expectedSessionId: expectedSession))
+            return
+        }
+
+        if path == "/local/offline/cache-dir/pick" && method == "POST" {
+            sendStorageResult(fd: fd, StorageManager.shared.pickCustomOfflineCacheDir(expectedUserId: expectedAccount, expectedSessionId: expectedSession))
+            return
+        }
+
+        if path == "/local/offline/cache-dir/reset" && method == "POST" {
+            sendStorageResult(fd: fd, StorageManager.shared.setCustomOfflineCacheDir(path: nil, expectedUserId: expectedAccount, expectedSessionId: expectedSession))
             return
         }
 

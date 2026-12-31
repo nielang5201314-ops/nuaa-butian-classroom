@@ -115,16 +115,16 @@
 
 | 平台 | 架构 / 形态 | 安装包 | 状态 |
 | :--- | :--- | :--- | :--- |
-| **macOS 14+** | Apple Silicon (M 系列) | [`butian-classroom-v1.0-macOS-arm64.dmg`](https://github.com/nielang5201314-ops/nuaa-butian-classroom/releases/download/v1.0/butian-classroom-v1.0-macOS-arm64.dmg) | ✅ 推荐（双击后拖入 `Applications`） |
-| **Windows 10/11** | x64 安装版 | [`butian-classroom-v1.0-Setup-win64.exe`](https://github.com/nielang5201314-ops/nuaa-butian-classroom/releases/download/v1.0/butian-classroom-v1.0-Setup-win64.exe) | ✅ 推荐（无需管理员权限） |
-| **Windows 10/11** | x64 便携版 | [`butian-classroom-v1.0-Portable-win64.zip`](https://github.com/nielang5201314-ops/nuaa-butian-classroom/releases/download/v1.0/butian-classroom-v1.0-Portable-win64.zip) | 免安装，解压即用 |
+| **macOS 14+** | Apple Silicon (M 系列) | [`补天云课堂-v1.2-Setup-macOS-arm64.dmg`](https://github.com/nielang5201314-ops/nuaa-butian-classroom/releases/download/v1.2/%E8%A1%A5%E5%A4%A9%E4%BA%91%E8%AF%BE%E5%A0%82-v1.2-Setup-macOS-arm64.dmg) | ✅ 推荐（双击后拖入 `Applications`） |
+| **Windows 10/11** | x64 安装版 | [`补天云课堂-v1.2-Setup-win64.exe`](https://github.com/nielang5201314-ops/nuaa-butian-classroom/releases/download/v1.2/%E8%A1%A5%E5%A4%A9%E4%BA%91%E8%AF%BE%E5%A0%82-v1.2-Setup-win64.exe) | ✅ 推荐（无需管理员权限） |
+| **Windows 10/11** | x64 便携版 | [`补天云课堂-v1.2-Portable-win64.zip`](https://github.com/nielang5201314-ops/nuaa-butian-classroom/releases/download/v1.2/%E8%A1%A5%E5%A4%A9%E4%BA%91%E8%AF%BE%E5%A0%82-v1.2-Portable-win64.zip) | 免安装，解压即用 |
 | **Android** | 手机端 | — | 🚧 开发中 |
 
 > [!TIP]
 > GitHub 访问不便的同学也可加入 **交流反馈 QQ 群：`1129661057`**，在群文件直接下载安装包并反馈问题。
 
 ### macOS 快速上手
-1. 下载 `butian-classroom-v1.0-macOS-arm64.dmg` 并双击打开。
+1. 下载 `补天云课堂-v1.2-Setup-macOS-arm64.dmg` 并双击打开。
 2. 将窗口中的 **`补天云课堂.app`** 拖入旁边的 **`Applications`**（应用程序）文件夹，即可在启动台打开。
 3. 点击 **「南航统一身份认证登录」** 完成登录；在校外或想先体验界面，可直接点击 **「先进入演示模式体验界面」**。
 
@@ -135,7 +135,7 @@
 > ```
 
 ### Windows 快速上手
-1. 下载并运行 **`butian-classroom-v1.0-Setup-win64.exe`**（默认安装到当前用户目录，无需管理员权限）；免安装可解压 **`butian-classroom-v1.0-Portable-win64.zip`** 后直接运行 `补天云课堂.exe`。
+1. 下载并运行 **`补天云课堂-v1.2-Setup-win64.exe`**（默认安装到当前用户目录，无需管理员权限）；免安装可解压 **`补天云课堂-v1.2-Portable-win64.zip`** 后直接运行 `补天云课堂.exe`。
 2. 首次运行若出现 SmartScreen 提示（因个人开源软件未购买商业签名证书），点击 **「更多信息 → 仍要运行」** 即可。
 3. 应用依赖系统自带的 **Microsoft Edge WebView2** 运行时（Win10/Win11 默认已安装）；若极少数精简系统缺失，安装器和软件会自动弹出微软官方下载引导。
 
@@ -185,7 +185,7 @@
 <details>
 <summary><b>支持 Intel 芯片 Mac 或 Windows 吗？</b></summary>
 <br />
-当前 Release v1.0 已同时提供 **Apple Silicon（macOS 14+）`.dmg` 安装包** 与 **Windows 10/11 x64 安装版 `.exe` / 便携版 `.zip`**；Intel Mac 可参照下方构建说明在本地调整编译目标后自行构建。
+当前 Release v1.2 已同时提供 **Apple Silicon（macOS 14+）`.dmg` 安装包** 与 **Windows 10/11 x64 安装版 `.exe` / 便携版 `.zip`**；Intel Mac 可参照下方构建说明在本地调整编译目标后自行构建。
 </details>
 
 <details>

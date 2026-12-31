@@ -376,6 +376,17 @@ describe('P2-04 knowledge index status & retry tracking', () => {
     expect(scopedStats.totalLectures).toBe(18);
   });
 
+  it('does not count courses without AI transcripts in the index denominator', () => {
+    const course: CourseItem = {
+      teclId: 'no-ai', latestCourId: 'l1', subjName: '无 AI 课程', teacNames: '老师', clroName: '', acteId: 't1',
+      courTimes: 12, courPlayCount: 0, hasAiTranscript: false, hasPptSlice: false, coverSeed: 1, updateTime: '',
+      watchedLectures: 0, lastProgressSec: 0, lastDurationSec: 0, lastLectureTitle: '', lastCourId: '',
+    };
+    const stats = computeIndexStats([course], {});
+    expect(stats.indexedLectures).toBe(0);
+    expect(stats.totalLectures).toBe(0);
+  });
+
   it('reports network failure and 401 distinctly from empty AI results', async () => {
     g.fetch = vi.fn(async (url: string | URL | Request) => {
       const s = String(url);
