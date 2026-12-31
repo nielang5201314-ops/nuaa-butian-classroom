@@ -10,6 +10,7 @@
 #include "WebView2.h"
 #include "LocalServer.h"
 #include "LoginWindow.h"
+#include "UpdateManager.h"
 
 namespace ft {
 
@@ -41,6 +42,8 @@ private:
     void toggleFullscreen();
     bool printHtmlToPdfSync(const std::wstring& html, const std::wstring& destPdf);
     void execScript(const std::wstring& js);
+    void checkForUpdates(bool manual);
+    void offerUpdate(const UpdateInfo& info);
 
     std::wstring startQuery_;
     HWND hwnd_ = nullptr;

@@ -22,6 +22,11 @@ echo "[3/5] Preparing app bundle layout..."
 rm -rf "$APP_DIR" "$LEGACY_APP" "$LEGACY_APP_2"
 mkdir -p "$APP_DIR/Contents/MacOS" "$RES_DIR/web"
 cp "$ROOT/macos/Info.plist" "$APP_DIR/Contents/Info.plist"
+# Set the public Gitee manifest URL at build time when provided. Keeping this
+# configurable lets the same source build test, staging, and production feeds.
+if [[ -n "${FEITIAN_UPDATE_MANIFEST_URL:-}" ]]; then
+  /usr/libexec/PlistBuddy -c "Set :FeitianUpdateManifestURL ${FEITIAN_UPDATE_MANIFEST_URL}" "$APP_DIR/Contents/Info.plist"
+fi
 cp "$CACHE_DIR/AppIcon.icns" "$RES_DIR/AppIcon.icns"
 cp -R "$ROOT/web/dist/." "$RES_DIR/web/"
 
@@ -36,6 +41,7 @@ swiftc \
   "$ROOT/macos/Sources/StorageManager.swift" \
   "$ROOT/macos/Sources/LocalServer.swift" \
   "$ROOT/macos/Sources/LoginSheet.swift" \
+  "$ROOT/macos/Sources/UpdateManager.swift" \
   "$ROOT/macos/Sources/AppDelegate.swift" \
   "$ROOT/macos/Sources/main.swift" \
   -o "$MACOS_BIN"

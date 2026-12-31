@@ -1,0 +1,273 @@
+name: Build and publish Gitee file repository
+
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: 'Release tag, for example v1.2.1'
+        required: true
+        default: 'v1.2.1'
+
+permissions:
+  contents: read
+
+env:
+  RELEASE_REPO: ${{ vars.RELEASE_REPO || 'nielang5201314-ops/nuaa-butian-classroom-releases' }}
+  GITEE_OWNER: ${{ vars.GITEE_OWNER || 'liucheng270' }}
+  GITEE_REPO: ${{ vars.GITEE_REPO || 'nuaa-butian-classroom-releases' }}
+  MANIFEST_URL: https://gitee.com/${{ vars.GITEE_OWNER || 'liucheng270' }}/${{ vars.GITEE_REPO || 'nuaa-butian-classroom-releases' }}/raw/main/update.json
+
+jobs:
+  build-windows:
+    runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.meta.outputs.version }}
+      tag: ${{ steps.meta.outputs.tag }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+      - id: meta
+        shell: bash
+        run: |
+          if [[ "$GITHUB_EVENT_NAME" == "workflow_dispatch" ]]; then
+            tag="${{ inputs.tag }}"
+          else
+            tag="$GITHUB_REF_NAME"
+          fi
+          [[ "$tag" == v* ]] || { echo "Tag must start with v" >&2; exit 1; }
+          echo "tag=$tag" >> "$GITHUB_OUTPUT"
+          version="$(printf '%s' "$tag" | sed 's/^v//')"
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+      - name: Set web release version
+        env:
+          VERSION: ${{ steps.meta.outputs.version }}
+        run: |
+          sed -i -E "s/^export const APP_VERSION = .*/export const APP_VERSION = '$VERSION';/" web/src/version.ts
+          sed -i -E "s/^export const APP_VERSION_SEMVER = .*/export const APP_VERSION_SEMVER = '$VERSION';/" web/src/version.ts
+          sed -i -E "s/^export const APP_CHANNEL = .*/export const APP_CHANNEL = 'stable';/" web/src/version.ts
+      - name: Install Windows build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y g++-mingw-w64-x86-64 nsis unzip curl python3
+      - name: Install web dependencies and test
+        working-directory: web
+        run: |
+          npm ci
+          npm run typecheck
+          npm test
+      - name: Build Windows installer
+        env:
+          VERSION: ${{ steps.meta.outputs.version }}
+          FEITIAN_UPDATE_MANIFEST_URL: ${{ env.MANIFEST_URL }}
+          FEITIAN_CURRENT_APP_VERSION: ${{ steps.meta.outputs.version }}
+        run: |
+          sed -i -E "s/^APP_VERSION=\"[^\"]*\"/APP_VERSION=\"$VERSION\"/" scripts/build_windows.sh
+          sed -i -E "s/^!define APP_VERSION \"[^\"]*\"/!define APP_VERSION \"$VERSION\"/" windows/installer.nsi
+          chmod +x scripts/fetch_win_deps.sh scripts/build_windows.sh
+          ./scripts/build_windows.sh
+      - uses: actions/upload-artifact@v4
+        with:
+          name: windows-${{ steps.meta.outputs.version }}
+          path: |
+            补天云课堂-v${{ steps.meta.outputs.version }}-Setup-win64.exe
+            补天云课堂-v${{ steps.meta.outputs.version }}-Portable-win64.zip
+          if-no-files-found: error
+
+  build-macos:
+    runs-on: macos-14
+    outputs:
+      version: ${{ steps.meta.outputs.version }}
+      tag: ${{ steps.meta.outputs.tag }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+      - id: meta
+        shell: bash
+        run: |
+          if [[ "$GITHUB_EVENT_NAME" == "workflow_dispatch" ]]; then
+            tag="${{ inputs.tag }}"
+          else
+            tag="$GITHUB_REF_NAME"
+          fi
+          [[ "$tag" == v* ]] || { echo "Tag must start with v" >&2; exit 1; }
+          echo "tag=$tag" >> "$GITHUB_OUTPUT"
+          version="$(printf '%s' "$tag" | sed 's/^v//')"
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+      - name: Set web release version
+        env:
+          VERSION: ${{ steps.meta.outputs.version }}
+        run: |
+          sed -i -E "s/^export const APP_VERSION = .*/export const APP_VERSION = '$VERSION';/" web/src/version.ts
+          sed -i -E "s/^export const APP_VERSION_SEMVER = .*/export const APP_VERSION_SEMVER = '$VERSION';/" web/src/version.ts
+          sed -i -E "s/^export const APP_CHANNEL = .*/export const APP_CHANNEL = 'stable';/" web/src/version.ts
+      - name: Install web dependencies and test
+        working-directory: web
+        run: |
+          npm ci
+          npm run typecheck
+          npm test
+      - name: Build macOS DMG
+        env:
+          VERSION: ${{ steps.meta.outputs.version }}
+          FEITIAN_UPDATE_MANIFEST_URL: ${{ env.MANIFEST_URL }}
+          APP_VERSION: ${{ steps.meta.outputs.version }}
+        run: |
+          /usr/libexec/PlistBuddy -c "Set :CFBundleShortVersionString $VERSION" macos/Info.plist
+          /usr/libexec/PlistBuddy -c "Set :CFBundleVersion $GITHUB_RUN_NUMBER" macos/Info.plist
+          chmod +x scripts/build_app.sh scripts/build_dmg.sh
+          ./scripts/build_app.sh
+          ./scripts/build_dmg.sh
+      - uses: actions/upload-artifact@v4
+        with:
+          name: macos-${{ steps.meta.outputs.version }}
+          path: build/.cache/补天云课堂-v${{ steps.meta.outputs.version }}-Setup-macOS-arm64.dmg
+          if-no-files-found: error
+
+  publish-files:
+    needs: [build-windows, build-macos]
+    runs-on: ubuntu-latest
+    env:
+      RELEASE_REPO_TOKEN: ${{ secrets.RELEASE_REPO_TOKEN }}
+      GITEE_TOKEN: ${{ secrets.GITEE_TOKEN }}
+      GITEE_OWNER: ${{ vars.GITEE_OWNER || 'liucheng270' }}
+      GITEE_REPO: ${{ vars.GITEE_REPO || 'nuaa-butian-classroom-releases' }}
+    steps:
+      - name: Check release repository token
+        run: |
+          if [[ -z "$RELEASE_REPO_TOKEN" ]]; then
+            echo "Missing RELEASE_REPO_TOKEN. Add a fine-grained GitHub token with Contents read/write access to ${{ env.RELEASE_REPO }} as a repository secret." >&2
+            exit 1
+          fi
+          if [[ -z "$GITEE_TOKEN" ]]; then
+            echo "Missing GITEE_TOKEN. Add a Gitee personal token with repository write permission as a repository secret." >&2
+            exit 1
+          fi
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: '*'
+          merge-multiple: true
+          path: release
+      - name: Checkout release file repository
+        uses: actions/checkout@v4
+        with:
+          repository: ${{ env.RELEASE_REPO }}
+          token: ${{ secrets.RELEASE_REPO_TOKEN }}
+          ref: main
+          path: release-repository
+          fetch-depth: 0
+      - name: Copy installers and generate update manifest
+        env:
+          VERSION: ${{ needs.build-windows.outputs.version }}
+          TAG: ${{ needs.build-windows.outputs.tag }}
+        run: |
+          set -euo pipefail
+          win_file="$(find release -type f -name '*-Setup-win64.exe' | head -n 1)"
+          mac_file="$(find release -type f -name '*-Setup-macOS-arm64.dmg' | head -n 1)"
+          test -n "$win_file" && test -n "$mac_file"
+          win_name="$(basename "$win_file")"
+          mac_name="$(basename "$mac_file")"
+          win_sha="$(sha256sum "$win_file" | awk '{print $1}')"
+          mac_sha="$(sha256sum "$mac_file" | awk '{print $1}')"
+          release_dir="release-repository/releases/$TAG"
+          mkdir -p "$release_dir"
+          cp "$win_file" "$release_dir/$win_name"
+          cp "$mac_file" "$release_dir/$mac_name"
+          python3 - "$VERSION" "$TAG" "$win_name" "$win_sha" "$mac_name" "$mac_sha" "$GITEE_OWNER" "$GITEE_REPO" <<'PY'
+          import json
+          import pathlib
+          import sys
+
+          version, tag, win_name, win_sha, mac_name, mac_sha, owner, repo = sys.argv[1:]
+          base = f"https://gitee.com/{owner}/{repo}/raw/main/releases/{tag}"
+          manifest = {
+              "version": version,
+              "releaseNotes": f"补天云课堂 {version} 版本更新",
+              "platforms": {
+                  "windows-x64": {
+                      "url": f"{base}/{win_name}",
+                      "fileName": win_name,
+                      "sha256": win_sha,
+                  },
+                  "macos-arm64": {
+                      "url": f"{base}/{mac_name}",
+                      "fileName": mac_name,
+                      "sha256": mac_sha,
+                  },
+              },
+          }
+          pathlib.Path("release-repository/update.json").write_text(
+              json.dumps(manifest, ensure_ascii=False, indent=2) + "\n",
+              encoding="utf-8",
+          )
+          PY
+          cat release-repository/update.json
+      - name: Commit release files and tag
+        env:
+          TAG: ${{ needs.build-windows.outputs.tag }}
+          VERSION: ${{ needs.build-windows.outputs.version }}
+        run: |
+          set -euo pipefail
+          cd release-repository
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git checkout main
+          git pull --ff-only origin main
+          git add "releases/$TAG" update.json
+          if git diff --cached --quiet; then
+            echo "Release files are already committed on main"
+          else
+            git commit -m "release: 补天云课堂 v$VERSION"
+            git push origin main
+          fi
+          if git show-ref --tags --verify --quiet "refs/tags/$TAG"; then
+            echo "Tag $TAG already exists, keeping it unchanged"
+          else
+            git tag -a "$TAG" -m "补天云课堂 v$VERSION"
+            git push origin "$TAG"
+          fi
+      - name: Ensure Gitee release repository exists
+        run: |
+          set -euo pipefail
+          api="https://gitee.com/api/v5/repos/$GITEE_OWNER/$GITEE_REPO"
+          if curl --fail --silent --show-error -G "$api" --data-urlencode "access_token=$GITEE_TOKEN" >/dev/null; then
+            echo "Gitee repository already exists"
+            exit 0
+          fi
+          curl --fail-with-body --silent --show-error -X POST "https://gitee.com/api/v5/user/repos" \
+            --data-urlencode "access_token=$GITEE_TOKEN" \
+            --data-urlencode "name=$GITEE_REPO" \
+            --data-urlencode "path=$GITEE_REPO" \
+            --data-urlencode "description=补天云课堂桌面端发布文件" \
+            --data-urlencode "public=1" \
+            --data-urlencode "auto_init=false"
+      - name: Push release files to Gitee
+        env:
+          TAG: ${{ needs.build-windows.outputs.tag }}
+        run: |
+          set -euo pipefail
+          cd release-repository
+          git remote add gitee "https://oauth2:${GITEE_TOKEN}@gitee.com/$GITEE_OWNER/$GITEE_REPO.git"
+          git push gitee main
+          git push gitee "$TAG"
+      - name: Check Gitee repository
+        env:
+          VERSION: ${{ needs.build-windows.outputs.version }}
+        continue-on-error: true
+        run: |
+          manifest="https://gitee.com/$GITEE_OWNER/$GITEE_REPO/raw/main/update.json"
+          for attempt in {1..18}; do
+            if curl --fail --silent --show-error "$manifest" | jq -e --arg version "$VERSION" '.version == $version' >/dev/null; then
+              echo "Gitee repository contains update.json for $VERSION"
+              exit 0
+            fi
+            sleep 10
+          done
+          echo "::warning::Gitee has not exposed update.json yet. Check the Gitee repository manually."
