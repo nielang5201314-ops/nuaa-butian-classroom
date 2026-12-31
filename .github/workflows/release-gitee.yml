@@ -192,7 +192,7 @@ jobs:
 
           upload_file() {
             local path="$1"
-            local encoded_path current sha content method payload
+            local encoded_path current sha method payload_file
             encoded_path="$(python3 - "$path" <<'PY'
           import sys
           from urllib.parse import quote
@@ -203,22 +203,33 @@ jobs:
               --data-urlencode "access_token=$GITEE_TOKEN" \
               --data-urlencode "ref=main" || true)"
             sha="$(printf '%s' "$current" | jq -r 'if type == "object" then (.sha // "") else "" end')"
-            content="$(base64 -w 0 "$path")"
             if [[ -n "$sha" ]]; then
               method="PUT"
             else
               method="POST"
             fi
-            payload="$(jq -n \
-              --arg access_token "$GITEE_TOKEN" \
-              --arg content "$content" \
-              --arg message "release: $TAG" \
-              --arg branch "main" \
-              --arg sha "$sha" \
-              '{access_token:$access_token,content:$content,message:$message,branch:$branch} + (if $sha != "" then {sha:$sha} else {} end)')"
+            payload_file="$(mktemp)"
+            python3 - "$path" "$sha" "$GITEE_TOKEN" "$TAG" > "$payload_file" <<'PY'
+          import base64
+          import json
+          import pathlib
+          import sys
+
+          file_path, sha, access_token, tag = sys.argv[1:]
+          payload = {
+              "access_token": access_token,
+              "content": base64.b64encode(pathlib.Path(file_path).read_bytes()).decode("ascii"),
+              "message": f"release: {tag}",
+              "branch": "main",
+          }
+          if sha:
+              payload["sha"] = sha
+          print(json.dumps(payload, separators=(",", ":")))
+          PY
             curl --fail --silent --show-error -X "$method" "$api/$encoded_path" \
               -H 'Content-Type: application/json' \
-              --data-binary "$payload" >/dev/null
+              --data-binary "@$payload_file" >/dev/null
+            rm -f "$payload_file"
             echo "Uploaded $path to Gitee"
           }
 
