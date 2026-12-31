@@ -29,7 +29,7 @@ https://gitee.com/liucheng270/nuaa-butian-classroom-releases/raw/main/update.jso
 源码仓库需要有两个 Actions Secret。
 
 - `RELEASE_REPO_TOKEN` 使用 GitHub Fine-grained personal access token 创建，只授予 `nielang5201314-ops/nuaa-butian-classroom-releases` 仓库的 Contents read and write 权限。
-- `GITEE_TOKEN` 使用 Gitee 个人令牌，授予仓库读写权限。它只在 GitHub Actions 中使用，不会放进客户端。
+- `GITEE_TOKEN` 使用 Gitee 账号级“私人令牌”（不要使用仓库级私人令牌），授予项目/仓库读写权限。它只在 GitHub Actions 中使用，不会放进客户端。
 
 Gitee 的仓库级令牌不能创建新仓库，所以首次使用前要在 Gitee 手动创建一个公开空仓库。创建完成后，工作流会自动推送文件和 Tag。
 
