@@ -23,6 +23,9 @@ std::string escapeHtml(const std::string& raw);
 std::string formatClock(double seconds);
 std::string sanitizeToken(const std::string& raw);
 std::wstring sanitizeWindowsFilename(const std::wstring& name, const std::wstring& fallback = L"item");
+std::string readableOfflineVideoFileName(const std::string& courseName, const std::string& lectureTitle,
+                                        const std::string& courId, const std::string& viewMode,
+                                        const std::string& qualityLabel, bool teacherStream = false);
 
 struct ParsedUrl {
     bool valid = false;

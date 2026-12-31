@@ -1,5 +1,12 @@
 import type Hls from 'hls.js';
-import { decorateLocalMediaUrl, getLocalAuthToken } from '../services/api.ts';
+import {
+  clearImportedTranscript,
+  decorateLocalMediaUrl,
+  getLocalAuthToken,
+  loadImportedTranscript,
+  saveImportedTranscript,
+} from '../services/api.ts';
+import { logDiag } from '../services/diagnostics.ts';
 import type {
   CourseItem,
   CoursewareFile,
@@ -14,6 +21,7 @@ import type {
   ResolvedTheme,
   StreamRole,
   SummarySection,
+  TranscriptData,
   TranscriptLine,
   VideoFitMode,
   VodDetail,
@@ -35,7 +43,7 @@ import {
   SPEED_STEPS,
 } from '../utils/format.ts';
 import { LectureTransitionTracker, resolveAudioRole } from '../utils/playback.ts';
-import { isWindowsPlatform, modKeyLabel, postNative, renderWinControlsHtml } from '../services/theme.ts';
+import { isAndroidPlatform, isWindowsPlatform, modKeyLabel, postNative, renderWinControlsHtml } from '../services/theme.ts';
 import {
   highlightKnowledgeText,
   searchKnowledgeIndex,
@@ -55,6 +63,7 @@ import { WebGLVideoRenderer, type CropRect } from '../utils/webglUpscaler.ts';
 import { VocalEnhancer } from '../utils/audioEnhance.ts';
 import { renderDemoCameraFrame, renderDemoPptFrame } from './covers.ts';
 import { icons } from './icons.ts';
+import { parseSubtitleFileText } from '../utils/subtitles.ts';
 
 export interface PlayerControllerOptions {
   container: HTMLElement;
@@ -159,7 +168,7 @@ export function renderPlayerLoadingShell(opts: {
         </h1>
       </div>
 
-      <header class="ft-player-header ${isWindowsPlatform() ? 'h-[42px] pl-3.5 pr-0' : 'h-[40px] px-3.5'} shrink-0 flex items-center justify-between gap-2 bg-bg win-drag">
+      <header class="ft-player-header ft-glass-toolbar ${isWindowsPlatform() ? 'h-[42px] pl-3.5 pr-0' : 'h-[40px] px-3.5'} shrink-0 flex items-center justify-between gap-2 win-drag">
         <div class="flex items-center gap-2 min-w-0">
           <button id="pLoadingBackBtn" type="button" class="win-no-drag ft-press inline-flex items-center gap-1 h-7 pl-2 pr-2.5 rounded-full text-[12px] font-medium text-fg-muted hover:text-fg hover:bg-surface-high transition-colors shrink-0 whitespace-nowrap" title="返回主页">
             ${icons.arrowLeft(14)}
@@ -177,14 +186,14 @@ export function renderPlayerLoadingShell(opts: {
         </div>
       </header>
 
-      <div class="flex-1 min-h-0 flex overflow-hidden">
+      <div class="ft-player-body flex-1 min-h-0 flex overflow-hidden">
         <div class="ft-player-stage-wrap flex-1 min-w-0 min-h-0 flex flex-col px-4 pt-1.5 pb-3 overflow-hidden">
           <div class="flex-1 min-h-0 rounded-2xl overflow-hidden shadow-md ring-1 ring-black/10 dark:ring-white/10 flex flex-col items-center justify-center gap-3" style="background: #000000;">
             ${renderStageBumperInnerHtml()}
           </div>
         </div>
 
-        <aside class="ft-player-sidebar ${opts.sidebarOpen ? '' : 'hidden'} w-[280px] lg:w-[300px] xl:w-[320px] 2xl:w-[340px] shrink-0 mb-3 mr-3 mt-1.5 rounded-2xl bg-surface-low border border-hairline flex flex-col overflow-hidden">
+        <aside class="ft-player-sidebar ${opts.sidebarOpen ? '' : 'hidden'} w-[280px] lg:w-[300px] xl:w-[320px] 2xl:w-[340px] shrink-0 mb-3 mr-3 mt-1.5 ft-glass-surface rounded-2xl flex flex-col overflow-hidden">
           <div class="shrink-0 p-3 pb-2">
             <div class="grid grid-cols-3 p-1 rounded-full bg-surface-container gap-1">
               <div class="h-7 rounded-full bg-surface-high animate-pulse"></div>
@@ -219,12 +228,15 @@ export class PlayerController {
   private primaryRole: StreamRole = 'ppt';
   private secondaryRole: StreamRole = 'teacher';
   private singleRole: StreamRole = 'ppt';
-  private pipCollapsed = false;
   private splitPercent = 66;
+  private pipSizePercent = 24;
   private sidebarOpen: boolean;
   private sideTab: PlayerSideTab = 'transcript';
   private speed: number;
   private subtitlesOn: boolean;
+  private customTranscript: TranscriptData | null = null;
+  private customSubtitleName = '';
+  private fallbackTranscript: TranscriptData = { paragraphs: [], cues: [] };
   private muted = false;
   private volume = 0.85;
   private audioRole: StreamRole = 'teacher'; // NUAA puts mic audio on teacher camera stream
@@ -244,6 +256,7 @@ export class PlayerController {
   private destroyed = false;
   private keyHandler: (e: KeyboardEvent) => void;
   private docClickHandler: () => void;
+  private pipWindowResizeHandler: () => void;
   private notes: LectureNote[];
   private lastActiveTranscriptIdx = -1;
   private wasPlayingBeforePause = false;
@@ -289,6 +302,19 @@ export class PlayerController {
     this.sidebarOpen = opts.initialSidebarOpen;
     this.isFullscreen = Boolean(opts.initialFullscreen);
     this.notes = [...opts.notes];
+    this.fallbackTranscript = { paragraphs: [...opts.transcript], cues: [...opts.subtitleCues] };
+    const imported = loadImportedTranscript(opts.detail.courId);
+    if (imported) {
+      this.customTranscript = imported.data;
+      this.customSubtitleName = imported.name;
+      this.opts.transcript = [...imported.data.paragraphs];
+      this.opts.subtitleCues = [...imported.data.cues];
+      this.opts.transcriptLoading = false;
+    }
+    try {
+      const savedPipSize = Number(localStorage.getItem('feitian_pip_size_v1'));
+      if (Number.isFinite(savedPipSize)) this.pipSizePercent = Math.max(10, Math.min(70, savedPipSize));
+    } catch { /* local storage may be unavailable in private previews */ }
     this.cachedCourIds = new Set(opts.cachedCourIds ?? []);
     this.duration = opts.detail.durationSec || (opts.isDemo ? 3301 : 0);
 
@@ -317,6 +343,7 @@ export class PlayerController {
       this.opts.container.querySelector('#pExportSubMenu')?.classList.add('hidden');
       this.opts.container.querySelector('#pExportNotesMenu')?.classList.add('hidden');
     };
+    this.pipWindowResizeHandler = () => this.clampPipPosition();
 
     this.mount();
   }
@@ -388,10 +415,12 @@ export class PlayerController {
   }
 
   public setTranscriptData(paragraphs: TranscriptLine[], cues: TranscriptLine[]): void {
-    this.opts.transcript = paragraphs;
-    this.opts.subtitleCues = cues;
+    this.fallbackTranscript = { paragraphs: [...paragraphs], cues: [...cues] };
+    const active = this.customTranscript ?? this.fallbackTranscript;
+    this.opts.transcript = [...active.paragraphs];
+    this.opts.subtitleCues = [...(active.cues.length > 0 ? active.cues : active.paragraphs)];
     this.opts.transcriptLoading = false;
-    if (paragraphs.length === 0 && !this.userPickedSideTab && this.sideTab === 'transcript') {
+    if (this.opts.transcript.length === 0 && !this.userPickedSideTab && this.sideTab === 'transcript') {
       this.sideTab = 'lectures';
       this.syncSideTabs();
       this.renderSidePanelContent();
@@ -465,17 +494,12 @@ export class PlayerController {
     const bar = this.opts.container.querySelector<HTMLElement>('#pControlsOverlay');
     const sub = this.opts.container.querySelector<HTMLElement>('#pSubOverlay');
     const pip = this.opts.container.querySelector<HTMLElement>('#pPipShell');
-    const pipRest = this.opts.container.querySelector<HTMLElement>('#pPipRestoreBtn');
     bar?.classList.remove('ft-controls-hidden');
     if (sub) {
       sub.classList.remove('bottom-4');
       sub.classList.add('bottom-[88px]');
     }
     if (pip && pip.style.top === '') pip.style.bottom = '96px';
-    if (pipRest) {
-      pipRest.classList.remove('bottom-4');
-      pipRest.classList.add('bottom-[96px]');
-    }
     this.scheduleControlsHide(autoHideAfterMs);
   }
 
@@ -494,15 +518,10 @@ export class PlayerController {
       }
       const bar = this.opts.container.querySelector<HTMLElement>('#pControlsOverlay');
       const sub = this.opts.container.querySelector<HTMLElement>('#pSubOverlay');
-      const pipRest = this.opts.container.querySelector<HTMLElement>('#pPipRestoreBtn');
       bar?.classList.add('ft-controls-hidden');
       if (sub) {
         sub.classList.remove('bottom-[88px]');
         sub.classList.add('bottom-4');
-      }
-      if (pipRest) {
-        pipRest.classList.remove('bottom-[96px]');
-        pipRest.classList.add('bottom-4');
       }
     }, delayMs);
   }
@@ -590,6 +609,9 @@ export class PlayerController {
     this.pendingInitialSeekSec = null;
     // Only flush progress when a real lecture was completely loaded (never overwrite unloaded targets!)
     const { saveCourId } = this.transition.beginTransition(targetLecture.courId);
+    const imported = loadImportedTranscript(targetLecture.courId);
+    this.customTranscript = imported?.data ?? null;
+    this.customSubtitleName = imported?.name ?? '';
     if (saveCourId) {
       this.saveProgressNow(false, saveCourId);
     }
@@ -610,9 +632,10 @@ export class PlayerController {
     if (fsTitleEl) {
       fsTitleEl.textContent = `${this.opts.course.subjName} · ${targetLecture.title}`;
     }
-    this.opts.transcript = [];
-    this.opts.subtitleCues = [];
-    this.opts.transcriptLoading = true;
+    this.fallbackTranscript = { paragraphs: [], cues: [] };
+    this.opts.transcript = this.customTranscript ? [...this.customTranscript.paragraphs] : [];
+    this.opts.subtitleCues = this.customTranscript ? [...this.customTranscript.cues] : [];
+    this.opts.transcriptLoading = !this.customTranscript;
     this.opts.summary = [];
     this.opts.summaryLoading = true;
     this.opts.courseware = [];
@@ -663,7 +686,7 @@ export class PlayerController {
     el.innerHTML = `<div class="max-w-[360px] text-center space-y-2.5 px-4">
       <div class="text-[14px] font-semibold text-white">加载回放失败</div>
       <div class="text-[12px] text-white/75 leading-relaxed">${escapeHtml(message)}</div>
-      ${retry ? '<button type="button" id="pRetryLecture" class="rounded-full bg-white/20 px-4 py-2 text-[12px] text-white">重新加载本节</button>' : '<div class="text-[11px] text-white/55">可重新点击右侧课次目录再次尝试</div>'}
+      ${retry ? '<button type="button" id="pRetryLecture" class="rounded-full bg-white/20 px-4 py-2 text-[12px] text-white">重新加载本节</button>' : `<div class="text-[11px] text-white/55">${isAndroidPlatform() ? '可在课次目录中再次点按本节尝试' : '可重新点击右侧课次目录再次尝试'}</div>`}
     </div>`;
     if (retry) el.querySelector('#pRetryLecture')?.addEventListener('click', () => this.opts.onSwitchLecture(retry));
   }
@@ -682,6 +705,13 @@ export class PlayerController {
     this.showStageError(null);
     this.transition.commitLoaded(payload.detail.courId);
     this.opts.detail = payload.detail;
+    const imported = loadImportedTranscript(payload.detail.courId);
+    this.customTranscript = imported?.data ?? null;
+    this.customSubtitleName = imported?.name ?? '';
+    this.fallbackTranscript = { paragraphs: [], cues: [] };
+    this.opts.transcript = this.customTranscript ? [...this.customTranscript.paragraphs] : [];
+    this.opts.subtitleCues = this.customTranscript ? [...this.customTranscript.cues] : [];
+    this.opts.transcriptLoading = !this.customTranscript;
     this.opts.offlineLocalUrl = payload.offlineLocalUrl;
     this.opts.offlineSecondaryUrl = payload.offlineSecondaryUrl;
     this.opts.isLectureBookmarked = payload.isBookmarked;
@@ -898,6 +928,7 @@ export class PlayerController {
 
   public resumeFromBackground(): void {
     window.addEventListener('keydown', this.keyHandler);
+    window.addEventListener('resize', this.pipWindowResizeHandler);
     document.addEventListener('click', this.docClickHandler);
     this.updateTimeDisplay();
     if (this.wasPlayingBeforePause && !this.playing) {
@@ -978,6 +1009,7 @@ export class PlayerController {
     this.suppressMediaPauseEvents = true;
     const wasPlaying = this.playing;
     window.removeEventListener('keydown', this.keyHandler);
+    window.removeEventListener('resize', this.pipWindowResizeHandler);
     document.removeEventListener('click', this.docClickHandler);
 
     const role = this.layout === 'single' ? this.singleRole : this.primaryRole;
@@ -1068,7 +1100,18 @@ export class PlayerController {
 
   private mount(): void {
     const c = this.opts.container;
+    const isAndroid = isAndroidPlatform();
     const isMultiStream = this.effectiveStreamCount >= 2;
+    const pipResizeLabels = {
+      n: '上',
+      ne: '右上',
+      e: '右',
+      se: '右下',
+      s: '下',
+      sw: '左下',
+      w: '左',
+      nw: '左上',
+    } as const;
 
     c.innerHTML = `
       <div class="w-full h-full flex flex-col bg-bg text-fg overflow-hidden">
@@ -1080,7 +1123,7 @@ export class PlayerController {
         </div>
 
         <!-- Soft Seamless Interactive Toolbar (A1 unified frameless header on Windows) -->
-        <header class="ft-player-header ${isWindowsPlatform() ? 'h-[42px] pl-3.5 pr-0' : 'h-[40px] px-3.5'} shrink-0 flex items-center justify-between gap-2 bg-bg win-drag">
+        <header class="ft-player-header ft-glass-toolbar ${isWindowsPlatform() ? 'h-[42px] pl-3.5 pr-0' : 'h-[40px] px-3.5'} shrink-0 flex items-center justify-between gap-2 win-drag">
           <div class="flex items-center gap-2 min-w-0">
             <button id="pBackBtn" type="button" class="win-no-drag ft-press inline-flex items-center gap-1 h-7 pl-2 pr-2.5 rounded-full text-[12px] font-medium text-fg-muted hover:text-fg hover:bg-surface-high transition-colors shrink-0 whitespace-nowrap" title="返回主页（小窗继续播放）">
               ${icons.arrowLeft(14)}
@@ -1098,11 +1141,11 @@ export class PlayerController {
           <div class="flex items-center gap-1.5 shrink-0 h-full">
             <!-- Frame Tools Group: Screenshot + Free Zoom -->
             <div class="win-no-drag inline-flex items-center rounded-full p-0.5 bg-surface-container shrink-0">
-              <button id="pCaptureBtn" type="button" class="${this.toolbarPillClass(false)}" title="截取当前画面保存为带图笔记 (S)">
+              <button id="pCaptureBtn" type="button" class="${this.toolbarPillClass(false)}" title="${isAndroid ? '截取当前画面保存为带图笔记' : '截取当前画面保存为带图笔记 (S)'}">
                 ${icons.camera(13)}
                 <span class="ft-tool-label">截图</span>
               </button>
-              <button id="pCropBtn" type="button" class="${this.toolbarPillClass(false)}" title="框选任意区域放大 (Z) · 按 Esc 还原">
+              <button id="pCropBtn" type="button" class="${this.toolbarPillClass(false)}" title="${isAndroid ? '框选任意区域放大，点按缩放按钮还原' : '框选任意区域放大 (Z) · 按 Esc 还原'}">
                 ${icons.crop(13)}
                 <span id="pCropBtnLabel" class="ft-tool-label">自由缩放</span>
               </button>
@@ -1110,7 +1153,7 @@ export class PlayerController {
 
             <!-- Course Tools Group: Knowledge Search + AI Summary + Courseware + Bookmark -->
             <div class="win-no-drag inline-flex items-center rounded-full p-0.5 bg-surface-container shrink-0">
-              <button id="pCourseSearchBtn" type="button" class="${this.toolbarPillClass(false)}" title="搜索整门课知识点 (${modKeyLabel('K')})">
+              <button id="pCourseSearchBtn" type="button" class="${this.toolbarPillClass(false)}" title="${isAndroid ? '搜索整门课知识点' : `搜索整门课知识点 (${modKeyLabel('K')})`}">
                 ${icons.search(13)}
                 <span class="ft-tool-label">搜知识点</span>
               </button>
@@ -1141,7 +1184,7 @@ export class PlayerController {
         </header>
 
         <!-- Main Body: Left Video Column + Floating Rounded Study Sidebar -->
-        <div class="flex-1 min-h-0 flex overflow-hidden">
+        <div class="ft-player-body flex-1 min-h-0 flex overflow-hidden">
           <!-- Left Stage + Floating Auto-Hide Controls -->
           <div class="ft-player-stage-wrap flex-1 min-w-0 min-h-0 flex flex-col px-4 pt-1.5 pb-3 overflow-hidden">
             <!-- Video Stage Container -->
@@ -1155,12 +1198,12 @@ export class PlayerController {
                 <!-- Draggable PiP Shell -->
                 <div id="pPipShell" class="ft-pip hidden" style="right: 16px; bottom: 96px;">
                   <div id="pPipInner" class="w-full h-full"></div>
+                  ${(['n', 'ne', 'e', 'se', 's', 'sw', 'w', 'nw'] as const)
+                    .map((direction) => `<div data-pip-resize="${direction}" class="ft-pip-resize-handle ft-pip-resize-${direction}" role="button" tabindex="0" aria-label="从${pipResizeLabels[direction]}边调整画中画窗口大小"></div>`)
+                    .join('')}
                   <div class="ft-pip-controls absolute inset-0 flex flex-col justify-between p-2" style="background: rgba(13,14,18,0.42);">
                     <div class="flex items-center justify-between">
                       <span id="pPipLabel" class="px-2 py-0.5 rounded text-[12px] text-white" style="background: rgba(0,0,0,0.55);">老师</span>
-                      <button id="pPipCollapseBtn" type="button" class="w-6 h-6 rounded-full flex items-center justify-center text-white hover:bg-black/70" style="background: rgba(0,0,0,0.55);" title="收起小窗">
-                        ${icons.minus(13)}
-                      </button>
                     </div>
                     <div class="flex justify-center">
                       <button id="pPipSwapBtn" type="button" class="px-2.5 py-1 rounded-full text-[12px] font-medium text-white inline-flex items-center gap-1 hover:opacity-95" style="background: rgba(81,93,140,0.92);">
@@ -1170,12 +1213,6 @@ export class PlayerController {
                     </div>
                   </div>
                 </div>
-
-                <!-- Restore PiP Chip -->
-                <button id="pPipRestoreBtn" type="button" class="hidden absolute right-4 bottom-[96px] z-20 px-3 py-1.5 rounded-full text-[12px] font-medium text-white inline-flex items-center gap-1.5 backdrop-blur-md hover:opacity-95 transition-all" style="background: rgba(24,25,32,0.82); border: 1px solid rgba(255,255,255,0.16);">
-                  ${icons.pip(14)}
-                  <span>展开小窗</span>
-                </button>
 
                 <!-- Swap button in Split Mode -->
                 <button id="pSplitSwapBtn" type="button" class="hidden absolute top-3 left-3 z-20 px-2.5 py-1 rounded-full text-[12px] font-medium text-white inline-flex items-center gap-1 backdrop-blur-md hover:opacity-95" style="background: rgba(24,25,32,0.78); border: 1px solid rgba(255,255,255,0.14);">
@@ -1222,7 +1259,7 @@ export class PlayerController {
                 <!-- Interactive Crop Selection Overlay (drag rectangle over PPT/blackboard) -->
                 <div id="pCropOverlay" class="hidden absolute inset-0 z-[32] cursor-crosshair select-none" style="background: rgba(8,9,12,0.32);">
                   <div class="absolute top-3 left-1/2 -translate-x-1/2 px-3.5 py-1.5 rounded-full text-[12px] font-medium text-white shadow-lg" style="background: rgba(24,25,32,0.88);">
-                    拖动鼠标框选要放大的 PPT 或黑板区域 · 按 Esc 取消
+                    ${isAndroid ? '拖动画面选择要放大的 PPT 或黑板区域 · 点按缩放按钮取消' : '拖动鼠标框选要放大的 PPT 或黑板区域 · 按 Esc 取消'}
                   </div>
                   <div id="pCropRectBox" class="hidden absolute border-2 border-primary rounded" style="background: rgba(189,197,238,0.16);"></div>
                 </div>
@@ -1246,11 +1283,11 @@ export class PlayerController {
                   <!-- Glass Transport Row -->
                   <div class="flex items-center justify-between gap-2 text-white min-w-0">
                     <div class="flex items-center gap-1 min-w-0 shrink-0">
-                      <button id="pPlayBtn" type="button" class="ft-press w-8 h-8 rounded-full flex items-center justify-center text-white hover:bg-white/15 transition-colors shrink-0" title="播放 / 暂停 (Space)">
+                      <button id="pPlayBtn" type="button" class="ft-press w-8 h-8 rounded-full flex items-center justify-center text-white hover:bg-white/15 transition-colors shrink-0" title="${isAndroid ? '播放 / 暂停' : '播放 / 暂停 (Space)'}">
                         ${icons.play(17)}
                       </button>
-                      <button id="pBack5Btn" type="button" class="px-2 py-1 rounded-full text-[12px] text-white/75 hover:text-white hover:bg-white/14 transition-colors tabular-nums whitespace-nowrap shrink-0" title="后退 5 秒 (←)">-5s</button>
-                      <button id="pFwd5Btn" type="button" class="px-2 py-1 rounded-full text-[12px] text-white/75 hover:text-white hover:bg-white/14 transition-colors tabular-nums whitespace-nowrap shrink-0" title="前进 5 秒 (→)">+5s</button>
+                      <button id="pBack5Btn" type="button" class="px-2 py-1 rounded-full text-[12px] text-white/75 hover:text-white hover:bg-white/14 transition-colors tabular-nums whitespace-nowrap shrink-0" title="${isAndroid ? '后退 5 秒' : '后退 5 秒 (←)'}">-5s</button>
+                      <button id="pFwd5Btn" type="button" class="px-2 py-1 rounded-full text-[12px] text-white/75 hover:text-white hover:bg-white/14 transition-colors tabular-nums whitespace-nowrap shrink-0" title="${isAndroid ? '前进 5 秒' : '前进 5 秒 (→)'}">+5s</button>
                       <span id="pTimeText" class="text-[12px] font-mono tabular-nums text-white/85 ml-1 whitespace-nowrap shrink-0">00:00 / 00:00</span>
                       <span id="pResBadge" class="hidden sm:inline-flex px-2 py-0.5 rounded-full text-[11px] font-mono tabular-nums bg-white/14 text-white/85 whitespace-nowrap shrink-0" title="当前实际视频分辨率"></span>
                     </div>
@@ -1310,7 +1347,7 @@ export class PlayerController {
 
                       <!-- Speed Dropdown (fixed min-width) -->
                       <div class="relative">
-                        <button id="pSpeedBtn" type="button" class="inline-flex items-center justify-center min-w-[48px] h-7 px-2 rounded-full text-[12px] font-mono font-medium tabular-nums text-white/95 hover:bg-white/14 transition-colors" title="倍速 ([ / ])">
+                        <button id="pSpeedBtn" type="button" class="inline-flex items-center justify-center min-w-[48px] h-7 px-2 rounded-full text-[12px] font-mono font-medium tabular-nums text-white/95 hover:bg-white/14 transition-colors" title="${isAndroid ? '调整倍速' : '倍速 ([ / ])'}">
                           ${formatSpeed(this.speed)}
                         </button>
                         <div id="pSpeedMenu" class="hidden ft-popover-up absolute bottom-10 right-0 w-24 rounded-xl bg-[#181a24]/95 backdrop-blur-xl border border-white/15 shadow-2xl py-1 z-40 text-white">
@@ -1338,7 +1375,7 @@ export class PlayerController {
                       <input id="pVolSlider" type="range" min="0" max="100" value="85" class="ft-range-light hidden sm:block w-16" aria-label="音量" />
 
                       <!-- Fullscreen -->
-                      <button id="pFullBtn" type="button" class="w-8 h-8 rounded-full flex items-center justify-center text-white/85 hover:text-white hover:bg-white/14 transition-colors" title="全屏 (F)">
+                      <button id="pFullBtn" type="button" class="w-8 h-8 rounded-full flex items-center justify-center text-white/85 hover:text-white hover:bg-white/14 transition-colors" title="${isAndroid ? '全屏' : '全屏 (F)'}">
                         ${icons.maximize(16)}
                       </button>
                     </div>
@@ -1349,7 +1386,7 @@ export class PlayerController {
           </div>
 
           <!-- Right Collapsible Floating Rounded Study Panel -->
-          <aside id="pSidebar" class="ft-player-sidebar ${this.sidebarOpen ? '' : 'hidden'} w-[280px] lg:w-[300px] xl:w-[320px] 2xl:w-[340px] shrink-0 mb-3 mr-3 mt-1.5 rounded-2xl bg-surface-low border border-hairline flex flex-col overflow-hidden">
+          <aside id="pSidebar" class="ft-player-sidebar ${this.sidebarOpen ? '' : 'hidden'} w-[280px] lg:w-[300px] xl:w-[320px] 2xl:w-[340px] shrink-0 mb-3 mr-3 mt-1.5 ft-glass-surface rounded-2xl flex flex-col overflow-hidden">
             <!-- 3-Tab Segmented Header -->
             <div class="shrink-0 p-3 pb-2">
               <div class="grid grid-cols-3 p-1 rounded-full bg-surface-container text-[12px]">
@@ -1413,6 +1450,7 @@ export class PlayerController {
     this.updateTimeDisplay();
     this.bindEvents();
     this.bindPipDrag();
+    this.bindPipResize();
     this.bindSplitDrag();
     this.bindZoomAndPan();
     this.applyZoomTransform();
@@ -1558,7 +1596,10 @@ export class PlayerController {
       !this.destroyed && this.transition.isEventCurrent(gen) && v === this.getMasterVideo();
 
     const handleMediaError = () => {
-      if (isCurrentMaster()) this.failLectureTransition('视频无法加载，请检查网络连接或本地缓存后重试');
+      if (isCurrentMaster()) {
+        logDiag('error', 'player', `Media error on ${role} (${v.error?.code ?? 'unknown'})`);
+        this.failLectureTransition('视频无法加载，请检查网络连接或本地缓存后重试');
+      }
     };
     v.addEventListener('error', handleMediaError);
 
@@ -1760,7 +1801,7 @@ export class PlayerController {
     if (master) activeSet.add(master);
     const prim = this.getMediaEl(this.layout === 'single' ? this.singleRole : this.primaryRole);
     if (prim) activeSet.add(prim);
-    if (this.layout === 'split' || (this.layout === 'pip' && !this.pipCollapsed)) {
+    if (this.layout === 'split' || this.layout === 'pip') {
       const sec = this.getMediaEl(this.secondaryRole);
       if (sec) activeSet.add(sec);
     }
@@ -1819,9 +1860,9 @@ export class PlayerController {
     const handle = c.querySelector<HTMLElement>('#pSplitHandle')!;
     const pipShell = c.querySelector<HTMLElement>('#pPipShell')!;
     const pipInner = c.querySelector<HTMLElement>('#pPipInner')!;
-    const pipRestore = c.querySelector<HTMLElement>('#pPipRestoreBtn')!;
     const splitSwap = c.querySelector<HTMLElement>('#pSplitSwapBtn')!;
     const pipLabel = c.querySelector<HTMLElement>('#pPipLabel')!;
+    pipShell.style.width = `${this.pipSizePercent}%`;
 
     if (this.layout === 'pip') {
       primary.style.flex = '1';
@@ -1834,8 +1875,8 @@ export class PlayerController {
       this.placeStreamInSlot(pipInner, this.secondaryRole);
       pipLabel.textContent = this.roleLabel(this.secondaryRole);
 
-      pipShell.classList.toggle('hidden', this.pipCollapsed);
-      pipRestore.classList.toggle('hidden', !this.pipCollapsed);
+      pipShell.classList.remove('hidden');
+      requestAnimationFrame(() => this.clampPipPosition());
     } else if (this.layout === 'split') {
       primary.style.flex = 'none';
       primary.style.width = `${this.splitPercent}%`;
@@ -1845,7 +1886,6 @@ export class PlayerController {
       handle.classList.remove('hidden');
       splitSwap.classList.remove('hidden');
       pipShell.classList.add('hidden');
-      pipRestore.classList.add('hidden');
 
       this.placeStreamInSlot(primary, this.primaryRole);
       this.placeStreamInSlot(secondary, this.secondaryRole);
@@ -1856,7 +1896,6 @@ export class PlayerController {
       handle.classList.add('hidden');
       splitSwap.classList.add('hidden');
       pipShell.classList.add('hidden');
-      pipRestore.classList.add('hidden');
 
       this.placeStreamInSlot(primary, this.singleRole);
     }
@@ -1899,7 +1938,7 @@ export class PlayerController {
           visibleRoles.add(this.singleRole);
         } else {
           visibleRoles.add(this.primaryRole);
-          if (this.layout === 'split' || !this.pipCollapsed) {
+          if (this.layout === 'split' || this.layout === 'pip') {
             visibleRoles.add(this.secondaryRole);
           }
         }
@@ -2386,48 +2425,54 @@ export class PlayerController {
               id="pTrSearch"
               type="text"
               value="${escapeHtml(this.transcriptQuery)}"
-              placeholder="搜索本节 AI 字幕关键词..."
+              placeholder="搜索${this.customTranscript ? '自定义' : 'AI'}字幕关键词..."
               class="ft-field w-full h-9 pl-9 pr-14 rounded-full bg-surface-container border border-transparent text-[12px] text-fg placeholder:text-fg-subtle focus:bg-surface-high"
             />
             <span id="pTrMatchCount" class="absolute right-3 text-[12px] text-fg-subtle tabular-nums"></span>
           </div>
-          ${
-            this.opts.transcript.length > 0
-              ? `<div class="flex items-center justify-between gap-2 px-0.5">
-                  <span class="text-[12px] text-fg-subtle tabular-nums">共 ${this.opts.transcript.length} 条</span>
-                  <div class="flex items-center gap-1.5">
-                    <div class="relative">
-                      <button id="pCopySubBtn" type="button" class="ft-press inline-flex items-center gap-1 px-2.5 py-1 rounded-full text-[12px] bg-surface-container text-fg-muted hover:text-fg hover:bg-surface-high transition-colors">
-                        ${icons.copy(12)}
-                        <span>复制</span>
-                        ${icons.chevronDown(12)}
-                      </button>
-                      <div id="pCopySubMenu" class="hidden ft-popover absolute right-0 top-8 w-[224px] rounded-2xl bg-surface-high border border-hairline shadow-xl p-1.5 z-40 space-y-0.5">
-                        <button type="button" data-sub-copy="plain" class="w-full px-3 py-2 rounded-xl text-left hover:bg-surface-highest space-y-0.5">
-                          <div class="text-[12px] font-medium text-fg">复制纯文本</div>
-                          <div class="text-[11px] text-fg-subtle">无时间轴，适合直接粘贴整理</div>
-                        </button>
-                        <button type="button" data-sub-copy="time" class="w-full px-3 py-2 rounded-xl text-left hover:bg-surface-highest space-y-0.5">
-                          <div class="text-[12px] font-medium text-primary">复制带时间戳文稿</div>
-                          <div class="text-[11px] text-fg-subtle">每行附带对应时间点</div>
-                        </button>
-                      </div>
-                    </div>
-                    <div class="relative">
-                      <button id="pExportSubBtn" type="button" class="ft-press inline-flex items-center gap-0.5 px-2 py-1 rounded-full text-[12px] bg-surface-container text-primary hover:bg-surface-high font-medium">
-                        <span>导出</span>
-                        ${icons.chevronDown(12)}
-                      </button>
-                      <div id="pExportSubMenu" class="hidden ft-popover absolute right-0 top-8 w-[216px] rounded-2xl bg-surface-high border border-hairline shadow-xl p-1.5 z-40 space-y-0.5">
-                        <button type="button" data-sub-exp="srt" class="w-full px-3 py-2 rounded-xl text-left hover:bg-surface-highest text-[12px] font-medium text-primary">导出 .srt 字幕文件</button>
-                        <button type="button" data-sub-exp="txt-time" class="w-full px-3 py-2 rounded-xl text-left hover:bg-surface-highest text-[12px] text-fg">导出 .txt（带时间戳）</button>
-                        <button type="button" data-sub-exp="txt" class="w-full px-3 py-2 rounded-xl text-left hover:bg-surface-highest text-[12px] text-fg-muted">导出 .txt（纯文本）</button>
-                      </div>
-                    </div>
-                  </div>
-                </div>`
-              : ''
-          }
+          <div class="flex items-center justify-between gap-2 px-0.5 min-h-8">
+            <div class="min-w-0 flex-1 flex items-center gap-1.5 overflow-hidden">
+              <span class="text-[12px] text-fg-subtle tabular-nums">${this.opts.transcript.length > 0 ? `共 ${this.opts.transcript.length} 条` : '暂无字幕'}</span>
+              ${this.customTranscript ? `<span class="min-w-0 max-w-[110px] truncate px-1.5 py-0.5 rounded-full bg-secondary-container text-primary text-[11px] font-medium" title="${escapeHtml(this.customSubtitleName)}">已使用校正字幕</span>` : ''}
+            </div>
+            <div class="flex items-center justify-end gap-1 shrink-0 h-8">
+              <div class="relative">
+                <input id="pSubFileInput" type="file" accept=".srt,.vtt,.txt,text/plain,text/vtt,application/x-subrip" class="absolute inset-0 z-10 w-full h-full opacity-0 cursor-pointer pointer-events-none" aria-label="选择字幕文件" />
+                <button id="pImportSubBtn" type="button" class="ft-press h-8 min-h-8 box-border inline-flex items-center justify-center gap-1 px-2.5 rounded-full text-[12px] leading-none font-medium bg-surface-container text-primary hover:bg-surface-high transition-colors" title="导入校正字幕，需含时间戳（SRT/VTT 或 [00:00:05] 文本）" aria-label="导入校正字幕，需包含时间戳">
+                  ${icons.fileText(12)}<span>导入</span>
+                </button>
+              </div>
+              <div class="relative">
+                <button id="pCopySubBtn" type="button" class="ft-press h-8 min-h-8 box-border inline-flex items-center justify-center gap-1 px-2.5 rounded-full text-[12px] leading-none font-medium bg-surface-container text-fg-muted hover:text-fg hover:bg-surface-high transition-colors">
+                  ${icons.copy(12)}
+                  <span>复制</span>
+                  ${icons.chevronDown(12)}
+                </button>
+                <div id="pCopySubMenu" class="hidden ft-popover absolute right-0 top-8 w-[224px] rounded-2xl bg-surface-high border border-hairline shadow-xl p-1.5 z-40 space-y-0.5">
+                  <button type="button" data-sub-copy="plain" class="w-full px-3 py-2 rounded-xl text-left hover:bg-surface-highest space-y-0.5">
+                    <div class="text-[12px] font-medium text-fg">复制纯文本</div>
+                    <div class="text-[11px] text-fg-subtle">无时间轴，适合直接粘贴整理</div>
+                  </button>
+                  <button type="button" data-sub-copy="time" class="w-full px-3 py-2 rounded-xl text-left hover:bg-surface-highest space-y-0.5">
+                    <div class="text-[12px] font-medium text-primary">复制带时间戳文稿</div>
+                    <div class="text-[11px] text-fg-subtle">每行附带对应时间点</div>
+                  </button>
+                </div>
+              </div>
+              <div class="relative">
+                <button id="pExportSubBtn" type="button" class="ft-press h-8 min-h-8 box-border inline-flex items-center justify-center gap-1 px-2.5 rounded-full text-[12px] leading-none font-medium bg-surface-container text-primary hover:bg-surface-high transition-colors">
+                  <span>导出</span>
+                  ${icons.chevronDown(12)}
+                </button>
+                <div id="pExportSubMenu" class="hidden ft-popover absolute right-0 top-8 w-[216px] rounded-2xl bg-surface-high border border-hairline shadow-xl p-1.5 z-40 space-y-0.5">
+                  <button type="button" data-sub-exp="srt" class="w-full px-3 py-2 rounded-xl text-left hover:bg-surface-highest text-[12px] font-medium text-primary">导出 .srt 字幕文件</button>
+                  <button type="button" data-sub-exp="txt-time" class="w-full px-3 py-2 rounded-xl text-left hover:bg-surface-highest text-[12px] text-fg">导出 .txt（带时间戳）</button>
+                  <button type="button" data-sub-exp="txt" class="w-full px-3 py-2 rounded-xl text-left hover:bg-surface-highest text-[12px] text-fg-muted">导出 .txt（纯文本）</button>
+                </div>
+              </div>
+              ${this.customTranscript ? `<button id="pClearSubBtn" type="button" class="ft-press h-8 min-h-8 box-border px-2.5 rounded-full text-[12px] leading-none font-medium text-fg-muted hover:text-fg hover:bg-surface-high transition-colors" title="恢复 AI 字幕">恢复 AI</button>` : ''}
+            </div>
+          </div>
         </div>
         <div id="pTrList" class="flex-1 overflow-y-auto ft-scroll ft-scroll-fade px-3 pb-3 space-y-1"></div>
         <!-- ChatGPT-style bottom quick note composer -->
@@ -2455,6 +2500,70 @@ export class PlayerController {
         if (this.isTrComposing) return;
         this.transcriptQuery = trSearch.value;
         this.renderTranscriptListOnly();
+      });
+
+      const subFileInput = body.querySelector<HTMLInputElement>('#pSubFileInput');
+      body.querySelector('#pImportSubBtn')?.addEventListener('click', () => subFileInput?.click());
+      subFileInput?.addEventListener('change', () => {
+        const file = subFileInput.files?.[0];
+        const importCourId = this.opts.detail.courId;
+        const importGeneration = this.transition.mediaGeneration;
+        subFileInput.value = '';
+        if (!file) return;
+        void file.text().then((raw) => {
+          try {
+            if (
+              this.destroyed ||
+              this.transition.isTransitioning ||
+              this.opts.detail.courId !== importCourId ||
+              this.transition.loadedCourId !== importCourId ||
+              !this.transition.isEventCurrent(importGeneration)
+            ) return;
+            const parsed = parseSubtitleFileText(raw, file.name);
+            if (!saveImportedTranscript(importCourId, parsed.data, file.name)) {
+              throw new Error('字幕保存失败，请检查浏览器存储空间');
+            }
+            this.customTranscript = parsed.data;
+            this.customSubtitleName = file.name;
+            this.fallbackTranscript = this.fallbackTranscript.paragraphs.length > 0
+              ? this.fallbackTranscript
+              : { paragraphs: [...this.opts.transcript], cues: [...this.opts.subtitleCues] };
+            this.opts.transcript = [...parsed.data.paragraphs];
+            this.opts.subtitleCues = [...parsed.data.cues];
+            this.opts.transcriptLoading = false;
+            this.transcriptQuery = '';
+            this.renderSidePanelContent();
+            this.updateTimeDisplay();
+            this.opts.onToast(`已导入校正字幕（${parsed.data.paragraphs.length} 条）`);
+          } catch (error) {
+            this.opts.onToast(error instanceof Error ? error.message : '字幕导入失败', 'error');
+          }
+        }).catch(() => {
+          if (
+            !this.destroyed &&
+            !this.transition.isTransitioning &&
+            this.opts.detail.courId === importCourId &&
+            this.transition.loadedCourId === importCourId &&
+            this.transition.isEventCurrent(importGeneration)
+          ) {
+            this.opts.onToast('无法读取字幕文件', 'error');
+          }
+        });
+      });
+      body.querySelector('#pClearSubBtn')?.addEventListener('click', () => {
+        if (!clearImportedTranscript(this.opts.detail.courId)) {
+          this.opts.onToast('恢复 AI 字幕失败，请稍后重试', 'error');
+          return;
+        }
+        this.customTranscript = null;
+        this.customSubtitleName = '';
+        this.opts.transcript = [...this.fallbackTranscript.paragraphs];
+        this.opts.subtitleCues = [...this.fallbackTranscript.cues];
+        this.opts.transcriptLoading = false;
+        this.transcriptQuery = '';
+        this.renderSidePanelContent();
+        this.updateTimeDisplay();
+        this.opts.onToast(this.opts.transcript.length > 0 ? '已恢复 AI 字幕' : '已移除校正字幕');
       });
 
       const copyAll = (withTime: boolean) => {
@@ -2541,7 +2650,7 @@ export class PlayerController {
           sortedNotes.length === 0
             ? `<div class="py-12 text-center text-[12px] text-fg-muted space-y-1">
                 <div>还没有笔记</div>
-                <div class="text-fg-subtle">点击顶部「截图」或按 S 保存带图笔记</div>
+                <div class="text-fg-subtle">${isAndroidPlatform() ? '点按顶部「截图」保存带图笔记' : '点击顶部「截图」或按 S 保存带图笔记'}</div>
               </div>`
             : sortedNotes
                 .map(
@@ -3080,15 +3189,6 @@ export class PlayerController {
       this.swapScreens();
     });
     c.querySelector('#pSplitSwapBtn')?.addEventListener('click', () => this.swapScreens());
-    c.querySelector('#pPipCollapseBtn')?.addEventListener('click', (e) => {
-      e.stopPropagation();
-      this.pipCollapsed = true;
-      this.applyLayout();
-    });
-    c.querySelector('#pPipRestoreBtn')?.addEventListener('click', () => {
-      this.pipCollapsed = false;
-      this.applyLayout();
-    });
 
     // Timeline scrubbing
     const tl = c.querySelector<HTMLElement>('#pTimeline');
@@ -3364,6 +3464,146 @@ export class PlayerController {
     const stop = () => { dragging = false; };
     pip.addEventListener('pointerup', stop);
     pip.addEventListener('pointercancel', stop);
+  }
+
+  private clampPipPosition(): void {
+    const pip = this.opts.container.querySelector<HTMLElement>('#pPipShell');
+    const stage = this.opts.container.querySelector<HTMLElement>('#pStage');
+    if (!pip || !stage || pip.classList.contains('hidden') || !pip.style.left || !pip.style.top) return;
+    const stageRect = stage.getBoundingClientRect();
+    const pipRect = pip.getBoundingClientRect();
+    const maxLeft = Math.max(8, stageRect.width - pipRect.width - 8);
+    const maxTop = Math.max(8, stageRect.height - pipRect.height - 8);
+    const currentLeft = pipRect.left - stageRect.left;
+    const currentTop = pipRect.top - stageRect.top;
+    pip.style.left = `${Math.max(8, Math.min(maxLeft, currentLeft))}px`;
+    pip.style.top = `${Math.max(8, Math.min(maxTop, currentTop))}px`;
+    pip.style.right = 'auto';
+    pip.style.bottom = 'auto';
+  }
+
+  private bindPipResize(): void {
+    const pip = this.opts.container.querySelector<HTMLElement>('#pPipShell');
+    const stage = this.opts.container.querySelector<HTMLElement>('#pStage');
+    if (!pip || !stage) return;
+
+    this.opts.container.querySelectorAll<HTMLElement>('[data-pip-resize]').forEach((handle) => {
+      let resizing = false;
+      let startX = 0;
+      let startY = 0;
+      let startWidth = 0;
+      let startLeft = 0;
+      let startTop = 0;
+      let stageWidth = 0;
+      let stageHeight = 0;
+      let ratio = 16 / 9;
+      let direction = '';
+
+      handle.addEventListener('pointerdown', (event) => {
+        event.preventDefault();
+        event.stopPropagation();
+        const stageRect = stage.getBoundingClientRect();
+        const pipRect = pip.getBoundingClientRect();
+        resizing = true;
+        direction = handle.dataset.pipResize || '';
+        handle.setPointerCapture(event.pointerId);
+        startX = event.clientX;
+        startY = event.clientY;
+        startWidth = Math.max(1, pipRect.width);
+        startLeft = pipRect.left - stageRect.left;
+        startTop = pipRect.top - stageRect.top;
+        stageWidth = Math.max(1, stageRect.width);
+        stageHeight = Math.max(1, stageRect.height);
+        ratio = pipRect.width / Math.max(1, pipRect.height);
+        pip.style.right = 'auto';
+        pip.style.bottom = 'auto';
+        pip.style.left = `${startLeft}px`;
+        pip.style.top = `${startTop}px`;
+        handle.classList.add('is-resizing');
+      });
+
+      handle.addEventListener('pointermove', (event) => {
+        if (!resizing) return;
+        const dx = event.clientX - startX;
+        const dy = event.clientY - startY;
+        const hasWest = direction.includes('w');
+        const hasEast = direction.includes('e');
+        const hasNorth = direction.includes('n');
+        const hasSouth = direction.includes('s');
+        const horizontalDelta = hasEast ? dx : hasWest ? -dx : 0;
+        const verticalDelta = hasSouth ? dy * ratio : hasNorth ? -dy * ratio : 0;
+        let delta = horizontalDelta || verticalDelta;
+        if (horizontalDelta && verticalDelta) {
+          delta = Math.abs(horizontalDelta) >= Math.abs(verticalDelta) ? horizontalDelta : verticalDelta;
+        }
+
+        const edgeMax = hasWest
+          ? startLeft + startWidth - 8
+          : hasEast
+            ? stageWidth - startLeft - 8
+            : stageWidth * 0.70;
+        const minWidth = stageWidth * 0.10;
+        const nextWidth = Math.max(minWidth, Math.min(stageWidth * 0.70, edgeMax, startWidth + delta));
+        const nextLeft = hasWest ? startLeft + startWidth - nextWidth : startLeft;
+        const nextTop = hasNorth ? startTop + startWidth / ratio - nextWidth / ratio : startTop;
+        const maxTop = Math.max(8, stageHeight - nextWidth / ratio - 8);
+        pip.style.width = `${nextWidth}px`;
+        pip.style.left = `${Math.max(8, Math.min(stageWidth - nextWidth - 8, nextLeft))}px`;
+        pip.style.top = `${Math.max(8, Math.min(maxTop, nextTop))}px`;
+        this.pipSizePercent = Math.max(10, Math.min(70, (nextWidth / stageWidth) * 100));
+      });
+
+      const stop = () => {
+        if (!resizing) return;
+        resizing = false;
+        handle.classList.remove('is-resizing');
+        try { localStorage.setItem('feitian_pip_size_v1', String(this.pipSizePercent)); } catch { /* ignore unavailable storage */ }
+      };
+      handle.addEventListener('pointerup', stop);
+      handle.addEventListener('pointercancel', stop);
+
+      handle.addEventListener('keydown', (event) => {
+        const key = event.key;
+        if (!['ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight'].includes(key)) return;
+        const hasWest = direction.includes('w');
+        const hasEast = direction.includes('e');
+        const hasNorth = direction.includes('n');
+        const hasSouth = direction.includes('s');
+        const stageRect = stage.getBoundingClientRect();
+        const pipRect = pip.getBoundingClientRect();
+        const ratio = pipRect.width / Math.max(1, pipRect.height);
+        const step = Math.max(4, stageRect.width * (event.shiftKey ? 0.05 : 0.02));
+        let delta = 0;
+        if (hasEast && key === 'ArrowRight') delta = step;
+        if (hasEast && key === 'ArrowLeft') delta = -step;
+        if (hasWest && key === 'ArrowLeft') delta = step;
+        if (hasWest && key === 'ArrowRight') delta = -step;
+        if (hasSouth && key === 'ArrowDown') delta = step;
+        if (hasSouth && key === 'ArrowUp') delta = -step;
+        if (hasNorth && key === 'ArrowUp') delta = step;
+        if (hasNorth && key === 'ArrowDown') delta = -step;
+        if (!delta) return;
+
+        event.preventDefault();
+        event.stopPropagation();
+        const startLeft = pipRect.left - stageRect.left;
+        const startTop = pipRect.top - stageRect.top;
+        const minWidth = stageRect.width * 0.10;
+        const maxWidth = stageRect.width * 0.70;
+        const nextWidth = Math.max(minWidth, Math.min(maxWidth, pipRect.width + delta));
+        const nextLeft = hasWest ? startLeft + pipRect.width - nextWidth : startLeft;
+        const nextTop = hasNorth ? startTop + pipRect.height - nextWidth / ratio : startTop;
+        const maxLeft = Math.max(8, stageRect.width - nextWidth - 8);
+        const maxTop = Math.max(8, stageRect.height - nextWidth / ratio - 8);
+        pip.style.right = 'auto';
+        pip.style.bottom = 'auto';
+        pip.style.width = `${nextWidth}px`;
+        pip.style.left = `${Math.max(8, Math.min(maxLeft, nextLeft))}px`;
+        pip.style.top = `${Math.max(8, Math.min(maxTop, nextTop))}px`;
+        this.pipSizePercent = Math.max(10, Math.min(70, (nextWidth / stageRect.width) * 100));
+        try { localStorage.setItem('feitian_pip_size_v1', String(this.pipSizePercent)); } catch { /* ignore unavailable storage */ }
+      });
+    });
   }
 
   private bindSplitDrag(): void {
@@ -3739,7 +3979,9 @@ export class PlayerController {
     }
     if (cropBtn) {
       cropBtn.className = this.toolbarPillClass(isActive);
-      cropBtn.title = isActive ? '点击或按 Z / Esc 还原画面' : '框选任意区域放大 (Z) · 按 Esc 还原';
+      cropBtn.title = isActive
+        ? isAndroidPlatform() ? '点击还原画面' : '点击或按 Z / Esc 还原画面'
+        : isAndroidPlatform() ? '框选任意区域放大' : '框选任意区域放大 (Z) · 按 Esc 还原';
       cropBtn.style.background = '';
     }
   }
@@ -3896,13 +4138,19 @@ export class PlayerController {
             <div class="text-[12px] font-medium text-fg-muted">清晰度</div>
             <div class="grid grid-cols-2 gap-2">
               ${renderQualBtn('original', '原画（推荐）', '无损直存，下载最快')}
-              ${renderQualBtn('720p', '720P 均衡', '每节约 300–450 MB')}
-              ${renderQualBtn('540p', '540P 省空间', '每节约 200–280 MB')}
-              ${renderQualBtn('480p', '480P 极小', '每节约 150–200 MB')}
+              ${renderQualBtn('720p', '720P 均衡', '最终文件更小，但需要本地转码')}
+              ${renderQualBtn('540p', '540P 省空间', '最终文件更小，但需要本地转码')}
+              ${renderQualBtn('480p', '480P 极小', '最终文件更小，但需要本地转码')}
             </div>
           </div>
 
-          <div class="text-[12px] text-fg-subtle">系统会自动排队并发 2 路下载，避免占满网速与 CPU。</div>
+          ${selectedQuality === 'original' ? '' : `
+            <div class="px-3 py-2.5 rounded-xl border border-warning/30 bg-warning/10 text-[12px] leading-5 text-fg-muted">
+              低画质由本机生成。服务端没有对应的低画质视频，系统会先下载原视频，再在本地压缩转码。下载进度会先显示原视频大小，完成后才得到较小的 480P、540P 或 720P 文件。过程中需要额外的临时磁盘空间和等待时间。
+            </div>
+          `}
+
+          <div class="text-[12px] text-fg-subtle">系统会自动排队并发 3 路下载，避免占满网速与 CPU。</div>
 
           <div class="pt-1 flex items-center justify-end gap-2">
             <button id="boffCancelBtn" type="button" class="px-4 py-2 rounded-full text-[12px] font-medium text-fg-muted hover:bg-surface-high">取消</button>

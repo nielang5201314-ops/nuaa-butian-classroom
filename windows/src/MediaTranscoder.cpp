@@ -261,7 +261,10 @@ bool muxVideoWithAudio(
         DeleteFileW(destPath.c_str());
         MFCreateAttributes(&writerAttrs, 2);
         if (writerAttrs) {
-            writerAttrs->SetUINT32(MF_SINK_WRITER_DISABLE_THROTTLING, TRUE);
+            // Keep the sink writer throttled so encoder backpressure is
+            // applied. Disabling throttling lets samples accumulate in
+            // memory when the encoder or disk falls behind.
+            writerAttrs->SetUINT32(MF_SINK_WRITER_DISABLE_THROTTLING, FALSE);
             writerAttrs->SetGUID(MF_TRANSCODE_CONTAINERTYPE, MFTranscodeContainerType_MPEG4);
         }
         if (FAILED(MFCreateSinkWriterFromURL(destPath.c_str(), nullptr, writerAttrs, &writer))) break;
@@ -523,7 +526,9 @@ bool transcodeVideo(
         MFCreateAttributes(&writerAttrs, 3);
         if (writerAttrs) {
             writerAttrs->SetUINT32(MF_READWRITE_ENABLE_HARDWARE_TRANSFORMS, TRUE);
-            writerAttrs->SetUINT32(MF_SINK_WRITER_DISABLE_THROTTLING, TRUE);
+            // Apply encoder backpressure instead of allowing an unbounded
+            // in-memory queue during long transcodes.
+            writerAttrs->SetUINT32(MF_SINK_WRITER_DISABLE_THROTTLING, FALSE);
             writerAttrs->SetGUID(MF_TRANSCODE_CONTAINERTYPE, MFTranscodeContainerType_MPEG4);
         }
         if (FAILED(MFCreateSinkWriterFromURL(destPath.c_str(), nullptr, writerAttrs, &writer))) break;

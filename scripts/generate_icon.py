@@ -384,7 +384,8 @@ def png_icns(iconset: pathlib.Path) -> bytes:
 
 def main() -> None:
     root = pathlib.Path(__file__).resolve().parent.parent
-    build_dir = root / "build"
+    # Keep generated icon sources out of the visible release directory.
+    build_dir = root / "build" / ".cache"
     icns_out = build_dir / "AppIcon.icns"
 
     with tempfile.TemporaryDirectory(prefix="butian_icon_") as td:

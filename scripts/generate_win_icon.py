@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Generate a multi-resolution Windows PNG-in-ICO file (build/AppIcon.ico).
+"""Generate a multi-resolution Windows PNG-in-ICO file in build/.cache.
 
 Cross-platform: works cleanly on Ubuntu CI, macOS, and Windows with ZERO macOS-only tools.
 Uses build/icon_1024.png if present, otherwise falls back directly to repo-tracked docs/logo.png.
@@ -225,13 +225,14 @@ def verify_ico(ico_path: pathlib.Path, expected_sizes: list[int]) -> None:
 
 def main() -> None:
     root = pathlib.Path(__file__).resolve().parent.parent
-    build_dir = root / "build"
+    # Keep generated Windows icon files in the hidden build cache.
+    build_dir = root / "build" / ".cache"
     build_dir.mkdir(parents=True, exist_ok=True)
 
     candidates = [build_dir / "icon_1024.png", root / "docs" / "logo.png"]
     source_png = next((p for p in candidates if p.is_file()), None)
     if source_png is None:
-        print("Error: Neither build/icon_1024.png nor docs/logo.png exists.", file=sys.stderr)
+        print("Error: Neither build/.cache/icon_1024.png nor docs/logo.png exists.", file=sys.stderr)
         sys.exit(1)
 
     sizes = [16, 32, 48, 64, 128, 256]

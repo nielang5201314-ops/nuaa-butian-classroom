@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Generate a crisp 1x/2x Retina macOS DMG background (Minimalist Apple Light theme) into build/dmg-bg.tiff."""
+"""Generate a crisp 1x/2x Retina macOS DMG background in build/.cache."""
 
 import argparse
 import pathlib
@@ -314,11 +314,12 @@ try pngData.write(to: URL(fileURLWithPath: outPath))
 
 def main() -> None:
     parser = argparse.ArgumentParser()
-    parser.add_argument("--version", default="1.0", help="Version badge text (without leading v)")
+    parser.add_argument("--version", default="1.2", help="Version badge text (without leading v)")
     args = parser.parse_args()
 
     root = pathlib.Path(__file__).resolve().parent.parent
-    build_dir = root / "build"
+    # Keep generated DMG artwork in the hidden build cache.
+    build_dir = root / "build" / ".cache"
     build_dir.mkdir(parents=True, exist_ok=True)
     png_1x = build_dir / "dmg-bg-1x.png"
     png_2x = build_dir / "dmg-bg-2x.png"

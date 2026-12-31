@@ -10,6 +10,11 @@ dist/
 *.dmg
 *.iconset/
 windows/third_party/
+android/local.properties
+android/.gradle/
+android/app/build/
+android/build/
+android/app/src/main/assets/web/
 补天云课堂-*-Setup-win64.exe
 补天云课堂-*-Portable-win64.zip
 补天云课堂-*-macOS.zip

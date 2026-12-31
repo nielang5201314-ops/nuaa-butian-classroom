@@ -35,7 +35,7 @@ jobs:
 
       - uses: actions/upload-artifact@v4
         with:
-          name: butian-win64-v1.0
+          name: butian-win64-v1.2
           path: |
-            补天云课堂-v1.0-Setup-win64.exe
-            补天云课堂-v1.0-Portable-win64.zip
+            补天云课堂-v1.2-Setup-win64.exe
+            补天云课堂-v1.2-Portable-win64.zip

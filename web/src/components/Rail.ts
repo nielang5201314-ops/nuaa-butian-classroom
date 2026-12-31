@@ -29,15 +29,15 @@ export function renderRail(container: HTMLElement, props: RailProps): void {
   const initials = props.user?.userName?.slice(0, 1) || (props.isDemo ? '演' : '我');
 
   container.innerHTML = `
-    <aside class="ft-rail-aside w-[76px] shrink-0 h-full bg-surface-low border-r border-hairline flex flex-col items-center justify-between pt-10 pb-4 select-none">
+    <aside class="ft-rail-aside ft-glass-surface w-[76px] shrink-0 h-full flex flex-col items-center justify-between pt-10 pb-4 select-none">
       <!-- Top Brand + Nav -->
-      <div class="flex flex-col items-center gap-5 w-full">
-        <div class="flex flex-col items-center gap-1 text-primary mac-drag win-drag w-full py-1" title="补天云课堂">
+      <div class="ft-rail-top flex flex-col items-center gap-5 w-full">
+        <div class="ft-rail-brand flex flex-col items-center gap-1 text-primary mac-drag win-drag w-full py-1" title="补天云课堂">
           ${icons.brand(34)}
           <span class="text-[12px] font-medium text-fg-muted">补天</span>
         </div>
 
-        <nav class="flex flex-col items-center gap-2 w-full px-1.5" aria-label="主导航">
+        <nav class="ft-rail-nav flex flex-col items-center gap-2 w-full px-1.5" aria-label="主导航">
           ${navItems
             .map((item) => {
               const active = item.id === props.activeNav;
@@ -66,7 +66,7 @@ export function renderRail(container: HTMLElement, props: RailProps): void {
       </div>
 
       <!-- Bottom Pinned Controls -->
-      <div class="flex flex-col items-center gap-2 w-full px-1.5">
+      <div class="ft-rail-footer flex flex-col items-center gap-2 w-full px-1.5">
         <button
           id="railSettingsBtn"
           type="button"

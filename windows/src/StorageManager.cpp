@@ -165,6 +165,7 @@ json OfflineRecord::toJson() const {
     j["primaryDone"] = primaryDone;
     j["secondaryDone"] = secondaryDone;
     j["audioDone"] = audioDone;
+    if (!storageDir.empty()) j["storageDir"] = storageDir;
     return j;
 }
 
@@ -213,6 +214,7 @@ OfflineRecord OfflineRecord::fromJson(const json& j) {
     r.primaryDone = j.value("primaryDone", false);
     r.secondaryDone = j.value("secondaryDone", false);
     r.audioDone = j.value("audioDone", false);
+    if (j.contains("storageDir") && j["storageDir"].is_string()) r.storageDir = j["storageDir"];
     return r;
 }
 
@@ -226,8 +228,19 @@ StorageManager::StorageManager() {
     prefsPath_ = joinPath(baseDir_, L"prefs.json");
     usersDir_ = joinPath(baseDir_, L"users");
     legacyMigrationPath_ = joinPath(baseDir_, L"legacy_migration.json");
+    diagnosticsLogPath_ = joinPath(joinPath(baseDir_, L"logs"), L"diagnostics.log");
     ensureDir(baseDir_);
     ensureDir(usersDir_);
+    ensureDir(joinPath(baseDir_, L"logs"));
+
+    json prefs = readSharedPrefsDictLocked();
+    if (prefs.contains("offlineCacheDir") && prefs["offlineCacheDir"].is_string()) {
+        std::string rawDir = trimAscii(prefs["offlineCacheDir"].get<std::string>());
+        if (!rawDir.empty()) {
+            std::wstring wdir = utf8ToWide(rawDir);
+            if (dirExists(wdir)) customOfflineCacheDir_ = wdir;
+        }
+    }
     // Do NOT auto-bind or delete legacy root data!
 }
 
@@ -282,14 +295,278 @@ std::wstring StorageManager::searchIndexFileFor(const std::string& teclId, const
 std::wstring StorageManager::offlineRootDirFor(const std::string& userId) const {
     return joinPath(userDirFor(userId), L"offline");
 }
-std::wstring StorageManager::offlineVideosDirFor(const std::string& userId) const {
+std::wstring StorageManager::defaultOfflineVideosDirFor(const std::string& userId) const {
     return joinPath(offlineRootDirFor(userId), L"videos");
 }
-std::wstring StorageManager::offlineTmpDirFor(const std::string& userId) const {
+std::wstring StorageManager::defaultOfflineTmpDirFor(const std::string& userId) const {
     return joinPath(offlineRootDirFor(userId), L"tmp");
+}
+std::wstring StorageManager::offlineVideosDirFor(const std::string& userId) const {
+    if (!customOfflineCacheDir_.empty()) {
+        return joinPath(joinPath(customOfflineCacheDir_, utf8ToWide(sanitizeToken(userId))), L"videos");
+    }
+    return defaultOfflineVideosDirFor(userId);
+}
+std::wstring StorageManager::offlineTmpDirFor(const std::string& userId) const {
+    if (!customOfflineCacheDir_.empty()) {
+        return joinPath(joinPath(customOfflineCacheDir_, utf8ToWide(sanitizeToken(userId))), L"tmp");
+    }
+    return defaultOfflineTmpDirFor(userId);
 }
 std::wstring StorageManager::offlineIndexPathFor(const std::string& userId) const {
     return joinPath(offlineRootDirFor(userId), L"index.json");
+}
+
+std::vector<std::wstring> StorageManager::candidateOfflineVideoDirsLocked(const std::string& userId, const std::string& fileName) const {
+    std::vector<std::wstring> dirs;
+    std::wstring safe = baseName(utf8ToWide(fileName));
+    for (const auto& kv : offlineRecords_) {
+        const auto& r = kv.second;
+        bool match = (!r.fileName.empty() && baseName(utf8ToWide(r.fileName)) == safe) ||
+                     (!r.secondaryFileName.empty() && baseName(utf8ToWide(r.secondaryFileName)) == safe);
+        if (match && !r.storageDir.empty()) {
+            dirs.push_back(utf8ToWide(r.storageDir));
+            break;
+        }
+    }
+    dirs.push_back(offlineVideosDirFor(userId));
+    dirs.push_back(defaultOfflineVideosDirFor(userId));
+    dirs.push_back(offlineRootDirFor(userId));
+    std::vector<std::wstring> dedup;
+    std::set<std::wstring> seen;
+    for (const auto& d : dirs) {
+        if (seen.insert(toLowerWide(d)).second) dedup.push_back(d);
+    }
+    return dedup;
+}
+
+// MARK: - Privacy-Safe Diagnostic Logging
+void StorageManager::appendDiagnosticLog(const std::string& level, const std::string& category, const std::string& message) {
+    std::string uid;
+    {
+        std::lock_guard<std::mutex> lk(ioMu_);
+        uid = activeUserId_;
+    }
+
+    std::string lvl = level;
+    std::transform(lvl.begin(), lvl.end(), lvl.begin(), [](unsigned char c) { return static_cast<char>(std::toupper(c)); });
+    if (lvl.size() > 8) lvl.resize(8);
+
+    std::string cat = category;
+    std::replace(cat.begin(), cat.end(), '\r', ' ');
+    std::replace(cat.begin(), cat.end(), '\n', ' ');
+    if (cat.size() > 32) cat.resize(32);
+
+    std::string clean = redactDiagnosticText(message, uid);
+    std::replace(clean.begin(), clean.end(), '\r', ' ');
+    std::replace(clean.begin(), clean.end(), '\n', ' ');
+    if (clean.size() > 1000) clean = clean.substr(0, 1000) + "...";
+
+    std::string line = "[" + formatCurrentDateTime() + "] [" + lvl + "] [" + cat + "] " + clean + "\n";
+
+    std::lock_guard<std::mutex> dlk(diagMu_);
+    ensureDir(joinPath(baseDir_, L"logs"));
+    HANDLE h = CreateFileW(diagnosticsLogPath_.c_str(), FILE_APPEND_DATA, FILE_SHARE_READ | FILE_SHARE_WRITE, nullptr, OPEN_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
+    if (h != INVALID_HANDLE_VALUE) {
+        DWORD written = 0;
+        WriteFile(h, line.data(), static_cast<DWORD>(line.size()), &written, nullptr);
+        CloseHandle(h);
+    }
+
+    constexpr int64_t kMaxBytes = 512 * 1024;
+    constexpr size_t kKeepBytes = 256 * 1024;
+    if (getFileSize(diagnosticsLogPath_) > kMaxBytes) {
+        std::string all = readFileBytes(diagnosticsLogPath_);
+        if (all.size() > kKeepBytes) {
+            size_t start = all.size() - kKeepBytes;
+            size_t nl = all.find('\n', start);
+            std::string tail = (nl != std::string::npos) ? all.substr(nl + 1) : all.substr(start);
+            writeFileAtomic(diagnosticsLogPath_, "[... older logs trimmed ...]\n" + tail);
+        }
+    }
+}
+
+std::string StorageManager::buildDiagnosticsReport(const std::string& clientSummary, const std::string& clientLogs) {
+    std::string uid;
+    bool isCustom = false;
+    std::wstring cacheRoot;
+    {
+        std::lock_guard<std::mutex> lk(ioMu_);
+        uid = activeUserId_;
+        isCustom = !customOfflineCacheDir_.empty();
+        cacheRoot = isCustom ? customOfflineCacheDir_ : baseDir_;
+    }
+
+    std::string nativeRaw;
+    {
+        std::lock_guard<std::mutex> dlk(diagMu_);
+        nativeRaw = readFileBytes(diagnosticsLogPath_);
+    }
+
+    std::string report;
+    report += "========================================\n";
+    report += "补天云课堂 诊断日志（已自动脱敏）\n";
+    report += "========================================\n";
+    report += "导出时间: " + formatCurrentDateTime() + "\n";
+    report += "应用版本: 1.1\n";
+    report += "系统环境: Windows (x64)\n";
+    report += std::string("缓存模式: ") + (isCustom ? "自定义目录\n" : "默认目录\n");
+    report += "缓存根路径: " + redactDiagnosticText(wideToUtf8(cacheRoot), uid) + "\n";
+
+    std::string cleanSummary = trimAscii(redactDiagnosticText(clientSummary, uid));
+    if (!cleanSummary.empty()) {
+        report += "\n----- 前端环境摘要 -----\n" + cleanSummary + "\n";
+    }
+    std::string cleanClientLogs = trimAscii(redactDiagnosticText(clientLogs, uid));
+    report += "\n----- 前端诊断日志 -----\n" + (cleanClientLogs.empty() ? std::string("(无)") : cleanClientLogs) + "\n";
+    std::string cleanNativeLogs = trimAscii(redactDiagnosticText(nativeRaw, uid));
+    report += "\n----- 原生服务日志 -----\n" + (cleanNativeLogs.empty() ? std::string("(无)") : cleanNativeLogs) + "\n";
+    return report;
+}
+
+StorageApiResult StorageManager::exportDiagnosticsWithDialog(const std::string& clientSummary, const std::string& clientLogs) {
+    std::string report = buildDiagnosticsReport(clientSummary, clientLogs);
+    std::string ts = formatCurrentDateTime();
+    std::string cleanTs;
+    for (char c : ts) {
+        if (std::isdigit(static_cast<unsigned char>(c))) cleanTs.push_back(c);
+    }
+    if (cleanTs.size() > 14) cleanTs.resize(14);
+    std::wstring defaultName = L"补天云课堂-诊断日志-" + utf8ToWide(cleanTs) + L".log";
+    static const wchar_t kLogFilter[] = L"日志文件 (*.log)\0*.log\0文本文件 (*.txt)\0*.txt\0所有文件 (*.*)\0*.*\0";
+    std::wstring filter(kLogFilter, (sizeof(kLogFilter) / sizeof(wchar_t)) - 1);
+    std::wstring dest = showSaveDialog(defaultName, L"导出脱敏诊断日志", filter);
+    if (dest.empty()) return makeOk({{"saved", false}, {"cancelled", true}});
+    if (!writeFileAtomic(dest, report)) {
+        return makeErr(500, "write_failed", "导出诊断日志失败");
+    }
+    revealInExplorer(dest);
+    return makeOk({{"saved", true}, {"cancelled", false}});
+}
+
+StorageApiResult StorageManager::clearDiagnosticLogs() {
+    std::lock_guard<std::mutex> dlk(diagMu_);
+    DeleteFileW(diagnosticsLogPath_.c_str());
+    return makeOk({{"ok", true}});
+}
+
+// MARK: - Custom Offline Cache Directory
+json StorageManager::offlineCacheDirInfoLocked(const std::string& userId) const {
+    bool isCustom = !customOfflineCacheDir_.empty();
+    json j = {
+        {"customDir", isCustom ? json(wideToUtf8(customOfflineCacheDir_)) : json(nullptr)},
+        {"isCustom", isCustom},
+    };
+    if (!userId.empty()) {
+        j["defaultDir"] = wideToUtf8(defaultOfflineVideosDirFor(userId));
+        j["effectiveDir"] = wideToUtf8(offlineVideosDirFor(userId));
+    } else {
+        j["defaultDir"] = wideToUtf8(usersDir_);
+        j["effectiveDir"] = isCustom ? wideToUtf8(customOfflineCacheDir_) : wideToUtf8(usersDir_);
+    }
+    return j;
+}
+
+bool StorageManager::hasActiveDownloadsLocked() const {
+    if (!activeJobs_.empty()) return true;
+    for (const auto& kv : offlineRecords_) {
+        if (kv.second.status == "downloading") return true;
+    }
+    return false;
+}
+
+StorageApiResult StorageManager::getOfflineCacheDirInfo(const AccountSession& expected) {
+    std::lock_guard<std::mutex> lk(ioMu_);
+    if (!expected.matches(activeUserId_, sessionId_)) return sessionErrorLocked();
+    return makeOk(offlineCacheDirInfoLocked(activeUserId_));
+}
+
+StorageApiResult StorageManager::setCustomOfflineCacheDir(const AccountSession& expected, const std::string& path) {
+    std::wstring chosen;
+    std::string diagnosticMessage;
+    StorageApiResult result;
+    // An empty path is the valid reset-to-default operation. Start in the
+    // success state and replace it only when validation or persistence fails.
+    result.ok = true;
+    result.statusCode = 200;
+    {
+        std::lock_guard<std::mutex> lk(ioMu_);
+        if (!expected.matches(activeUserId_, sessionId_)) return sessionErrorLocked();
+        if (hasActiveDownloadsLocked()) {
+            return makeErr(409, "download_in_progress", "当前有正在进行的离线下载，请先暂停或等待完成后再更改缓存目录");
+        }
+        std::string trimmed = trimAscii(path);
+        if (!trimmed.empty()) {
+            chosen = utf8ToWide(trimmed);
+            if (!ensureDir(chosen)) {
+                diagnosticMessage = "Failed to create cache dir: " + trimmed;
+                result = makeErr(400, "dir_not_writable", "所选目录不可写或无法创建，请换一个有写入权限的文件夹");
+            } else {
+                std::wstring probe = joinPath(chosen, L".feitian_write_probe_" + utf8ToWide(generateNoteId()));
+                HANDLE h = CreateFileW(probe.c_str(), GENERIC_WRITE, 0, nullptr, CREATE_ALWAYS, FILE_ATTRIBUTE_TEMPORARY, nullptr);
+                if (h == INVALID_HANDLE_VALUE) {
+                    diagnosticMessage = "Directory not writable: " + trimmed;
+                    result = makeErr(400, "dir_not_writable", "所选目录不可写或无法创建，请换一个有写入权限的文件夹");
+                } else {
+                    DWORD written = 0;
+                    BOOL okWrite = WriteFile(h, "ok", 2, &written, nullptr);
+                    CloseHandle(h);
+                    DeleteFileW(probe.c_str());
+                    if (!okWrite) {
+                        diagnosticMessage = "Directory not writable: " + trimmed;
+                        result = makeErr(400, "dir_not_writable", "所选目录不可写或无法创建，请换一个有写入权限的文件夹");
+                    }
+                }
+            }
+            if (!result.ok) {
+                // Log after releasing ioMu_. appendDiagnosticLog acquires it.
+            }
+        }
+        if (!result.ok) {
+            // handled below
+        } else {
+            json prefs = readSharedPrefsDictLocked();
+            if (!chosen.empty()) {
+                prefs["offlineCacheDir"] = wideToUtf8(chosen);
+            } else {
+                prefs.erase("offlineCacheDir");
+            }
+            if (!writeSharedPrefsDictLocked(prefs)) {
+                result = makeErr(500, "write_failed", "保存缓存目录设置失败");
+            } else {
+                customOfflineCacheDir_ = chosen;
+                ensureUserDirs(activeUserId_);
+                json body = offlineCacheDirInfoLocked(activeUserId_);
+                body["changed"] = true;
+                body["cancelled"] = false;
+                result = makeOk(std::move(body));
+                diagnosticMessage = !chosen.empty() ? ("Updated custom cache dir to " + wideToUtf8(chosen)) : "Reset cache dir to default";
+            }
+        }
+    }
+    if (!diagnosticMessage.empty()) {
+        appendDiagnosticLog(result.ok ? "INFO" : "ERROR", "cache-dir", diagnosticMessage);
+    }
+    return result;
+}
+
+StorageApiResult StorageManager::pickCustomOfflineCacheDir(const AccountSession& expected) {
+    json currentBody;
+    {
+        std::lock_guard<std::mutex> lk(ioMu_);
+        if (!expected.matches(activeUserId_, sessionId_)) return sessionErrorLocked();
+        if (hasActiveDownloadsLocked()) {
+            return makeErr(409, "download_in_progress", "当前有正在进行的离线下载，请先暂停或等待完成后再更改缓存目录");
+        }
+        currentBody = offlineCacheDirInfoLocked(activeUserId_);
+    }
+    std::wstring picked = showPickFolderDialog(L"选择离线视频缓存目录");
+    if (picked.empty()) {
+        currentBody["changed"] = false;
+        currentBody["cancelled"] = true;
+        return makeOk(std::move(currentBody));
+    }
+    return setCustomOfflineCacheDir(expected, wideToUtf8(picked));
 }
 
 void StorageManager::ensureUserDirs(const std::string& userId) const {
@@ -1509,17 +1786,24 @@ StorageApiResult StorageManager::downloadAndSavePDF(const AccountSession& expect
 
 StorageApiResult StorageManager::openOfflineFolder(const AccountSession& expected, const std::string& fileName) {
     std::wstring dir;
+    std::vector<std::wstring> revealCandidates;
     {
         std::lock_guard<std::mutex> lk(ioMu_);
         if (!expected.matches(activeUserId_, sessionId_)) return sessionErrorLocked();
         ensureUserDirs(activeUserId_);
         dir = offlineVideosDirFor(activeUserId_);
+        if (!fileName.empty()) revealCandidates = candidateOfflineVideoDirsLocked(activeUserId_, fileName);
     }
     if (!fileName.empty()) {
-        std::wstring p = joinPath(dir, baseName(utf8ToWide(fileName)));
-        if (fileExtensionLower(p) == L"mp4" && fileExists(p)) {
-            revealInExplorer(p);
-            return makeOk({{"ok", true}});
+        std::wstring safe = baseName(utf8ToWide(fileName));
+        if (fileExtensionLower(safe) == L"mp4") {
+            for (const auto& cdir : revealCandidates) {
+                std::wstring p = joinPath(cdir, safe);
+                if (fileExists(p)) {
+                    revealInExplorer(p);
+                    return makeOk({{"ok", true}});
+                }
+            }
         }
     }
     auto fn = [dir]() {
@@ -1547,17 +1831,40 @@ void StorageManager::loadOfflineIndexLocked(const std::string& userId) {
             if (!item.is_object()) continue;
             OfflineRecord rec = OfflineRecord::fromJson(item);
             if (rec.courId.empty()) continue;
+            std::vector<std::wstring> recordVideoDirs{videosDir, defaultOfflineVideosDirFor(userId), rootDir};
+            std::vector<std::wstring> recordTmpDirs{tmpDir, defaultOfflineTmpDirFor(userId)};
+            if (!rec.storageDir.empty()) {
+                std::wstring storedVideos = utf8ToWide(rec.storageDir);
+                recordVideoDirs.insert(recordVideoDirs.begin(), storedVideos);
+                // storageDir points to .../<account>/videos. Its sibling tmp
+                // directory is the location used by resumable parts.
+                auto slash = storedVideos.find_last_of(L"\\/");
+                if (slash != std::wstring::npos) {
+                    recordTmpDirs.insert(recordTmpDirs.begin(), joinPath(storedVideos.substr(0, slash), L"tmp"));
+                }
+            }
+            auto dedupDirs = [](std::vector<std::wstring> dirs) {
+                std::vector<std::wstring> out;
+                std::set<std::wstring> seen;
+                for (auto& d : dirs) if (seen.insert(d).second) out.push_back(std::move(d));
+                return out;
+            };
+            recordVideoDirs = dedupDirs(std::move(recordVideoDirs));
+            recordTmpDirs = dedupDirs(std::move(recordTmpDirs));
             if (rec.status == "downloading" || rec.status == "paused") {
                 std::string tok = sanitizeToken(rec.courId);
                 auto checkPart = [&](bool doneFlag, const std::string& role) -> bool {
                     if (!doneFlag) return false;
-                    std::wstring p = joinPath(tmpDir, utf8ToWide(tok + "_" + role + ".part"));
-                    if (!fileExists(p)) return false;
-                    if (!isValidPartFile(p)) {
-                        DeleteFileW(p.c_str());
-                        return false;
+                    for (const auto& d : recordTmpDirs) {
+                        std::wstring p = joinPath(d, utf8ToWide(tok + "_" + role + ".part"));
+                        if (!fileExists(p)) continue;
+                        if (!isValidPartFile(p)) {
+                            DeleteFileW(p.c_str());
+                            return false;
+                        }
+                        return true;
                     }
-                    return true;
+                    return false;
                 };
                 bool needSec = !rec.secondaryUrl.empty() || rec.secondaryDone;
                 bool needAud = !rec.audioUrl.empty() || rec.audioDone;
@@ -1580,9 +1887,11 @@ void StorageManager::loadOfflineIndexLocked(const std::string& userId) {
                 if (decision.dirty) dirty = true;
             } else if (rec.status == "done") {
                 std::wstring safeP = baseName(utf8ToWide(rec.fileName));
-                std::wstring p1 = joinPath(videosDir, safeP);
-                std::wstring p2 = joinPath(rootDir, safeP);
-                std::wstring actualP = fileExists(p1) ? p1 : (fileExists(p2) ? p2 : L"");
+                std::wstring actualP;
+                for (const auto& d : recordVideoDirs) {
+                    std::wstring candidate = joinPath(d, safeP);
+                    if (fileExists(candidate)) { actualP = candidate; break; }
+                }
                 if (actualP.empty()) {
                     rec.status = "error";
                     rec.stage = "缓存异常";
@@ -1612,9 +1921,11 @@ void StorageManager::loadOfflineIndexLocked(const std::string& userId) {
                 }
                 if (rec.status == "done" && !rec.secondaryFileName.empty()) {
                     std::wstring safeS = baseName(utf8ToWide(rec.secondaryFileName));
-                    std::wstring s1 = joinPath(videosDir, safeS);
-                    std::wstring s2 = joinPath(rootDir, safeS);
-                    std::wstring actualS = fileExists(s1) ? s1 : (fileExists(s2) ? s2 : L"");
+                    std::wstring actualS;
+                    for (const auto& d : recordVideoDirs) {
+                        std::wstring candidate = joinPath(d, safeS);
+                        if (fileExists(candidate)) { actualS = candidate; break; }
+                    }
                     if (actualS.empty()) {
                         rec.status = "error";
                         rec.stage = "缓存异常";
@@ -1677,13 +1988,13 @@ bool StorageManager::offlineVideoPath(const AccountSession& expected, const std:
     }
     std::wstring safe = baseName(utf8ToWide(fileName));
     if (safe.empty() || fileExtensionLower(safe) != L"mp4") return true;
-    std::wstring full = joinPath(offlineVideosDirFor(activeUserId_), safe);
-    if (fileExists(full)) {
-        outPath = full;
-        return true;
+    for (const auto& dir : candidateOfflineVideoDirsLocked(activeUserId_, fileName)) {
+        std::wstring full = joinPath(dir, safe);
+        if (fileExists(full)) {
+            outPath = full;
+            return true;
+        }
     }
-    std::wstring legacy = joinPath(offlineRootDirFor(activeUserId_), safe);
-    if (fileExists(legacy)) outPath = legacy;
     return true;
 }
 
@@ -1702,9 +2013,10 @@ StorageApiResult StorageManager::startOfflineDownload(const AccountSession& expe
     std::string viewLabel = (viewMode == "dual") ? "双屏" : ((viewMode == "teacher") ? "仅教师/黑板" : "仅 PPT");
     std::string qualityLabel = (quality == "original") ? "原画" : ((quality == "540p") ? "540P" : ((quality == "480p") ? "480P" : "720P"));
 
+    std::string courseName = payload.value("courseName", "课程回放");
+    std::string lectureTitle = payload.value("lectureTitle", "");
     std::string baseTok = sanitizeToken(courId);
-    std::string suffix = (viewMode == "dual") ? "dual_ppt" : ((viewMode == "teacher") ? "teacher" : "ppt");
-    std::string fileName = baseTok + "_" + suffix + "_" + quality + ".mp4";
+    std::string fileName = readableOfflineVideoFileName(courseName, lectureTitle, courId, viewMode, qualityLabel);
 
     std::string secondaryUrl;
     std::string secondaryFileName;
@@ -1713,7 +2025,7 @@ StorageApiResult StorageManager::startOfflineDownload(const AccountSession& expe
         std::string s = payload["secondaryUrl"].get<std::string>();
         if (isAllowedNuaaURL(s)) {
             secondaryUrl = s;
-            secondaryFileName = baseTok + "_dual_teacher_" + quality + ".mp4";
+            secondaryFileName = readableOfflineVideoFileName(courseName, lectureTitle, courId, viewMode, qualityLabel, true);
             secondaryLocalUrl = "/local/offline-video/" + secondaryFileName;
         }
     }
@@ -1770,6 +2082,7 @@ StorageApiResult StorageManager::startOfflineDownload(const AccountSession& expe
         rec.primaryUrl = primaryUrl;
         rec.secondaryUrl = secondaryUrl;
         rec.audioUrl = audioUrl;
+        rec.storageDir = wideToUtf8(videosDir);
 
         ctx = std::make_shared<JobContext>();
         ctx->courId = courId;
@@ -1805,6 +2118,7 @@ StorageApiResult StorageManager::startOfflineDownload(const AccountSession& expe
     }
 
     launchJobWorker(ctx, runId);
+    appendDiagnosticLog("INFO", "offline-download", "started courId=" + courId + " quality=" + quality + " view=" + viewMode + " streams=" + std::to_string(1 + (!secondaryUrl.empty() ? 1 : 0) + (!audioUrl.empty() ? 1 : 0)));
     return makeOk({{"record", rec.toJson()}});
 }
 
@@ -1912,18 +2226,21 @@ StorageApiResult StorageManager::resumeOffline(const AccountSession& expected, c
         bool allReady = ctx->primaryDone && (!ctx->needSecondary || ctx->secondaryDone) && (!ctx->needAudio || ctx->audioDone);
         ctx->failed = false;
         runId = ctx->desiredRunId.fetch_add(1) + 1;
-        {
-            std::lock_guard<std::mutex> clk(ctx->mu);
-            ctx->lastSampleSec = monotonicSec();
-            ctx->lastSampleBytes = ctx->totalReceivedLocked();
-            ctx->smoothedSpeed = 0.0;
-        }
         it->second.status = "downloading";
         it->second.stage = allReady ? "校验封装中" : "下载中";
         it->second.speedBytesPerSec = 0.0;
         it->second.error.clear();
         out = it->second;
         saveOfflineIndexLocked(uid);
+    }
+    // Keep the lock order consistent with downloadFileWithRange, which takes
+    // ctx->mu before ioMu_. Doing this after releasing ioMu_ avoids a
+    // resume-versus-progress deadlock while a download is active.
+    {
+        std::lock_guard<std::mutex> clk(ctx->mu);
+        ctx->lastSampleSec = monotonicSec();
+        ctx->lastSampleBytes = ctx->totalReceivedLocked();
+        ctx->smoothedSpeed = 0.0;
     }
     launchJobWorker(ctx, runId);
     return makeOk({{"record", out.toJson()}});
@@ -2003,15 +2320,15 @@ StorageApiResult StorageManager::deleteOffline(const AccountSession& expected, c
             if (!job->audioPart.empty()) DeleteFileW(job->audioPart.c_str());
         }
         if (hadRec) {
-            if (!rec.fileName.empty()) {
-                std::wstring safe = baseName(utf8ToWide(rec.fileName));
-                DeleteFileW(joinPath(videosDir, safe).c_str());
-                DeleteFileW(joinPath(rootDir, safe).c_str());
-            }
-            if (!rec.secondaryFileName.empty()) {
-                std::wstring safe = baseName(utf8ToWide(rec.secondaryFileName));
-                DeleteFileW(joinPath(videosDir, safe).c_str());
-                DeleteFileW(joinPath(rootDir, safe).c_str());
+            std::vector<std::wstring> delDirs = {videosDir, defaultOfflineVideosDirFor(uid), rootDir};
+            if (!rec.storageDir.empty()) delDirs.insert(delDirs.begin(), utf8ToWide(rec.storageDir));
+            for (const auto& d : delDirs) {
+                if (!rec.fileName.empty()) {
+                    DeleteFileW(joinPath(d, baseName(utf8ToWide(rec.fileName))).c_str());
+                }
+                if (!rec.secondaryFileName.empty()) {
+                    DeleteFileW(joinPath(d, baseName(utf8ToWide(rec.secondaryFileName))).c_str());
+                }
             }
         }
     };
@@ -2051,17 +2368,20 @@ void StorageManager::updateOfflineStage(const std::shared_ptr<JobContext>& ctx, 
 }
 
 void StorageManager::markOfflineError(const std::shared_ptr<JobContext>& ctx, uint64_t runId, const std::string& message) {
-    std::lock_guard<std::mutex> lk(ioMu_);
-    if (!currentJobLocked(ctx, runId)) return;
-    const auto& courId = ctx->courId;
-    activeJobs_.erase(courId);
-    auto it = offlineRecords_.find(courId);
-    if (it == offlineRecords_.end() || it->second.status == "done") return;
-    it->second.status = "error";
-    it->second.stage = "失败";
-    it->second.error = message;
-    it->second.speedBytesPerSec = 0.0;
-    saveOfflineIndexLocked(ctx->ownerUserId);
+    {
+        std::lock_guard<std::mutex> lk(ioMu_);
+        if (!currentJobLocked(ctx, runId)) return;
+        const auto& courId = ctx->courId;
+        activeJobs_.erase(courId);
+        auto it = offlineRecords_.find(courId);
+        if (it == offlineRecords_.end() || it->second.status == "done") return;
+        it->second.status = "error";
+        it->second.stage = "失败";
+        it->second.error = message;
+        it->second.speedBytesPerSec = 0.0;
+        saveOfflineIndexLocked(ctx->ownerUserId);
+    }
+    appendDiagnosticLog("ERROR", "offline-download", "failed courId=" + ctx->courId + " reason=" + message);
 }
 
 bool StorageManager::downloadFileWithRange(
@@ -2550,6 +2870,7 @@ void StorageManager::launchJobWorker(const std::shared_ptr<JobContext>& ctx, uin
                 }
             }
         }
+        appendDiagnosticLog("INFO", "offline-download", "finished courId=" + ctx->courId + " quality=" + ctx->quality);
     }).detach();
 }
 

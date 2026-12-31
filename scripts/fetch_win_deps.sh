@@ -32,6 +32,20 @@ else
   echo "[deps] WebView2 SDK already present."
 fi
 
+# WebView2.h imports EventToken.h, which is supplied by the Windows SDK but is
+# absent from the NuGet package and from MinGW. Provide the small ABI-compatible
+# declaration required by both toolchains so clean CI runners can compile.
+cat > "$WV2_DIR/EventToken.h" <<'EOF'
+#ifndef FEITIAN_EVENT_TOKEN_H
+#define FEITIAN_EVENT_TOKEN_H
+
+typedef struct EventRegistrationToken {
+    __int64 value;
+} EventRegistrationToken;
+
+#endif
+EOF
+
 if [[ ! -f "$JSON_DIR/json.hpp" ]]; then
   echo "[deps] Downloading nlohmann/json v${JSON_VERSION}..."
   curl -fSL "https://github.com/nlohmann/json/releases/download/v${JSON_VERSION}/json.hpp" -o "$JSON_DIR/json.hpp"

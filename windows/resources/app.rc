@@ -2,12 +2,12 @@
 
 #pragma code_page(65001)
 
-101 ICON "../../build/AppIcon.ico"
+101 ICON "../../build/.cache/AppIcon.ico"
 1 RT_MANIFEST "app.manifest"
 
 VS_VERSION_INFO VERSIONINFO
- FILEVERSION 1,0,0,0
- PRODUCTVERSION 1,0,0,0
+ FILEVERSION 1,2,0,0
+ PRODUCTVERSION 1,2,0,0
  FILEFLAGSMASK 0x3fL
  FILEFLAGS 0x0L
  FILEOS VOS_NT_WINDOWS32
@@ -20,11 +20,11 @@ BEGIN
         BEGIN
             VALUE "CompanyName", "补天云课堂"
             VALUE "FileDescription", "补天云课堂 Windows 桌面版"
-            VALUE "FileVersion", "1.0"
+            VALUE "FileVersion", "1.2"
             VALUE "InternalName", "ButianCloudClassroom"
             VALUE "OriginalFilename", "补天云课堂.exe"
             VALUE "ProductName", "补天云课堂"
-            VALUE "ProductVersion", "1.0"
+            VALUE "ProductVersion", "1.2"
         END
     END
     BLOCK "VarFileInfo"

@@ -2,12 +2,12 @@
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
-APP_VERSION="1.0"
+APP_VERSION="1.2"
 APP_EXE="补天云课堂.exe"
-OUT_STAGE="$ROOT/build/win64"
+OUT_STAGE="$ROOT/build/.cache/win64"
 SETUP_EXE="$ROOT/补天云课堂-v${APP_VERSION}-Setup-win64.exe"
 PORTABLE_ZIP="$ROOT/补天云课堂-v${APP_VERSION}-Portable-win64.zip"
-OBJ_DIR="$ROOT/build/win64-obj"
+OBJ_DIR="$ROOT/build/.cache/win64-obj"
 
 CXX="${MINGW_CXX:-x86_64-w64-mingw32-g++}"
 WINDRES="${MINGW_WINDRES:-x86_64-w64-mingw32-windres}"
