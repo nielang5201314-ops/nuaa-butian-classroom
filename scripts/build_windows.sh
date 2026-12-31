@@ -34,6 +34,7 @@ SRC_FILES=(
   "$ROOT/windows/src/StorageManager.cpp"
   "$ROOT/windows/src/LocalServer.cpp"
   "$ROOT/windows/src/LoginWindow.cpp"
+  "$ROOT/windows/src/UpdateManager.cpp"
   "$ROOT/windows/src/MainWindow.cpp"
   "$ROOT/windows/src/main.cpp"
 )
@@ -54,6 +55,10 @@ CXXFLAGS=(
   -Wno-unused-parameter
 )
 
+UPDATE_MANIFEST_URL="${FEITIAN_UPDATE_MANIFEST_URL:-https://gitee.com/YOUR_OWNER/YOUR_REPOSITORY/raw/main/update.json}"
+CXXFLAGS+=("-DFEITIAN_UPDATE_MANIFEST_URL=\"${UPDATE_MANIFEST_URL}\"")
+CXXFLAGS+=("-DFEITIAN_APP_VERSION=\"$APP_VERSION\"")
+
 OBJ_FILES=("$OBJ_DIR/app_res.o")
 for src in "${SRC_FILES[@]}"; do
   base="$(basename "${src%.cpp}")"
@@ -67,7 +72,7 @@ done
   -o "$OUT_STAGE/$APP_EXE" \
   "${OBJ_FILES[@]}" \
   -lws2_32 -lwinhttp -ldwmapi -lcomdlg32 -lcomctl32 -lole32 -loleaut32 -lshell32 -lshlwapi -luuid \
-  -lmfplat -lmfreadwrite -lmfuuid -lpropsys -lgdi32 -luser32 -ladvapi32
+  -lmfplat -lmfreadwrite -lmfuuid -lpropsys -lgdi32 -luser32 -ladvapi32 -lbcrypt
 
 cp "$ROOT/windows/third_party/webview2/WebView2Loader.dll" "$OUT_STAGE/WebView2Loader.dll"
 cp -R "$ROOT/web/dist/." "$OUT_STAGE/web/"

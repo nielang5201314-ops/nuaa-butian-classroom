@@ -22,6 +22,8 @@
     <string>1.2.0</string>
     <key>CFBundleVersion</key>
     <string>12</string>
+    <key>FeitianUpdateManifestURL</key>
+    <string>https://gitee.com/YOUR_OWNER/YOUR_REPOSITORY/raw/main/update.json</string>
     <key>LSMinimumSystemVersion</key>
     <string>14.0</string>
     <key>NSHighResolutionCapable</key>

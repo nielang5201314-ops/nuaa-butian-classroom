@@ -8,6 +8,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKSc
     private var localServer: LocalServer?
     private var loginWC: LoginWindowController?
     private var serverPort: UInt16 = 0
+    private var updateCheckInFlight = false
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         setupMenus()
@@ -92,6 +93,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKSc
         if let url = URL(string: urlStr) {
             webView.load(URLRequest(url: url))
         }
+
+        // Check silently on launch. The app menu also exposes a manual check.
+        checkForUpdates(manual: false)
     }
 
     private func savedThemeMode() -> String {
@@ -226,6 +230,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKSc
         let appItem = NSMenuItem()
         let appMenu = NSMenu()
         appMenu.addItem(withTitle: "关于补天云课堂", action: #selector(NSApplication.orderFrontStandardAboutPanel(_:)), keyEquivalent: "")
+        appMenu.addItem(withTitle: "检查更新...", action: #selector(menuCheckForUpdates), keyEquivalent: "")
         appMenu.addItem(.separator())
         appMenu.addItem(withTitle: "设置...", action: #selector(menuOpenSettings), keyEquivalent: ",")
         appMenu.addItem(.separator())
@@ -277,6 +282,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKSc
     @objc private func menuOpenSettings() {
         webView.evaluateJavaScript("window.__feitianNativeEvent && window.__feitianNativeEvent({type:'openSettings'});", completionHandler: nil)
     }
+    @objc private func menuCheckForUpdates() { checkForUpdates(manual: true) }
     @objc private func menuOpenLogin() { openLoginWindow() }
     @objc private func menuReload() {
         webView.evaluateJavaScript("window.__feitianNativeEvent && window.__feitianNativeEvent({type:'reload'});", completionHandler: nil)
@@ -289,6 +295,62 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKSc
     private func sendThemeEvent(_ mode: String) {
         setAppearance(mode)
         webView.evaluateJavaScript("window.__feitianNativeEvent && window.__feitianNativeEvent({type:'setTheme',payload:'\(mode)'});", completionHandler: nil)
+    }
+
+    private func checkForUpdates(manual: Bool) {
+        guard !updateCheckInFlight else { return }
+        updateCheckInFlight = true
+        let currentVersion = (Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String) ?? "1.3.0"
+        FeitianUpdateManager.shared.check(currentVersion: currentVersion) { [weak self] result in
+            DispatchQueue.main.async {
+                guard let self else { return }
+                self.updateCheckInFlight = false
+                switch result {
+                case .success(let info):
+                    guard let info else {
+                        if manual {
+                            self.showUpdateAlert(title: "已是最新版本", message: "当前版本 \(currentVersion) 已经是最新版本。", buttons: ["确定"])
+                        }
+                        return
+                    }
+                    self.offerUpdate(info)
+                case .failure(let error):
+                    if manual {
+                        self.showUpdateAlert(title: "检查更新失败", message: error.localizedDescription, buttons: ["确定"])
+                    }
+                }
+            }
+        }
+    }
+
+    private func offerUpdate(_ info: FeitianUpdateInfo) {
+        let alert = NSAlert()
+        alert.messageText = "发现新版本 \(info.version)"
+        alert.informativeText = info.releaseNotes.isEmpty ? "现在下载更新包并打开安装程序。" : info.releaseNotes + "\n\n现在下载更新包并打开安装程序。"
+        alert.alertStyle = .informational
+        alert.addButton(withTitle: "下载并安装")
+        alert.addButton(withTitle: "稍后")
+        guard alert.runModal() == .alertFirstButtonReturn else { return }
+
+        FeitianUpdateManager.shared.downloadAndOpen(info) { result in
+            DispatchQueue.main.async {
+                switch result {
+                case .success:
+                    self.showUpdateAlert(title: "更新包已下载", message: "安装包已经打开，请按安装程序提示完成更新。", buttons: ["确定"])
+                case .failure(let error):
+                    self.showUpdateAlert(title: "下载更新失败", message: error.localizedDescription, buttons: ["确定"])
+                }
+            }
+        }
+    }
+
+    private func showUpdateAlert(title: String, message: String, buttons: [String]) {
+        let alert = NSAlert()
+        alert.messageText = title
+        alert.informativeText = message
+        alert.alertStyle = .informational
+        for button in buttons { alert.addButton(withTitle: button) }
+        alert.runModal()
     }
 
     // MARK: - NSWindowDelegate (Fullscreen Sync)

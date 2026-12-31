@@ -25,6 +25,10 @@ constexpr const wchar_t* kMainClassName = L"ButianCloudClassroomWindowClass";
 constexpr UINT WM_DISPATCH_UI = WM_APP + 1;
 constexpr UINT_PTR kResizeTimerId = 42;
 constexpr const wchar_t* kWebView2DownloadUrl = L"https://go.microsoft.com/fwlink/p/?LinkId=2124703";
+#ifndef FEITIAN_APP_VERSION
+#define FEITIAN_APP_VERSION "1.2"
+#endif
+constexpr const char* kCurrentAppVersion = FEITIAN_APP_VERSION;
 } // namespace
 
 const wchar_t* MainWindow::className() {
@@ -148,6 +152,7 @@ bool MainWindow::createAndShow() {
     ShowWindow(hwnd_, SW_SHOW);
     UpdateWindow(hwnd_);
     initWebView();
+    checkForUpdates(false);
     return true;
 }
 
@@ -178,6 +183,54 @@ void MainWindow::dispatchUi(std::function<void()> fn) {
         uiTasks_.push(std::move(fn));
     }
     if (hwnd_) PostMessageW(hwnd_, WM_DISPATCH_UI, 0, 0);
+}
+
+void MainWindow::checkForUpdates(bool manual) {
+    auto alive = alive_;
+    UpdateManager::checkAsync(kCurrentAppVersion, [this, alive, manual](UpdateCheckResult result) {
+        if (!alive->load()) return;
+        dispatchUi([this, alive, manual, result = std::move(result)]() mutable {
+            if (!alive->load()) return;
+            if (!result.ok) {
+                if (manual) {
+                    MessageBoxW(hwnd_, utf8ToWide(result.error).c_str(), L"检查更新失败", MB_ICONWARNING | MB_OK);
+                }
+                return;
+            }
+            if (!result.available) {
+                if (manual) {
+                    MessageBoxW(hwnd_, L"当前已经是最新版本。", L"检查更新", MB_ICONINFORMATION | MB_OK);
+                }
+                return;
+            }
+            offerUpdate(result.info);
+        });
+    });
+}
+
+void MainWindow::offerUpdate(const UpdateInfo& info) {
+    std::wstring text = L"发现新版本 " + utf8ToWide(info.version) + L"。\n\n";
+    text += info.releaseNotes.empty() ? L"现在下载更新包并打开安装程序吗？" : utf8ToWide(info.releaseNotes) + L"\n\n现在下载更新包并打开安装程序吗？";
+    if (MessageBoxW(hwnd_, text.c_str(), L"补天云课堂更新", MB_ICONINFORMATION | MB_YESNO) != IDYES) return;
+
+    MessageBoxW(hwnd_, L"更新包正在后台下载，下载完成后会自动打开安装程序。", L"正在下载更新", MB_ICONINFORMATION | MB_OK);
+    auto alive = alive_;
+    UpdateManager::downloadAsync(info, [this, alive](bool ok, std::wstring path, std::string error) {
+        if (!alive->load()) return;
+        dispatchUi([this, alive, ok, path = std::move(path), error = std::move(error)]() mutable {
+            if (!alive->load()) return;
+            if (!ok) {
+                MessageBoxW(hwnd_, utf8ToWide(error).c_str(), L"下载更新失败", MB_ICONWARNING | MB_OK);
+                return;
+            }
+            HINSTANCE launched = ShellExecuteW(nullptr, L"open", path.c_str(), nullptr, nullptr, SW_SHOWNORMAL);
+            if (reinterpret_cast<INT_PTR>(launched) <= 32) {
+                MessageBoxW(hwnd_, L"更新包已下载，但无法自动打开。请到应用数据目录的 updates 文件夹中手动运行安装包。", L"更新包已下载", MB_ICONWARNING | MB_OK);
+                return;
+            }
+            PostMessageW(hwnd_, WM_CLOSE, 0, 0);
+        });
+    });
 }
 
 void MainWindow::drainUiTasks() {

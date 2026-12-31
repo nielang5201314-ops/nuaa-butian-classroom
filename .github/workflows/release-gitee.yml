@@ -1,0 +1,221 @@
+name: Build and publish Gitee release
+
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: 'Release tag, for example v1.2.1'
+        required: true
+        default: 'v1.2.1'
+
+permissions:
+  contents: write
+
+env:
+  GITEE_OWNER: ${{ vars.GITEE_OWNER || 'Iris' }}
+  GITEE_REPO: ${{ vars.GITEE_REPO || 'nuaa-butian-classroom' }}
+  MANIFEST_URL: https://gitee.com/${{ vars.GITEE_OWNER || 'Iris' }}/${{ vars.GITEE_REPO || 'nuaa-butian-classroom' }}/raw/main/update.json
+
+jobs:
+  build-windows:
+    runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.meta.outputs.version }}
+      tag: ${{ steps.meta.outputs.tag }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+      - id: meta
+        shell: bash
+        run: |
+          if [[ "$GITHUB_EVENT_NAME" == "workflow_dispatch" ]]; then
+            tag="${{ inputs.tag }}"
+          else
+            tag="$GITHUB_REF_NAME"
+          fi
+          [[ "$tag" == v* ]] || { echo "Tag must start with v" >&2; exit 1; }
+          echo "tag=$tag" >> "$GITHUB_OUTPUT"
+          version="$(printf '%s' "$tag" | sed 's/^v//')"
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+      - name: Install Windows build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y g++-mingw-w64-x86-64 nsis unzip curl python3
+      - name: Install web dependencies and test
+        working-directory: web
+        run: |
+          npm ci
+          npm run typecheck
+          npm test
+      - name: Build Windows installer
+        env:
+          VERSION: ${{ steps.meta.outputs.version }}
+          FEITIAN_UPDATE_MANIFEST_URL: ${{ env.MANIFEST_URL }}
+        run: |
+          sed -i -E "s/^APP_VERSION=\"[^\"]*\"/APP_VERSION=\"$VERSION\"/" scripts/build_windows.sh
+          sed -i -E "s/^!define APP_VERSION \"[^\"]*\"/!define APP_VERSION \"$VERSION\"/" windows/installer.nsi
+          chmod +x scripts/fetch_win_deps.sh scripts/build_windows.sh
+          ./scripts/build_windows.sh
+      - uses: actions/upload-artifact@v4
+        with:
+          name: windows-${{ steps.meta.outputs.version }}
+          path: |
+            补天云课堂-v${{ steps.meta.outputs.version }}-Setup-win64.exe
+            补天云课堂-v${{ steps.meta.outputs.version }}-Portable-win64.zip
+          if-no-files-found: error
+
+  build-macos:
+    runs-on: macos-14
+    outputs:
+      version: ${{ steps.meta.outputs.version }}
+      tag: ${{ steps.meta.outputs.tag }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+      - id: meta
+        shell: bash
+        run: |
+          if [[ "$GITHUB_EVENT_NAME" == "workflow_dispatch" ]]; then
+            tag="${{ inputs.tag }}"
+          else
+            tag="$GITHUB_REF_NAME"
+          fi
+          [[ "$tag" == v* ]] || { echo "Tag must start with v" >&2; exit 1; }
+          echo "tag=$tag" >> "$GITHUB_OUTPUT"
+          version="$(printf '%s' "$tag" | sed 's/^v//')"
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+      - name: Install web dependencies and test
+        working-directory: web
+        run: |
+          npm ci
+          npm run typecheck
+          npm test
+      - name: Build macOS DMG
+        env:
+          VERSION: ${{ steps.meta.outputs.version }}
+          FEITIAN_UPDATE_MANIFEST_URL: ${{ env.MANIFEST_URL }}
+          APP_VERSION: ${{ steps.meta.outputs.version }}
+        run: |
+          /usr/libexec/PlistBuddy -c "Set :CFBundleShortVersionString $VERSION" macos/Info.plist
+          /usr/libexec/PlistBuddy -c "Set :CFBundleVersion $GITHUB_RUN_NUMBER" macos/Info.plist
+          chmod +x scripts/build_app.sh scripts/build_dmg.sh
+          ./scripts/build_app.sh
+          ./scripts/build_dmg.sh
+      - uses: actions/upload-artifact@v4
+        with:
+          name: macos-${{ steps.meta.outputs.version }}
+          path: build/.cache/补天云课堂-v${{ steps.meta.outputs.version }}-Setup-macOS-arm64.dmg
+          if-no-files-found: error
+
+  publish-gitee:
+    needs: [build-windows, build-macos]
+    runs-on: ubuntu-latest
+    env:
+      GITEE_TOKEN: ${{ secrets.GITEE_TOKEN }}
+      GITEE_OWNER: ${{ vars.GITEE_OWNER || 'Iris' }}
+      GITEE_REPO: ${{ vars.GITEE_REPO || 'nuaa-butian-classroom' }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: '*'
+          merge-multiple: true
+          path: release
+      - name: Prepare manifest
+        env:
+          VERSION: ${{ needs.build-windows.outputs.version }}
+          TAG: ${{ needs.build-windows.outputs.tag }}
+        run: |
+          set -euo pipefail
+          test -n "$GITEE_TOKEN" || { echo "GITEE_TOKEN is missing" >&2; exit 1; }
+          WIN_FILE="$(find release -type f -name '*-Setup-win64.exe' | head -n 1)"
+          MAC_FILE="$(find release -type f -name '*-Setup-macOS-arm64.dmg' | head -n 1)"
+          test -n "$WIN_FILE" && test -n "$MAC_FILE"
+          WIN_NAME="$(basename "$WIN_FILE")"
+          MAC_NAME="$(basename "$MAC_FILE")"
+          WIN_SHA="$(sha256sum "$WIN_FILE" | awk '{print $1}')"
+          MAC_SHA="$(sha256sum "$MAC_FILE" | awk '{print $1}')"
+          python3 - "$VERSION" "$TAG" "$WIN_NAME" "$WIN_SHA" "$MAC_NAME" "$MAC_SHA" "$GITEE_OWNER" "$GITEE_REPO" <<'PY'
+          import json, sys
+          version, tag, win_name, win_sha, mac_name, mac_sha, owner, repo = sys.argv[1:]
+          base = f"https://gitee.com/{owner}/{repo}/releases/download/{tag}"
+          manifest = {
+              "version": version,
+              "releaseNotes": f"补天云课堂 {version} 版本更新",
+              "platforms": {
+                  "windows-x64": {"url": f"{base}/{win_name}", "fileName": win_name, "sha256": win_sha},
+                  "macos-arm64": {"url": f"{base}/{mac_name}", "fileName": mac_name, "sha256": mac_sha},
+              },
+          }
+          with open("update.json", "w", encoding="utf-8") as f:
+              json.dump(manifest, f, ensure_ascii=False, indent=2)
+              f.write("\n")
+          PY
+          cat update.json
+      - name: Wait for the mirrored tag on Gitee
+        env:
+          TAG: ${{ needs.build-windows.outputs.tag }}
+        run: |
+          for attempt in {1..18}; do
+            if git ls-remote --exit-code "https://gitee.com/$GITEE_OWNER/$GITEE_REPO.git" "refs/tags/$TAG" >/dev/null 2>&1; then
+              exit 0
+            fi
+            sleep 10
+          done
+          echo "The tag has not reached Gitee yet" >&2
+          exit 1
+      - name: Create or reuse Gitee release
+        id: release
+        env:
+          TAG: ${{ needs.build-windows.outputs.tag }}
+          VERSION: ${{ needs.build-windows.outputs.version }}
+        run: |
+          set -euo pipefail
+          api="https://gitee.com/api/v5/repos/$GITEE_OWNER/$GITEE_REPO"
+          release_json="$(curl --fail-with-body -sS -G "$api/releases/tags/$TAG" --data-urlencode "access_token=$GITEE_TOKEN" || true)"
+          release_id="$(printf '%s' "$release_json" | jq -r '.id // empty')"
+          if [[ -z "$release_id" ]]; then
+            release_json="$(curl --fail-with-body -sS -X POST "$api/releases" \
+              --data-urlencode "access_token=$GITEE_TOKEN" \
+              --data-urlencode "tag_name=$TAG" \
+              --data-urlencode "name=补天云课堂 $VERSION" \
+              --data-urlencode "body=补天云课堂 $VERSION 自动发布")"
+            release_id="$(printf '%s' "$release_json" | jq -r '.id // empty')"
+          fi
+          test -n "$release_id" || { echo "Could not create or find the Gitee release" >&2; exit 1; }
+          echo "release_id=$release_id" >> "$GITHUB_OUTPUT"
+      - name: Upload installers to Gitee release
+        env:
+          RELEASE_ID: ${{ steps.release.outputs.release_id }}
+        run: |
+          set -euo pipefail
+          api="https://gitee.com/api/v5/repos/$GITEE_OWNER/$GITEE_REPO/releases/$RELEASE_ID/attach_files"
+          find release -type f \( -name '*-Setup-win64.exe' -o -name '*-Setup-macOS-arm64.dmg' \) -print0 |
+            while IFS= read -r -d '' file; do
+              curl --fail-with-body -sS -X POST "$api" \
+                --data-urlencode "access_token=$GITEE_TOKEN" \
+                -F "file=@$file"
+            done
+      - name: Publish update manifest to GitHub main
+        run: |
+          set -euo pipefail
+          git fetch origin main
+          manifest_worktree="$RUNNER_TEMP/manifest-main"
+          git worktree add --detach "$manifest_worktree" origin/main
+          cp update.json "$manifest_worktree/update.json"
+          cd "$manifest_worktree"
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add update.json
+          if git diff --cached --quiet; then
+            exit 0
+          fi
+          git commit -m "chore: publish update manifest for ${{ needs.build-windows.outputs.tag }}"
+          git push origin HEAD:main
