@@ -199,8 +199,7 @@ jobs:
           api="https://gitee.com/api/v5/repos/$GITEE_OWNER/$GITEE_REPO/releases/$RELEASE_ID/attach_files"
           find release -type f \( -name '*-Setup-win64.exe' -o -name '*-Setup-macOS-arm64.dmg' \) -print0 |
             while IFS= read -r -d '' file; do
-              curl --fail-with-body -sS -X POST "$api" \
-                --data-urlencode "access_token=$GITEE_TOKEN" \
+              curl --fail-with-body -sS -X POST "$api?access_token=$GITEE_TOKEN" \
                 -F "file=@$file"
             done
       - name: Publish update manifest to GitHub main

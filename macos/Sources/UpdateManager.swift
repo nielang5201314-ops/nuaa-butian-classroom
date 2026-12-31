@@ -56,7 +56,7 @@ final class FeitianUpdateManager {
         }
 
         var request = URLRequest(url: url)
-        request.setValue("FeitianClassroomUpdate/1.3dev", forHTTPHeaderField: "User-Agent")
+        request.setValue("FeitianClassroomUpdate/1", forHTTPHeaderField: "User-Agent")
         request.cachePolicy = .reloadIgnoringLocalCacheData
 
         session.dataTask(with: request) { [weak self] data, response, error in
