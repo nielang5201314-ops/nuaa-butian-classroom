@@ -198,9 +198,15 @@ jobs:
         run: |
           set -euo pipefail
           api="https://gitee.com/api/v5/repos/$GITEE_OWNER/$GITEE_REPO/releases/$RELEASE_ID/attach_files"
+          existing="$(curl --fail-with-body --connect-timeout 20 --max-time 60 -sS "https://gitee.com/api/v5/repos/$GITEE_OWNER/$GITEE_REPO/releases/$RELEASE_ID/attach_files" | jq -r '.[].name')"
           find release -type f \( -name '*-Setup-win64.exe' -o -name '*-Setup-macOS-arm64.dmg' \) -print0 |
             while IFS= read -r -d '' file; do
-              curl --fail-with-body -sS -X POST "$api?access_token=$GITEE_TOKEN" \
+              name="$(basename "$file")"
+              if printf '%s\n' "$existing" | grep -Fxq "$name"; then
+                echo "Already uploaded $name"
+                continue
+              fi
+              curl --fail-with-body --connect-timeout 20 --max-time 300 -sS -X POST "$api?access_token=$GITEE_TOKEN" \
                 -F "file=@$file"
             done
       - name: Publish update manifest to GitHub main
