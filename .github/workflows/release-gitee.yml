@@ -15,9 +15,9 @@ permissions:
   contents: write
 
 env:
-  GITEE_OWNER: ${{ vars.GITEE_OWNER || 'Iris' }}
+  GITEE_OWNER: ${{ vars.GITEE_OWNER || 'liucheng270' }}
   GITEE_REPO: ${{ vars.GITEE_REPO || 'nuaa-butian-classroom' }}
-  MANIFEST_URL: https://gitee.com/${{ vars.GITEE_OWNER || 'Iris' }}/${{ vars.GITEE_REPO || 'nuaa-butian-classroom' }}/raw/main/update.json
+  MANIFEST_URL: https://gitee.com/${{ vars.GITEE_OWNER || 'liucheng270' }}/${{ vars.GITEE_REPO || 'nuaa-butian-classroom' }}/raw/main/update.json
 
 jobs:
   build-windows:
@@ -119,7 +119,7 @@ jobs:
     runs-on: ubuntu-latest
     env:
       GITEE_TOKEN: ${{ secrets.GITEE_TOKEN }}
-      GITEE_OWNER: ${{ vars.GITEE_OWNER || 'Iris' }}
+      GITEE_OWNER: ${{ vars.GITEE_OWNER || 'liucheng270' }}
       GITEE_REPO: ${{ vars.GITEE_REPO || 'nuaa-butian-classroom' }}
     steps:
       - uses: actions/checkout@v4
