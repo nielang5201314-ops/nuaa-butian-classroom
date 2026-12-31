@@ -22,8 +22,8 @@ if [[ ! -f "$WV2_DIR/WebView2.h" || ! -f "$WV2_DIR/WebView2Loader.dll" ]]; then
     curl -fSL "https://www.nuget.org/api/v2/package/Microsoft.Web.WebView2" -o "$TMP_ZIP"
   fi
 
-  unzip -q "$TMP_ZIP" "build/native/include/WebView2.h" "build/native/x64/WebView2Loader.dll" -d "$TMP_DIR"
-  cp "$TMP_DIR/build/native/include/WebView2.h" "$WV2_DIR/WebView2.h"
+  unzip -q "$TMP_ZIP" 'build/native/include/*' "build/native/x64/WebView2Loader.dll" -d "$TMP_DIR"
+  cp "$TMP_DIR/build/native/include/"*.h "$WV2_DIR/"
   cp "$TMP_DIR/build/native/x64/WebView2Loader.dll" "$WV2_DIR/WebView2Loader.dll"
   rm -f "$TMP_ZIP"
   rm -rf "$TMP_DIR"
