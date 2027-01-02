@@ -11,6 +11,9 @@
 #include <algorithm>
 #include <cctype>
 #include <cstdio>
+#include <functional>
+#include <bcrypt.h>
+#include <mutex>
 #include <sstream>
 #include <vector>
 
@@ -20,17 +23,12 @@ namespace ft {
 
 static std::string generateLocalAuthToken() {
     unsigned char bytes[32]{};
-    GUID g1{};
-    GUID g2{};
-    if (SUCCEEDED(CoCreateGuid(&g1)) && SUCCEEDED(CoCreateGuid(&g2))) {
-        memcpy(bytes, &g1, 16);
-        memcpy(bytes + 16, &g2, 16);
-    } else {
-        // Fallback if COM GUID fails unexpectedly
-        uint64_t seed = GetTickCount64() ^ (static_cast<uint64_t>(GetCurrentProcessId()) << 32);
-        for (size_t i = 0; i < sizeof(bytes); ++i) {
-            seed = seed * 6364136223846793005ULL + 1442695040888963407ULL;
-            bytes[i] = static_cast<unsigned char>((seed >> 33) & 0xFF);
+    if (BCryptGenRandom(nullptr, bytes, sizeof(bytes), BCRYPT_USE_SYSTEM_PREFERRED_RNG) != 0) {
+        GUID g1{};
+        GUID g2{};
+        if (SUCCEEDED(CoCreateGuid(&g1)) && SUCCEEDED(CoCreateGuid(&g2))) {
+            memcpy(bytes, &g1, 16);
+            memcpy(bytes + 16, &g2, 16);
         }
     }
     char hex[65]{};
@@ -123,6 +121,11 @@ void LocalServer::stop() {
     if (wasRunning && acceptThread_.joinable()) {
         acceptThread_.join();
     }
+    stopPreloadCache();
+    {
+        std::unique_lock<std::mutex> lk(workersMu_);
+        workersCv_.wait(lk, [this]() { return activeWorkers_ == 0; });
+    }
     if (wsaStarted_) {
         WSACleanup();
         wsaStarted_ = false;
@@ -140,7 +143,18 @@ void LocalServer::acceptLoop() {
         }
         int noDelay = 1;
         setsockopt(client, IPPROTO_TCP, TCP_NODELAY, reinterpret_cast<const char*>(&noDelay), sizeof(noDelay));
-        std::thread([this, client]() { handleClient(client); }).detach();
+        DWORD sndTimeoutMs = 30000;
+        setsockopt(client, SOL_SOCKET, SO_SNDTIMEO, reinterpret_cast<const char*>(&sndTimeoutMs), sizeof(sndTimeoutMs));
+        {
+            std::lock_guard<std::mutex> lk(workersMu_);
+            ++activeWorkers_;
+        }
+        std::thread([this, client]() {
+            handleClient(client);
+            std::lock_guard<std::mutex> lk(workersMu_);
+            if (activeWorkers_ > 0) --activeWorkers_;
+            if (activeWorkers_ == 0) workersCv_.notify_all();
+        }).detach();
     }
 }
 
@@ -166,11 +180,11 @@ void LocalServer::handleClient(SOCKET s) {
                 } else {
                     handleApiProxy(s, req, path, query);
                 }
-            } else if (path == "/media") {
+            } else if (path == "/media" || path == "/media.mp4" || path == "/media.m3u8") {
                 if (!isAuthorized(req, query, true)) {
                     sendJson(s, 403, R"({"error":"未授权的本地请求","errorCode":"unauthorized_local"})", isHead);
                 } else {
-                    handleMediaStream(s, req, query);
+                    handleMediaStream(s, req, path, query);
                 }
             } else if (path.rfind("/local/", 0) == 0) {
                 bool allowQueryToken = path.rfind("/local/note-image/", 0) == 0 || path.rfind("/local/offline-video/", 0) == 0;
@@ -236,37 +250,43 @@ bool LocalServer::readHttpRequest(SOCKET s, HttpRequest& outReq) {
         lineStart = crlf + 2;
     }
 
+    if (auto teIt = outReq.headers.find("transfer-encoding"); teIt != outReq.headers.end()) {
+        if (toLowerAscii(teIt->second).find("chunked") != std::string::npos) {
+            return false;
+        }
+    }
     if (auto it = outReq.headers.find("content-length"); it != outReq.headers.end()) {
         std::string rawCl = trimAscii(it->second);
         if (!rawCl.empty()) {
             bool allDigits = std::all_of(rawCl.begin(), rawCl.end(), [](unsigned char c) { return std::isdigit(c) != 0; });
-            if (allDigits) {
-                size_t cl = 0;
-                try {
-                    cl = static_cast<size_t>(std::stoull(rawCl));
-                } catch (...) {
-                    outReq.payloadTooLarge = true;
-                    outReq.body.clear();
-                    return true;
-                }
-                if (!isBodyLengthAllowed(cl)) {
-                    outReq.payloadTooLarge = true;
-                    outReq.body.clear();
-                    return true;
-                }
-                if (outReq.body.size() > kMaxLocalRequestBodyBytes) {
-                    outReq.payloadTooLarge = true;
-                    outReq.body.clear();
-                    return true;
-                }
-                while (outReq.body.size() < cl) {
-                    int toRecv = static_cast<int>(std::min(sizeof(temp), cl - outReq.body.size()));
-                    int n = recv(s, temp, toRecv, 0);
-                    if (n <= 0) break;
-                    outReq.body.append(temp, static_cast<size_t>(n));
-                }
-                if (outReq.body.size() > cl) outReq.body.resize(cl);
+            if (!allDigits) {
+                return false;
             }
+            size_t cl = 0;
+            try {
+                cl = static_cast<size_t>(std::stoull(rawCl));
+            } catch (...) {
+                outReq.payloadTooLarge = true;
+                outReq.body.clear();
+                return true;
+            }
+            if (!isBodyLengthAllowed(cl)) {
+                outReq.payloadTooLarge = true;
+                outReq.body.clear();
+                return true;
+            }
+            if (outReq.body.size() > kMaxLocalRequestBodyBytes) {
+                outReq.payloadTooLarge = true;
+                outReq.body.clear();
+                return true;
+            }
+            while (outReq.body.size() < cl) {
+                int toRecv = static_cast<int>(std::min(sizeof(temp), cl - outReq.body.size()));
+                int n = recv(s, temp, toRecv, 0);
+                if (n <= 0) return false;
+                outReq.body.append(temp, static_cast<size_t>(n));
+            }
+            if (outReq.body.size() > cl) outReq.body.resize(cl);
         }
     }
     if (!isBodyLengthAllowed(outReq.body.size())) {
@@ -329,15 +349,473 @@ void LocalServer::handleApiProxy(SOCKET s, const HttpRequest& req, const std::st
     sendRaw(s, res.status, ct, res.body, isHead);
 }
 
+// MARK: - Lightweight chunked read-ahead cache for online MP4 streaming
+namespace {
+struct PreloadChunkInfo {
+    std::wstring path;
+    int64_t size = 0;
+    uint64_t lastAccessTick = 0;
+};
+
+struct PreloadStreamMeta {
+    std::string url;
+    std::string key;
+    int64_t totalLength = 0;
+    std::string contentType = "video/mp4";
+    int64_t anchorOffset = 0;
+    std::map<int64_t, PreloadChunkInfo> chunks;
+};
+
+class WinMediaPreloadCache {
+public:
+    static constexpr int64_t kChunkSize = 2 * 1024 * 1024;
+    static constexpr int64_t kReadAheadBytes = 64 * 1024 * 1024;
+    static constexpr int64_t kMaxTotalBytes = 512 * 1024 * 1024;
+    static constexpr int64_t kMaxServeSpanBytes = 4 * 1024 * 1024;
+
+    static WinMediaPreloadCache& shared() {
+        static WinMediaPreloadCache inst;
+        return inst;
+    }
+
+    static bool parseByteRange(const std::string& header, int64_t& outStart, bool& outHasEnd, int64_t& outEnd) {
+        outStart = 0;
+        outHasEnd = false;
+        outEnd = 0;
+        std::string lower = toLowerAscii(header);
+        if (lower.rfind("bytes=", 0) != 0) return false;
+        std::string spec = header.substr(6);
+        if (spec.find(',') != std::string::npos) return false;
+        auto dash = spec.find('-');
+        if (dash == std::string::npos) return false;
+        std::string sPart = spec.substr(0, dash);
+        std::string ePart = spec.substr(dash + 1);
+        if (sPart.empty()) return false;
+        try {
+            outStart = std::stoll(sPart);
+            if (outStart < 0) return false;
+            if (!ePart.empty()) {
+                outEnd = std::stoll(ePart);
+                if (outEnd < outStart) return false;
+                outHasEnd = true;
+            }
+            return true;
+        } catch (...) {
+            return false;
+        }
+    }
+
+    void configure(const std::vector<std::string>& urls, bool enabled) {
+        {
+            std::lock_guard<std::mutex> lk(mu_);
+            enabled_ = enabled;
+            activeKeys_.clear();
+            if (enabled) {
+                for (const auto& u : urls) {
+                    std::string k = keyFor(u);
+                    if (std::find(activeKeys_.begin(), activeKeys_.end(), k) == activeKeys_.end()) {
+                        activeKeys_.push_back(k);
+                    }
+                    auto& meta = streams_[k];
+                    meta.url = u;
+                    meta.key = k;
+                }
+            }
+        }
+        if (enabled) ensureWorkerRunning();
+    }
+
+    void notePlaybackRead(const std::string& url, int64_t offset) {
+        bool wake = false;
+        {
+            std::lock_guard<std::mutex> lk(mu_);
+            std::string k = keyFor(url);
+            auto& meta = streams_[k];
+            meta.url = url;
+            meta.key = k;
+            meta.anchorOffset = (offset > 0) ? offset : 0;
+            wake = enabled_ && std::find(activeKeys_.begin(), activeKeys_.end(), k) != activeKeys_.end();
+        }
+        if (wake) ensureWorkerRunning();
+    }
+
+    void updateMetadata(const std::string& url, int64_t totalLen, const std::string& ct) {
+        if (totalLen <= 0) return;
+        bool wake = false;
+        {
+            std::lock_guard<std::mutex> lk(mu_);
+            std::string k = keyFor(url);
+            auto& meta = streams_[k];
+            meta.url = url;
+            meta.key = k;
+            meta.totalLength = totalLen;
+            if (!ct.empty()) meta.contentType = ct;
+            wake = enabled_ && std::find(activeKeys_.begin(), activeKeys_.end(), k) != activeKeys_.end();
+        }
+        if (wake) ensureWorkerRunning();
+    }
+
+    bool serveCachedRange(
+        SOCKET s,
+        const std::string& url,
+        int64_t start,
+        bool hasEnd,
+        int64_t reqEnd,
+        const std::function<bool(SOCKET, const void*, size_t)>& sendAllFn
+    ) {
+        if (start < 0) return false;
+        struct Slice { std::wstring path; int64_t offset; int64_t len; };
+        std::vector<Slice> slices;
+        int64_t totalLen = 0;
+        std::string ct = "video/mp4";
+        uint64_t nowTick = GetTickCount64();
+        {
+            std::lock_guard<std::mutex> lk(mu_);
+            auto it = streams_.find(keyFor(url));
+            if (it == streams_.end() || it->second.totalLength <= 0 || start >= it->second.totalLength) return false;
+            auto& meta = it->second;
+            totalLen = meta.totalLength;
+            ct = meta.contentType;
+            int64_t maxEnd = totalLen - 1;
+            if (hasEnd && reqEnd < maxEnd) maxEnd = reqEnd;
+            if (start + kMaxServeSpanBytes - 1 < maxEnd) maxEnd = start + kMaxServeSpanBytes - 1;
+            int64_t cursor = start;
+            while (cursor <= maxEnd) {
+                int64_t idx = cursor / kChunkSize;
+                auto cit = meta.chunks.find(idx);
+                if (cit == meta.chunks.end()) break;
+                int64_t chunkStart = idx * kChunkSize;
+                int64_t chunkEnd = chunkStart + cit->second.size - 1;
+                if (cursor < chunkStart || cursor > chunkEnd) break;
+                int64_t takeEnd = (chunkEnd < maxEnd) ? chunkEnd : maxEnd;
+                cit->second.lastAccessTick = nowTick;
+                slices.push_back({cit->second.path, cursor - chunkStart, takeEnd - cursor + 1});
+                cursor = takeEnd + 1;
+            }
+        }
+        if (slices.empty()) return false;
+        int64_t serveLen = 0;
+        for (const auto& sl : slices) serveLen += sl.len;
+        int64_t serveEnd = start + serveLen - 1;
+        std::ostringstream oss;
+        oss << "HTTP/1.1 206 Partial Content\r\n"
+            << "Content-Type: " << ct << "\r\n"
+            << "Content-Length: " << serveLen << "\r\n"
+            << "Content-Range: bytes " << start << "-" << serveEnd << "/" << totalLen << "\r\n"
+            << "Accept-Ranges: bytes\r\n"
+            << "Cache-Control: no-store\r\n"
+            << "Connection: close\r\n\r\n";
+        std::string hdr = oss.str();
+        if (!sendAllFn(s, hdr.data(), hdr.size())) return true;
+        std::vector<char> buf(64 * 1024);
+        for (const auto& sl : slices) {
+            HANDLE h = CreateFileW(sl.path.c_str(), GENERIC_READ, FILE_SHARE_READ, nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
+            if (h == INVALID_HANDLE_VALUE) break;
+            LARGE_INTEGER pos{};
+            pos.QuadPart = sl.offset;
+            SetFilePointerEx(h, pos, nullptr, FILE_BEGIN);
+            int64_t rem = sl.len;
+            while (rem > 0) {
+                DWORD want = static_cast<DWORD>(rem < static_cast<int64_t>(buf.size()) ? rem : static_cast<int64_t>(buf.size()));
+                DWORD got = 0;
+                if (!ReadFile(h, buf.data(), want, &got, nullptr) || got == 0) break;
+                if (!sendAllFn(s, buf.data(), got)) {
+                    CloseHandle(h);
+                    return true;
+                }
+                rem -= got;
+            }
+            CloseHandle(h);
+        }
+        return true;
+    }
+
+    json statusFor(const std::string& url) {
+        std::lock_guard<std::mutex> lk(mu_);
+        auto it = streams_.find(keyFor(url));
+        if (it == streams_.end()) {
+            return {{"totalBytes", 0}, {"contiguousEndBytes", 0}, {"cachedBytes", 0}, {"active", false}};
+        }
+        const auto& meta = it->second;
+        int64_t cached = 0;
+        for (const auto& kv : meta.chunks) cached += kv.second.size;
+        int64_t contEnd = meta.anchorOffset;
+        if (meta.totalLength > 0) {
+            int64_t idx = (meta.anchorOffset > 0) ? (meta.anchorOffset / kChunkSize) : 0;
+            while (true) {
+                auto cit = meta.chunks.find(idx);
+                if (cit == meta.chunks.end()) break;
+                int64_t chunkEnd = idx * kChunkSize + cit->second.size;
+                if (chunkEnd > contEnd) contEnd = chunkEnd;
+                if (chunkEnd >= meta.totalLength) {
+                    contEnd = meta.totalLength;
+                    break;
+                }
+                ++idx;
+            }
+        }
+        bool active = enabled_ && std::find(activeKeys_.begin(), activeKeys_.end(), meta.key) != activeKeys_.end();
+        return {
+            {"totalBytes", meta.totalLength},
+            {"contiguousEndBytes", (contEnd < meta.totalLength) ? contEnd : meta.totalLength},
+            {"cachedBytes", cached},
+            {"active", active},
+        };
+    }
+
+    void clearAll() {
+        std::lock_guard<std::mutex> lk(mu_);
+        ++epoch_;
+        enabled_ = false;
+        activeKeys_.clear();
+        for (const auto& s : streams_) {
+            for (const auto& c : s.second.chunks) {
+                DeleteFileW(c.second.path.c_str());
+            }
+        }
+        streams_.clear();
+        totalCachedBytes_ = 0;
+    }
+
+private:
+    WinMediaPreloadCache() {
+        wchar_t tmp[MAX_PATH];
+        DWORD n = GetTempPathW(MAX_PATH, tmp);
+        cacheDir_ = (n > 0 ? std::wstring(tmp) : L".\\") + L"FeitianClassroomPreload";
+        CreateDirectoryW(cacheDir_.c_str(), nullptr);
+    }
+
+    static std::string keyFor(const std::string& url) {
+        // Dual 64-bit FNV-1a digest for fixed-length safe cache filenames
+        uint64_t h1 = 14695981039346656037ULL;
+        uint64_t h2 = 1099511628211ULL ^ 0x9e3779b97f4a7c15ULL;
+        for (unsigned char ch : url) {
+            h1 ^= ch;
+            h1 *= 1099511628211ULL;
+            h2 ^= static_cast<uint64_t>(ch) + 0x9e3779b97f4a7c15ULL + (h2 << 6) + (h2 >> 2);
+        }
+        char buf[33];
+        std::snprintf(buf, sizeof(buf), "%016llx%016llx",
+                      static_cast<unsigned long long>(h1),
+                      static_cast<unsigned long long>(h2));
+        return std::string(buf);
+    }
+
+    void ensureWorkerRunning() {
+        std::lock_guard<std::mutex> lk(mu_);
+        if (workerActive_) return;
+        workerActive_ = true;
+        std::thread([this]() { runWorker(); }).detach();
+    }
+
+    void evictIfNeededLocked(const std::string& protectKey, int64_t protectIdx) {
+        if (totalCachedBytes_ <= kMaxTotalBytes) return;
+        struct Item { std::string key; int64_t idx; uint64_t tick; int64_t size; std::wstring path; };
+        std::vector<Item> all;
+        for (const auto& skv : streams_) {
+            for (const auto& ckv : skv.second.chunks) {
+                if (skv.first == protectKey && ckv.first == protectIdx) continue;
+                all.push_back({skv.first, ckv.first, ckv.second.lastAccessTick, ckv.second.size, ckv.second.path});
+            }
+        }
+        std::sort(all.begin(), all.end(), [](const Item& a, const Item& b) { return a.tick < b.tick; });
+        for (const auto& item : all) {
+            if (totalCachedBytes_ <= kMaxTotalBytes) break;
+            DeleteFileW(item.path.c_str());
+            streams_[item.key].chunks.erase(item.idx);
+            totalCachedBytes_ = (totalCachedBytes_ > item.size) ? (totalCachedBytes_ - item.size) : 0;
+        }
+    }
+
+    void runWorker() {
+        for (;;) {
+            std::string url, key;
+            int64_t chunkIdx = 0, start = 0, end = 0;
+            uint64_t curEpoch = 0;
+            {
+                std::lock_guard<std::mutex> lk(mu_);
+                if (!enabled_) {
+                    workerActive_ = false;
+                    return;
+                }
+                curEpoch = epoch_;
+                bool found = false;
+                for (const auto& k : activeKeys_) {
+                    auto it = streams_.find(k);
+                    if (it == streams_.end() || it->second.totalLength <= 0) continue;
+                    const auto& meta = it->second;
+                    int64_t firstIdx = (meta.anchorOffset > 0) ? (meta.anchorOffset / kChunkSize) : 0;
+                    int64_t horizon = meta.anchorOffset + kReadAheadBytes - 1;
+                    if (horizon >= meta.totalLength) horizon = meta.totalLength - 1;
+                    int64_t lastIdx = (horizon / kChunkSize > firstIdx) ? (horizon / kChunkSize) : firstIdx;
+                    for (int64_t idx = firstIdx; idx <= lastIdx; ++idx) {
+                        if (meta.chunks.find(idx) == meta.chunks.end()) {
+                            url = meta.url;
+                            key = k;
+                            chunkIdx = idx;
+                            start = idx * kChunkSize;
+                            end = start + kChunkSize - 1;
+                            if (end >= meta.totalLength) end = meta.totalLength - 1;
+                            found = true;
+                            break;
+                        }
+                    }
+                    if (found) break;
+                }
+                if (!found) {
+                    workerActive_ = false;
+                    return;
+                }
+            }
+
+            ParsedUrl parsed = parseHttpUrl(url);
+            if (!parsed.valid || !isAllowedNuaaHost(parsed.host)) {
+                std::lock_guard<std::mutex> lk(mu_);
+                workerActive_ = false;
+                return;
+            }
+            int64_t expectedLen = end - start + 1;
+            std::wstring dest = cacheDir_ + L"\\" + utf8ToWide(key + "_" + std::to_string(chunkIdx) + ".chk");
+            std::wstring hdrs = L"Referer: https://ft.nuaa.edu.cn/\r\nRange: bytes=" + std::to_wstring(start) + L"-" + std::to_wstring(end) + L"\r\n";
+            std::string cookie = CookieStore::shared().headerForUrl(parsed.host, parsed.pathAndQuery, parsed.isHttps);
+            if (!cookie.empty()) hdrs += L"Cookie: " + utf8ToWide(cookie) + L"\r\n";
+
+            bool ok = false;
+            HINTERNET hSession = WinHttpOpen(browserUserAgent(), WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY, WINHTTP_NO_PROXY_NAME, WINHTTP_NO_PROXY_BYPASS, 0);
+            if (hSession) {
+                WinHttpSetTimeouts(hSession, 15000, 15000, 15000, 30000);
+                HINTERNET hConnect = WinHttpConnect(hSession, utf8ToWide(parsed.host).c_str(), parsed.port, 0);
+                if (hConnect) {
+                    DWORD flags = parsed.isHttps ? WINHTTP_FLAG_SECURE : 0;
+                    HINTERNET hReq = WinHttpOpenRequest(hConnect, L"GET", utf8ToWide(parsed.pathAndQuery).c_str(), nullptr, WINHTTP_NO_REFERER, WINHTTP_DEFAULT_ACCEPT_TYPES, flags);
+                    if (hReq) {
+                        DWORD disableFlags = WINHTTP_DISABLE_COOKIES | WINHTTP_DISABLE_REDIRECTS;
+                        WinHttpSetOption(hReq, WINHTTP_OPTION_DISABLE_FEATURE, &disableFlags, sizeof(disableFlags));
+                        if (WinHttpSendRequest(hReq, hdrs.c_str(), static_cast<DWORD>(-1L), WINHTTP_NO_REQUEST_DATA, 0, 0, 0) &&
+                            WinHttpReceiveResponse(hReq, nullptr)) {
+                            DWORD status = 0, stLen = sizeof(status);
+                            WinHttpQueryHeaders(hReq, WINHTTP_QUERY_STATUS_CODE | WINHTTP_QUERY_FLAG_NUMBER, WINHTTP_HEADER_NAME_BY_INDEX, &status, &stLen, WINHTTP_NO_HEADER_INDEX);
+                            DWORD ctLen = 0;
+                            WinHttpQueryHeaders(hReq, WINHTTP_QUERY_CONTENT_TYPE, WINHTTP_HEADER_NAME_BY_INDEX, nullptr, &ctLen, WINHTTP_NO_HEADER_INDEX);
+                            std::string chunkCt;
+                            if (GetLastError() == ERROR_INSUFFICIENT_BUFFER && ctLen > 0) {
+                                std::wstring buf(ctLen / sizeof(wchar_t), L'\0');
+                                if (WinHttpQueryHeaders(hReq, WINHTTP_QUERY_CONTENT_TYPE, WINHTTP_HEADER_NAME_BY_INDEX, buf.data(), &ctLen, WINHTTP_NO_HEADER_INDEX)) {
+                                    while (!buf.empty() && buf.back() == L'\0') buf.pop_back();
+                                    chunkCt = toLowerAscii(wideToUtf8(buf));
+                                }
+                            }
+                            bool validCt = chunkCt.find("text/html") == std::string::npos && chunkCt.find("mpegurl") == std::string::npos;
+                            bool validRange = (status == 206);
+                            if (status == 206) {
+                                DWORD crLen = 0;
+                                WinHttpQueryHeaders(hReq, WINHTTP_QUERY_CONTENT_RANGE, WINHTTP_HEADER_NAME_BY_INDEX, nullptr, &crLen, WINHTTP_NO_HEADER_INDEX);
+                                if (GetLastError() == ERROR_INSUFFICIENT_BUFFER && crLen > 0) {
+                                    std::wstring buf(crLen / sizeof(wchar_t), L'\0');
+                                    if (WinHttpQueryHeaders(hReq, WINHTTP_QUERY_CONTENT_RANGE, WINHTTP_HEADER_NAME_BY_INDEX, buf.data(), &crLen, WINHTTP_NO_HEADER_INDEX)) {
+                                        while (!buf.empty() && buf.back() == L'\0') buf.pop_back();
+                                        std::string cr = toLowerAscii(wideToUtf8(buf));
+                                        validRange = cr.rfind("bytes " + std::to_string(start) + "-", 0) == 0;
+                                    }
+                                }
+                            }
+                            if (validCt && validRange) {
+                                HANDLE hFile = CreateFileW(dest.c_str(), GENERIC_WRITE, 0, nullptr, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
+                                if (hFile != INVALID_HANDLE_VALUE) {
+                                    std::vector<char> buf(64 * 1024);
+                                    int64_t written = 0;
+                                    for (;;) {
+                                        DWORD got = 0;
+                                        if (!WinHttpReadData(hReq, buf.data(), static_cast<DWORD>(buf.size()), &got) || got == 0) break;
+                                        DWORD put = 0;
+                                        if (!WriteFile(hFile, buf.data(), got, &put, nullptr) || put != got) break;
+                                        written += put;
+                                    }
+                                    CloseHandle(hFile);
+                                    if (written == expectedLen) ok = true;
+                                    else DeleteFileW(dest.c_str());
+                                }
+                            }
+                        }
+                        WinHttpCloseHandle(hReq);
+                    }
+                    WinHttpCloseHandle(hConnect);
+                }
+                WinHttpCloseHandle(hSession);
+            }
+
+            std::lock_guard<std::mutex> lk(mu_);
+            if (ok && curEpoch == epoch_ && streams_.count(key)) {
+                auto& chunks = streams_[key].chunks;
+                if (auto old = chunks.find(chunkIdx); old != chunks.end()) {
+                    totalCachedBytes_ = (totalCachedBytes_ > old->second.size) ? (totalCachedBytes_ - old->second.size) : 0;
+                }
+                chunks[chunkIdx] = {dest, expectedLen, GetTickCount64()};
+                totalCachedBytes_ += expectedLen;
+                evictIfNeededLocked(key, chunkIdx);
+            } else {
+                DeleteFileW(dest.c_str());
+                workerActive_ = false;
+                return;
+            }
+        }
+    }
+
+    std::mutex mu_;
+    std::wstring cacheDir_;
+    bool enabled_ = false;
+    bool workerActive_ = false;
+    uint64_t epoch_ = 0;
+    std::vector<std::string> activeKeys_;
+    std::map<std::string, PreloadStreamMeta> streams_;
+    int64_t totalCachedBytes_ = 0;
+};
+} // namespace
+
+void LocalServer::stopPreloadCache() {
+    WinMediaPreloadCache::shared().clearAll();
+}
+
 // MARK: - /media?url=... streaming Range proxy
-void LocalServer::handleMediaStream(SOCKET s, const HttpRequest& req, const std::string& query) {
+static std::string normalizeMediaContentTypeWin(const std::string& raw, const std::string& upstreamPath, const std::string& requestPath) {
+    std::string trimmed = trimAscii(raw);
+    std::string low = toLowerAscii(trimmed);
+    if (trimmed.empty() || low == "application/octet-stream" || low.rfind("application/octet-stream;", 0) == 0) {
+        std::string upLow = toLowerAscii(upstreamPath);
+        std::string reqLow = toLowerAscii(requestPath);
+        bool isHls = (upLow.find(".m3u8") != std::string::npos) || (reqLow.size() >= 5 && reqLow.compare(reqLow.size() - 5, 5, ".m3u8") == 0);
+        return isHls ? "application/vnd.apple.mpegurl" : "video/mp4";
+    }
+    return trimmed;
+}
+
+void LocalServer::handleMediaStream(SOCKET s, const HttpRequest& req, const std::string& requestPath, const std::string& query) {
     bool isHead = (req.method == "HEAD");
+    bool isPreview = (queryParam(query, "preview") == "1");
     std::string rawEnc = queryParam(query, "url");
     std::string decoded = urlDecode(rawEnc);
     ParsedUrl parsed = parseHttpUrl(decoded);
     if (!parsed.valid || !isAllowedNuaaHost(parsed.host)) {
         sendJson(s, 403, R"({"error":"disallowed media url"})", isHead);
         return;
+    }
+
+    std::string rangeHdr;
+    if (auto it = req.headers.find("range"); it != req.headers.end()) {
+        rangeHdr = it->second;
+    }
+    if (!isHead) {
+        int64_t rStart = 0, rEnd = 0;
+        bool hasEnd = false;
+        bool okRange = WinMediaPreloadCache::parseByteRange(rangeHdr, rStart, hasEnd, rEnd);
+        if (!isPreview) {
+            WinMediaPreloadCache::shared().notePlaybackRead(decoded, okRange ? rStart : 0);
+        }
+        if (okRange && WinMediaPreloadCache::shared().serveCachedRange(
+                s, decoded, rStart, hasEnd, rEnd,
+                [](SOCKET sock, const void* data, size_t len) { return LocalServer::sendAll(sock, data, len); })) {
+            return;
+        }
     }
 
     HINTERNET hSession = nullptr;
@@ -375,7 +853,7 @@ void LocalServer::handleMediaStream(SOCKET s, const HttpRequest& req, const std:
             continue;
         }
 
-        DWORD disableFlags = WINHTTP_DISABLE_COOKIES;
+        DWORD disableFlags = WINHTTP_DISABLE_COOKIES | WINHTTP_DISABLE_REDIRECTS;
         WinHttpSetOption(hReq, WINHTTP_OPTION_DISABLE_FEATURE, &disableFlags, sizeof(disableFlags));
 
         if (WinHttpSendRequest(hReq, hdrs.c_str(), static_cast<DWORD>(-1L), WINHTTP_NO_REQUEST_DATA, 0, 0, 0) &&
@@ -412,14 +890,28 @@ void LocalServer::handleMediaStream(SOCKET s, const HttpRequest& req, const std:
     DWORD status = 200, statusLen = sizeof(status);
     WinHttpQueryHeaders(hReq, WINHTTP_QUERY_STATUS_CODE | WINHTTP_QUERY_FLAG_NUMBER, WINHTTP_HEADER_NAME_BY_INDEX, &status, &statusLen, WINHTTP_NO_HEADER_INDEX);
 
-    std::string ct = queryHdr(WINHTTP_QUERY_CONTENT_TYPE);
+    std::string ct = normalizeMediaContentTypeWin(queryHdr(WINHTTP_QUERY_CONTENT_TYPE), parsed.pathAndQuery, requestPath);
     std::string cl = queryHdr(WINHTTP_QUERY_CONTENT_LENGTH);
     std::string cr = queryHdr(WINHTTP_QUERY_CONTENT_RANGE);
     std::string ar = queryHdr(WINHTTP_QUERY_ACCEPT_RANGES);
 
+    if (!isHead) {
+        int64_t totalLen = 0;
+        auto slash = cr.rfind('/');
+        if (slash != std::string::npos) {
+            try { totalLen = std::stoll(cr.substr(slash + 1)); } catch (...) { totalLen = 0; }
+        } else if (status == 200 && !cl.empty()) {
+            try { totalLen = std::stoll(cl); } catch (...) { totalLen = 0; }
+        }
+        std::string ctLow = toLowerAscii(ct);
+        if (totalLen > 0 && ctLow.find("text/html") == std::string::npos && ctLow.find("mpegurl") == std::string::npos) {
+            WinMediaPreloadCache::shared().updateMetadata(decoded, totalLen, ct);
+        }
+    }
+
     std::ostringstream oss;
     oss << "HTTP/1.1 " << status << " " << reasonPhrase(static_cast<int>(status)) << "\r\n";
-    oss << "Content-Type: " << (ct.empty() ? "video/mp4" : ct) << "\r\n";
+    oss << "Content-Type: " << ct << "\r\n";
     if (!cl.empty()) oss << "Content-Length: " << cl << "\r\n";
     if (!cr.empty()) oss << "Content-Range: " << cr << "\r\n";
     oss << "Accept-Ranges: " << (ar.empty() ? "bytes" : ar) << "\r\n";
@@ -482,12 +974,56 @@ void LocalServer::handleLocalApi(SOCKET s, const HttpRequest& req, const std::st
                 std::string orgaName = obj.value("orgaName", "");
                 bool persistLastActive = obj.value("persistLastActive", !userId.empty());
                 bool clearLastActive = obj.value("clearLastActive", false);
-                replyResult(store.setActiveAccount(userId, userName, orgaName, persistLastActive, clearLastActive));
+                auto jsonStrOrEmpty = [](const json& j, const char* k) -> std::string {
+                    auto it = j.find(k);
+                    return (it != j.end() && it->is_string()) ? it->get<std::string>() : "";
+                };
+                std::string prevUser = jsonStrOrEmpty(store.getAccountState().body, "activeUserId");
+                auto res = store.setActiveAccount(userId, userName, orgaName, persistLastActive, clearLastActive);
+                std::string nextUser = jsonStrOrEmpty(res.body, "activeUserId");
+                if (prevUser != nextUser) {
+                    WinMediaPreloadCache::shared().clearAll();
+                }
+                replyResult(res);
             } catch (...) {
                 sendJson(s, 400, R"({"error":"invalid json"})");
             }
             return;
         }
+    }
+
+    if (path == "/local/media/preload" && method == "POST") {
+        try {
+            json obj = json::parse(req.body);
+            bool enabled = obj.value("enabled", true);
+            std::vector<std::string> allowed;
+            if (obj.contains("urls") && obj["urls"].is_array()) {
+                for (const auto& item : obj["urls"]) {
+                    if (!item.is_string()) continue;
+                    std::string raw = item.get<std::string>();
+                    ParsedUrl p = parseHttpUrl(raw);
+                    if (p.valid && isAllowedNuaaHost(p.host) && toLowerAscii(p.pathAndQuery).find(".m3u8") == std::string::npos) {
+                        allowed.push_back(raw);
+                    }
+                }
+            }
+            WinMediaPreloadCache::shared().configure(allowed, enabled);
+            sendJson(s, 200, json({{"ok", true}, {"count", allowed.size()}, {"enabled", enabled}}).dump());
+        } catch (...) {
+            sendJson(s, 400, R"({"error":"invalid json"})");
+        }
+        return;
+    }
+
+    if (path == "/local/media/preload-status" && method == "GET") {
+        std::string decoded = urlDecode(queryParam(query, "url"));
+        ParsedUrl p = parseHttpUrl(decoded);
+        if (!p.valid || !isAllowedNuaaHost(p.host)) {
+            sendJson(s, 400, R"({"error":"invalid url"})");
+            return;
+        }
+        sendJson(s, 200, WinMediaPreloadCache::shared().statusFor(decoded).dump());
+        return;
     }
 
     if (path == "/local/legacy-data/claim" && method == "POST") {
@@ -776,7 +1312,13 @@ void LocalServer::handleLocalApi(SOCKET s, const HttpRequest& req, const std::st
     if (path == "/local/offline/resume" && method == "POST") {
         try {
             json payload = json::parse(req.body);
-            replyResult(store.resumeOffline(expected, payload.at("courId")));
+            replyResult(store.resumeOffline(
+                expected,
+                payload.at("courId"),
+                payload.value("primaryUrl", ""),
+                payload.value("secondaryUrl", ""),
+                payload.value("teacherAudioUrl", "")
+            ));
         } catch (...) {
             sendJson(s, 400, R"({"error":"invalid payload"})");
         }
@@ -786,7 +1328,13 @@ void LocalServer::handleLocalApi(SOCKET s, const HttpRequest& req, const std::st
     if (path == "/local/offline/retry" && method == "POST") {
         try {
             json payload = json::parse(req.body);
-            replyResult(store.retryOffline(expected, payload.at("courId")));
+            replyResult(store.retryOffline(
+                expected,
+                payload.at("courId"),
+                payload.value("primaryUrl", ""),
+                payload.value("secondaryUrl", ""),
+                payload.value("teacherAudioUrl", "")
+            ));
         } catch (...) {
             sendJson(s, 400, R"({"error":"invalid payload"})");
         }

@@ -335,6 +335,9 @@ describe('knowledge search engine', () => {
     expect(globalHits).toHaveLength(1);
     expect(globalHits[0].teclId).toBe('course-dl');
 
+    const singleCharHits = searchKnowledgeIndex(sampleIndices, '收');
+    expect(singleCharHits.length).toBeGreaterThan(0);
+
     const scopedHits = searchKnowledgeIndex(sampleIndices, '收敛', { teclId: 'course-sig' });
     expect(scopedHits.length).toBeGreaterThan(0);
     expect(scopedHits.every((h) => h.teclId === 'course-sig')).toBe(true);

@@ -2,6 +2,7 @@
 import './styles/tokens.css';
 import type {
   AppPrefs,
+  AppUpdateState,
   CourseItem,
   FavoriteLectureEntry,
   LectureItem,
@@ -13,6 +14,7 @@ import type {
   OfflineViewMode,
   TermInfo,
   UserInfo,
+  VodDetail,
   WatchProgressEntry,
 } from './types/api.ts';
 import {
@@ -68,7 +70,9 @@ import {
   setNativeAccount,
   startOfflineDownload,
   updateNote,
+  warmMediaHost,
   type OfflineCacheDirInfo,
+  type OfflineResumeUrls,
 } from './services/api.ts';
 import { installGlobalErrorCapture, logDiag } from './services/diagnostics.ts';
 import { buildMarkdownExport, escapeHtml, formatTranscriptAsSrt, formatTranscriptForCopy, safeFilename } from './utils/format.ts';
@@ -101,13 +105,14 @@ import {
   getDemoLectures,
   getDemoVodDetail,
 } from './services/demoData.ts';
-import { installWinTitlebarHandlers, postNative, renderWinControlsHtml, themeController, themeModeLabel } from './services/theme.ts';
+import { installWinTitlebarHandlers, isAndroidPlatform, isNativeHost, isWindowsPlatform, postNative, renderWinControlsHtml, themeController, themeModeLabel } from './services/theme.ts';
 import { renderLoginGate } from './components/LoginGate.ts';
 import { renderRail } from './components/Rail.ts';
 import { renderHomeView, updateHomeMain } from './components/HomeView.ts';
-import { renderSettingsView, updateSettingsIndexingUI, type SettingsViewProps } from './components/SettingsView.ts';
+import { renderSettingsView, updateSettingsIndexingUI, updateSettingsUpdateUI, type SettingsViewProps } from './components/SettingsView.ts';
 import { openOnboardingModal } from './components/OnboardingModal.ts';
 import { PlayerController, renderPlayerLoadingShell } from './components/PlayerView.ts';
+import { APP_VERSION } from './version.ts';
 
 type Screen = 'loading' | 'login' | 'home' | 'player';
 
@@ -133,13 +138,16 @@ export class FeitianApp {
   private selectedTermId = '';
   private courses: CourseItem[] = [];
   private knownCourses = new Map<string, CourseItem>();
+  private termCoursesCache = new Map<string, { courses: CourseItem[]; fetchedAt: number }>();
   private allTermsCatalogLoaded = false;
   private allTermsCatalogLoading = false;
   private serverHistory: WatchProgressEntry[] = [];
   private offlineRecords: OfflineRecord[] = [];
+  private offlineResumeInFlight = new Set<string>();
   private offlineCacheDir: OfflineCacheDirInfo | null = null;
   private offlineCacheDirLoaded = false;
   private offlineCacheDirLoading = false;
+  private updateState: AppUpdateState = { status: 'idle', currentVersion: APP_VERSION };
   private nav: NavSection = 'courses';
   private favGroupMode: 'course' | 'time' = 'course';
   private favCourseFilter = 'ALL';
@@ -163,6 +171,8 @@ export class FeitianApp {
   private playerLayer: HTMLElement;
   private miniEl: HTMLElement;
   private miniVisible = false;
+  private miniControlsTimer: number | null = null;
+  private stopMiniCanvasMirrorFn: ((immediate?: boolean) => void) | null = null;
   private toastEl: HTMLElement | null = null;
   private toastTimer: number | null = null;
   private toastActionCb: (() => void) | null = null;
@@ -229,6 +239,45 @@ export class FeitianApp {
         void this.bootstrapSession();
       } else if (ev.type === 'openSettings') {
         this.openSettingsView();
+      } else if (ev.type === 'updateState' && ev.payload && typeof ev.payload === 'object') {
+        const next = ev.payload as AppUpdateState;
+        if (next.status) {
+          this.updateState = {
+            status: next.status,
+            currentVersion: next.currentVersion || APP_VERSION,
+            latestVersion: next.latestVersion,
+            releaseNotes: next.releaseNotes,
+            message: next.message,
+          };
+          const homeSlot = this.homeLayer.querySelector<HTMLElement>('#homeSlot');
+          if (this.screen === 'home' && this.nav === 'settings' && homeSlot) {
+            const ok = updateSettingsUpdateUI(homeSlot, this.updateState, () => this.triggerDownloadUpdate());
+            if (!ok) renderSettingsView(homeSlot, this.buildSettingsProps());
+          } else if (this.updateState.status === 'available' && this.updateState.latestVersion) {
+            this.toast(`发现新版本 ${this.updateState.latestVersion}`, 'ok', {
+              label: '前往更新',
+              onClick: () => this.openSettingsView(),
+            });
+          }
+        }
+      } else if (ev.type === 'floatingPipClosed' && ev.payload && typeof ev.payload === 'object') {
+        const p = ev.payload as { timeSec?: number; playing?: boolean; expand?: boolean };
+        const closedTime = Number(p.timeSec ?? 0);
+        const wasPlaying = Boolean(p.playing);
+        const shouldExpand = Boolean(p.expand);
+        if (this.screen === 'player') {
+          this.player?.syncFromFloatingPip(closedTime, shouldExpand && wasPlaying);
+          if (shouldExpand) {
+            this.player?.resumeFromBackground?.();
+          }
+        } else {
+          this.player?.syncFromFloatingPip(closedTime, shouldExpand && wasPlaying);
+          if (shouldExpand) {
+            this.expandFromMiniPlayer();
+          } else {
+            this.player?.pauseForBackground();
+          }
+        }
       } else if (ev.type === 'fullscreenChange') {
         this.isFullscreen = Boolean(ev.payload);
         document.documentElement.classList.toggle('ft-fullscreen', this.isFullscreen);
@@ -372,6 +421,8 @@ export class FeitianApp {
     this.offlineCacheDirLoaded = false;
     this.offlineCacheDirLoading = false;
     this.knownCourses.clear();
+    this.termCoursesCache.clear();
+    this.offlineResumeInFlight.clear();
     this.allTermsCatalogLoaded = false;
     this.allTermsCatalogLoading = false;
     this.serverHistory = [];
@@ -478,18 +529,24 @@ export class FeitianApp {
     this.screen = 'loading';
     this.render();
 
-    const shared = await loadSharedPrefs().catch(() => ({ ...DEFAULT_PREFS }));
+    const userPromise = getCurrentUser().then(
+      (user) => ({ ok: true as const, user }),
+      (err: unknown) => ({ ok: false as const, err })
+    );
+    const [shared, previous] = await Promise.all([
+      loadSharedPrefs().catch(() => ({ ...DEFAULT_PREFS })),
+      getNativeAccountState(),
+    ]);
     if (session !== this.sessionSeq) return;
     this.prefs = shared;
     themeController.setMode(shared.theme, true);
-
-    const previous = await getNativeAccountState();
-    if (session !== this.sessionSeq) return;
     this.accountState = previous;
     let boundOk = false;
     try {
-      const user = await getCurrentUser();
+      const userResult = await userPromise;
       if (session !== this.sessionSeq) return;
+      if (!userResult.ok) throw userResult.err;
+      const user = userResult.user;
       const bound = await setNativeAccount({
         userId: user.id,
         userName: user.userName,
@@ -500,7 +557,18 @@ export class FeitianApp {
       if (session !== this.sessionSeq) return;
       boundOk = true;
       this.accountState = bound;
-      const prefs = await loadPrefs();
+      const [prefs, apiTerms, offline, searchIdx] = await Promise.all([
+        loadPrefs(),
+        getTerms(),
+        getOfflineRecords().catch((err) => {
+          if (session === this.sessionSeq && !(err instanceof LocalStorageError && err.errorCode === 'account_mismatch')) {
+            this.toast(`离线记录加载失败：${err instanceof Error ? err.message : '请稍后重试'}`, 'warn');
+          }
+          return [] as OfflineRecord[];
+        }),
+        loadSearchIndex(),
+        warmMediaHost(),
+      ]);
       if (session !== this.sessionSeq) return;
       this.user = user;
       this.legacyData = bound.legacyData ?? null;
@@ -512,32 +580,26 @@ export class FeitianApp {
       }
       themeController.setMode(this.prefs.theme, true);
 
-      const apiTerms = await getTerms();
-      if (session !== this.sessionSeq) return;
       this.terms = this.withAllTerm(apiTerms);
       const current = apiTerms.find((t) => t.currentTerm) ?? apiTerms[0];
       this.selectedTermId = current?.id ?? 'ALL';
-      const [offline, srvHist, searchIdx] = await Promise.all([
-        getOfflineRecords().catch((err) => {
-          if (session === this.sessionSeq && !(err instanceof LocalStorageError && err.errorCode === 'account_mismatch')) {
-            this.toast(`离线记录加载失败：${err instanceof Error ? err.message : '请稍后重试'}`, 'warn');
-          }
-          return [] as OfflineRecord[];
-        }),
-        getRecentWatchRecords(),
-        loadSearchIndex(),
-      ]);
-      if (session !== this.sessionSeq) return;
       this.offlineRecords = offline;
-      this.serverHistory = srvHist;
       this.knowledgeIndex = searchIdx;
       void this.refreshAllNotes();
+      void getRecentWatchRecords().then((srvHist) => {
+        if (session !== this.sessionSeq || this.isDemo || this.isOfflineMode) return;
+        this.serverHistory = srvHist;
+        if (this.screen === 'home' && (this.nav === 'courses' || this.nav === 'history')) {
+          this.refreshHomeContentOnly(false);
+        }
+      });
       this.screen = 'home';
       this.render();
       if (this.selectedTermId) {
         await this.loadCoursesForTerm(this.selectedTermId);
       }
       if (session !== this.sessionSeq) return;
+      this.prefetchRemainingTerms(session);
       this.startOfflinePolling();
       this.maybeShowFirstRunOnboarding();
     } catch (err) {
@@ -646,37 +708,156 @@ export class FeitianApp {
     }
   }
 
+  private applyProgressToCourses(courses: CourseItem[]): CourseItem[] {
+    const progressEntries = Object.values(this.prefs.watchProgress || {});
+    return courses.map((course) => {
+      const entries = progressEntries
+        .filter((p) => p.teclId === course.teclId)
+        .sort((a, b) => b.updatedAt - a.updatedAt);
+      if (!entries.length) {
+        return { ...course };
+      }
+      const latest = entries[0];
+      const watchedLectures = entries.filter((p) => p.completed || p.positionSec > 30).length;
+      return {
+        ...course,
+        watchedLectures: Math.min(course.courTimes || watchedLectures, watchedLectures),
+        lastProgressSec: latest?.positionSec ?? course.lastProgressSec,
+        lastDurationSec: latest?.durationSec ?? course.lastDurationSec,
+        lastLectureTitle: latest?.lectureTitle ?? course.lastLectureTitle,
+        lastCourId: latest?.courId ?? course.lastCourId,
+      };
+    });
+  }
+
+  private getCachedCoursesForTerm(termId: string): { courses: CourseItem[]; fetchedAt: number } | null {
+    const direct = this.termCoursesCache.get(termId);
+    if (direct) return direct;
+    if (termId === 'ALL') {
+      const realTerms = this.terms
+        .filter((t) => t.id && t.id !== 'ALL')
+        .sort((a, b) => {
+          const yearCmp = b.acyeCode.localeCompare(a.acyeCode);
+          if (yearCmp !== 0) return yearCmp;
+          return (b.acteTerm || 0) - (a.acteTerm || 0);
+        });
+      if (!realTerms.length) return null;
+      if (!realTerms.every((t) => this.termCoursesCache.has(t.id))) return null;
+      const seen = new Set<string>();
+      const merged: CourseItem[] = [];
+      let oldestFetchedAt = Infinity;
+      for (const term of realTerms) {
+        const entry = this.termCoursesCache.get(term.id)!;
+        if (entry.fetchedAt < oldestFetchedAt) oldestFetchedAt = entry.fetchedAt;
+        for (const c of entry.courses) {
+          if (!c.teclId || seen.has(c.teclId)) continue;
+          seen.add(c.teclId);
+          merged.push(c);
+        }
+      }
+      return { courses: merged, fetchedAt: Number.isFinite(oldestFetchedAt) ? oldestFetchedAt : Date.now() };
+    }
+    const allEntry = this.termCoursesCache.get('ALL');
+    if (allEntry) {
+      return {
+        courses: allEntry.courses.filter((c) => c.acteId === termId),
+        fetchedAt: allEntry.fetchedAt,
+      };
+    }
+    return null;
+  }
+
+  private prefetchRemainingTerms(session: number): void {
+    if (this.isDemo || this.isOfflineMode) return;
+    const targets = this.terms.filter((t) => t.id && t.id !== 'ALL' && !this.termCoursesCache.has(t.id));
+    if (!targets.length) return;
+    let idx = 0;
+    const worker = async () => {
+      while (idx < targets.length) {
+        if (session !== this.sessionSeq || this.isDemo || this.isOfflineMode) return;
+        const term = targets[idx++];
+        if (this.termCoursesCache.has(term.id)) continue;
+        try {
+          const courses = await getCourseList(term.id, this.prefs.watchProgress);
+          if (session !== this.sessionSeq) return;
+          this.termCoursesCache.set(term.id, { courses, fetchedAt: Date.now() });
+          this.rememberCourses(courses);
+          if (this.terms.filter((t) => t.id && t.id !== 'ALL').every((t) => this.termCoursesCache.has(t.id))) {
+            this.allTermsCatalogLoaded = true;
+          }
+        } catch (err) {
+          if (err instanceof AuthRequiredError) return;
+        }
+      }
+    };
+    const concurrency = Math.min(2, targets.length);
+    for (let i = 0; i < concurrency; i++) {
+      void worker();
+    }
+  }
+
   private async loadCoursesForTerm(termId: string): Promise<void> {
     if (this.isDemo) {
       this.courses = termId === 'ALL'
         ? DEMO_COURSES.map((c) => ({ ...c }))
         : DEMO_COURSES.filter((c) => c.acteId === termId).map((c) => ({ ...c }));
-      this.render();
+      this.refreshHomeContentOnly();
       return;
     }
     if (this.isOfflineMode) {
       this.homeLoading = false;
-      this.render();
+      this.refreshHomeContentOnly();
       return;
     }
     const token = this.termLoadGuard.next();
     const session = this.sessionSeq;
-    this.homeLoading = true;
-    this.render();
+    const cached = this.getCachedCoursesForTerm(termId);
+    const cacheStaleMs = 5 * 60 * 1000;
+    if (cached) {
+      this.courses = this.applyProgressToCourses(cached.courses);
+      this.homeLoading = false;
+      this.refreshHomeContentOnly(false);
+      void this.hydrateCourseDurations(this.courses);
+      if (Date.now() - cached.fetchedAt <= cacheStaleMs) {
+        return;
+      }
+    } else {
+      this.homeLoading = true;
+      this.refreshHomeContentOnly();
+    }
     try {
       const result = termId === 'ALL'
         ? await getAllTermsCourseListDetailed(this.terms, this.prefs.watchProgress)
-        : { courses: await getCourseList(termId, this.prefs.watchProgress), failedTerms: [] };
+        : { courses: await getCourseList(termId, this.prefs.watchProgress), succeededTerms: [], failedTerms: [] };
       if (session !== this.sessionSeq || !this.termLoadGuard.isLatest(token)) return;
+      const now = Date.now();
+      if (termId === 'ALL') {
+        const byTerm = new Map<string, CourseItem[]>();
+        for (const c of result.courses) {
+          const key = c.acteId;
+          if (!key) continue;
+          const bucket = byTerm.get(key) ?? [];
+          bucket.push(c);
+          byTerm.set(key, bucket);
+        }
+        for (const t of result.succeededTerms) {
+          this.termCoursesCache.set(t.id, { courses: byTerm.get(t.id) ?? [], fetchedAt: now });
+        }
+        if (result.failedTerms.length === 0) {
+          this.termCoursesCache.set('ALL', { courses: result.courses, fetchedAt: now });
+          this.allTermsCatalogLoaded = true;
+        }
+      } else {
+        this.termCoursesCache.set(termId, { courses: result.courses, fetchedAt: now });
+        this.termCoursesCache.delete('ALL');
+      }
       this.courses = result.courses;
       this.rememberCourses(result.courses);
-      if (termId === 'ALL' && result.failedTerms.length === 0) {
-        this.allTermsCatalogLoaded = true;
-      }
       if (result.failedTerms.length) this.toast(`有 ${result.failedTerms.length} 个学期读取失败，请重试`, 'warn');
       void this.hydrateCourseDurations(this.courses);
     } catch (err) {
       if (session !== this.sessionSeq || !this.termLoadGuard.isLatest(token)) return;
+      if (cached) return;
       if (err instanceof AuthRequiredError) {
         this.showLoginError(err);
       } else {
@@ -685,7 +866,7 @@ export class FeitianApp {
     } finally {
       if (session === this.sessionSeq && this.termLoadGuard.isLatest(token)) {
         this.homeLoading = false;
-        this.render();
+        this.refreshHomeContentOnly();
       }
     }
   }
@@ -708,6 +889,13 @@ export class FeitianApp {
             const sum = lecs.reduce((acc, l) => acc + (l.durationSec > 0 ? l.durationSec : 45 * 60), 0);
             course.totalDurationSec = sum;
             course.durationEstimated = false;
+            for (const entry of this.termCoursesCache.values()) {
+              const found = entry.courses.find((c) => c.teclId === course.teclId);
+              if (found) {
+                found.totalDurationSec = sum;
+                found.durationEstimated = false;
+              }
+            }
           }
         } catch {
           // Keep estimated fallback quietly
@@ -761,11 +949,7 @@ export class FeitianApp {
             user: this.user,
             isDemo: this.isDemo,
             activeDownloads: activeCount,
-            onSelectNav: (nav) => {
-              this.nav = nav;
-              this.searchQuery = '';
-              this.render();
-            },
+            onSelectNav: (nav) => this.handleNavSelect(nav),
             onSetTheme: (mode) => this.setTheme(mode),
             onOpenSettings: () => this.openSettingsView(),
             onOpenAccount: () => {
@@ -875,53 +1059,525 @@ export class FeitianApp {
     const el = document.createElement('div');
     el.id = 'ftMiniPlayer';
     el.className = 'ft-mini-player hidden';
+    const dirs: Array<[string, string]> = [
+      ['n', '上'], ['ne', '右上'], ['e', '右'], ['se', '右下'],
+      ['s', '下'], ['sw', '左下'], ['w', '左'], ['nw', '左上'],
+    ];
+    const handlesHtml = dirs
+      .map(
+        ([d, label]) =>
+          `<div data-mini-resize="${d}" class="ft-pip-resize-handle ft-pip-resize-${d}" role="separator" aria-label="调整小窗大小（${label}）" tabindex="0"></div>`
+      )
+      .join('');
     el.innerHTML = `
-      <div id="ftMiniVideoSlot" class="w-full h-full cursor-pointer bg-black flex items-center justify-center"></div>
-      <div class="ft-mini-controls absolute inset-0 flex flex-col justify-between p-2.5 cursor-pointer" style="background: linear-gradient(180deg, rgba(8,9,12,0.58) 0%, rgba(8,9,12,0.08) 45%, rgba(8,9,12,0.68) 100%);">
+      <div id="ftMiniVideoSlot" class="relative w-full h-full bg-black flex items-center justify-center"></div>
+      <div class="ft-mini-controls pointer-events-none absolute inset-0 flex flex-col justify-between p-3" style="background: linear-gradient(180deg, rgba(8,9,12,0.52) 0%, rgba(8,9,12,0.06) 45%, rgba(8,9,12,0.62) 100%);">
         <div class="flex items-start justify-between gap-2">
           <div class="min-w-0">
             <div id="ftMiniTitle" class="text-[12px] font-semibold text-white truncate"></div>
             <div id="ftMiniSub" class="text-[12px] text-white/75 truncate"></div>
           </div>
-          <button id="ftMiniCloseBtn" type="button" class="w-6 h-6 rounded-full flex items-center justify-center text-white/90 hover:text-white shrink-0" style="background: rgba(0,0,0,0.48);" title="关闭小窗并暂停">
-            ${icons.close(13)}
-          </button>
+          <div class="flex items-center gap-1.5 shrink-0 pointer-events-auto">
+            <button id="ftMiniSysPipBtn" type="button" class="pointer-events-auto w-6 h-6 rounded-full flex items-center justify-center text-white/90 hover:text-white shrink-0" style="background: rgba(0,0,0,0.48);" title="画中画">
+              ${icons.pip(13)}
+            </button>
+            <button id="ftMiniCloseBtn" type="button" class="pointer-events-auto w-6 h-6 rounded-full flex items-center justify-center text-white/90 hover:text-white shrink-0" style="background: rgba(0,0,0,0.48);" title="关闭小窗并暂停">
+              ${icons.close(13)}
+            </button>
+          </div>
         </div>
-        <div class="flex items-center justify-between gap-2">
-          <button id="ftMiniPlayBtn" type="button" class="w-8 h-8 rounded-full flex items-center justify-center text-white hover:opacity-90" style="background: rgba(24,25,32,0.72);" title="播放 / 暂停">
+        <div class="flex items-center justify-between gap-2 pointer-events-auto">
+          <button id="ftMiniPlayBtn" type="button" class="pointer-events-auto w-8 h-8 rounded-full flex items-center justify-center text-white hover:opacity-90" style="background: rgba(24,25,32,0.72);" title="播放 / 暂停">
             ${icons.pause(15)}
           </button>
-          <span class="px-2.5 py-1 rounded-full text-[12px] font-medium text-white" style="background: rgba(24,25,32,0.72);">点击返回播放页</span>
+          <button id="ftMiniExpandBtn" type="button" class="pointer-events-auto px-2.5 py-1 rounded-full text-[12px] font-medium text-white hover:opacity-90" style="background: rgba(24,25,32,0.72);">返回播放页</button>
         </div>
       </div>
       <div class="pointer-events-none absolute bottom-0 left-0 right-0 h-[3px]" style="background: rgba(255,255,255,0.22);">
         <div id="ftMiniProgress" class="h-full bg-primary" style="width: 0%;"></div>
       </div>
+      ${handlesHtml}
     `;
 
+    // Live <canvas> mirror prevents GPUProcess AVPlayerLayer from lagging behind
+    // the WebProcess container and exposing side black bars during fast drag/resize.
+    let mirrorCanvas: HTMLCanvasElement | null = null;
+    let mirrorRafId: number | null = null;
+    let mirrorStopRaf1: number | null = null;
+    let mirrorStopRaf2: number | null = null;
+    let miniInteracting = false;
+    const cancelMiniRaf = (id: number | null) => {
+      if (id === null) return;
+      if (typeof cancelAnimationFrame === 'function') cancelAnimationFrame(id);
+      else clearTimeout(id);
+    };
+    const startMiniCanvasMirror = (w: number, h: number) => {
+      cancelMiniRaf(mirrorStopRaf1);
+      cancelMiniRaf(mirrorStopRaf2);
+      cancelMiniRaf(mirrorRafId);
+      mirrorStopRaf1 = null;
+      mirrorStopRaf2 = null;
+      mirrorRafId = null;
+      const slot = el.querySelector<HTMLElement>('#ftMiniVideoSlot');
+      const video = slot?.querySelector<HTMLVideoElement>('video');
+      if (!slot || !video || video.readyState < 2 || video.videoWidth <= 0 || video.videoHeight <= 0) {
+        return;
+      }
+      const canvas = mirrorCanvas ?? document.createElement('canvas');
+      canvas.className = 'ft-pip-mirror-canvas pointer-events-none absolute inset-0 w-full h-full block';
+      canvas.style.zIndex = '2';
+      canvas.style.transform = 'translateZ(0)';
+      const ctx = canvas.getContext?.('2d');
+      if (!ctx) return;
+      const dpr = Math.min(2, typeof window !== 'undefined' ? (window.devicePixelRatio || 1) : 1);
+      const cw = Math.max(240, Math.min(640, Math.round(w * dpr)));
+      const ch = Math.max(135, Math.min(360, Math.round(h * dpr)));
+      if (canvas.width !== cw) canvas.width = cw;
+      if (canvas.height !== ch) canvas.height = ch;
+      const drawFrame = () => {
+        try {
+          ctx.fillStyle = '#000';
+          ctx.fillRect(0, 0, cw, ch);
+          const vw = video.videoWidth;
+          const vh = video.videoHeight;
+          if (vw > 0 && vh > 0) {
+            const scale = Math.min(cw / vw, ch / vh);
+            const dw = vw * scale;
+            const dh = vh * scale;
+            ctx.drawImage(video, (cw - dw) / 2, (ch - dh) / 2, dw, dh);
+          }
+        } catch {
+          // Ignore tainted frame errors.
+        }
+      };
+      drawFrame();
+      if (canvas.parentElement !== slot) slot.appendChild(canvas);
+      mirrorCanvas = canvas;
+      const tick = () => {
+        if (!miniInteracting || mirrorCanvas !== canvas) {
+          mirrorRafId = null;
+          return;
+        }
+        drawFrame();
+        mirrorRafId = requestAnimationFrame(tick);
+      };
+      mirrorRafId = requestAnimationFrame(tick);
+    };
+    const stopMiniCanvasMirror = (immediate = false) => {
+      cancelMiniRaf(mirrorRafId);
+      cancelMiniRaf(mirrorStopRaf1);
+      cancelMiniRaf(mirrorStopRaf2);
+      mirrorRafId = null;
+      mirrorStopRaf1 = null;
+      mirrorStopRaf2 = null;
+      const removeCanvas = () => {
+        if (mirrorCanvas) {
+          mirrorCanvas.remove();
+          mirrorCanvas = null;
+        }
+      };
+      if (immediate || !mirrorCanvas) {
+        removeCanvas();
+        return;
+      }
+      mirrorStopRaf1 = requestAnimationFrame(() => {
+        mirrorStopRaf1 = null;
+        mirrorStopRaf2 = requestAnimationFrame(() => {
+          mirrorStopRaf2 = null;
+          removeCanvas();
+        });
+      });
+    };
+    this.stopMiniCanvasMirrorFn = stopMiniCanvasMirror;
+
+    el.addEventListener('animationend', () => {
+      el.classList.remove('ft-mini-enter');
+    });
+
+    // Free drag anywhere inside viewport (distinguish click vs drag)
+    let dragging = false;
+    let activeDragPointerId: number | null = null;
+    let moved = false;
+    let anchorConverted = false;
+    let suppressNextClick = false;
+    let dragStartX = 0;
+    let dragStartY = 0;
+    let origLeft = 0;
+    let origTop = 0;
+    let minLeft = 12;
+    let minTop = 12;
+    let maxLeft = 12;
+    let maxTop = 12;
+    let lastTx = 0;
+    let lastTy = 0;
+    let dragRafId: number | null = null;
+    const cancelDragRaf = () => {
+      if (dragRafId !== null) {
+        if (typeof cancelAnimationFrame === 'function') cancelAnimationFrame(dragRafId);
+        else clearTimeout(dragRafId);
+        dragRafId = null;
+      }
+    };
+    const applyDragTransform = () => {
+      dragRafId = null;
+      if (!dragging || !moved) return;
+      if (!anchorConverted) {
+        anchorConverted = true;
+        el.style.right = 'auto';
+        el.style.bottom = 'auto';
+        el.style.left = `${Math.round(origLeft)}px`;
+        el.style.top = `${Math.round(origTop)}px`;
+      }
+      el.style.transform = `translate3d(${Math.round(lastTx)}px, ${Math.round(lastTy)}px, 0)`;
+    };
+    el.addEventListener('pointerdown', (e) => {
+      const target = e.target as HTMLElement;
+      if (target.closest('button,[data-mini-resize]')) return;
+      if (activeDragPointerId !== null) return;
+      e.preventDefault();
+      e.stopPropagation();
+      el.classList.remove('ft-mini-enter');
+      dragging = true;
+      activeDragPointerId = e.pointerId;
+      moved = false;
+      anchorConverted = false;
+      lastTx = 0;
+      lastTy = 0;
+      el.classList.add('is-pip-interacting');
+      el.setPointerCapture?.(e.pointerId);
+      const rect = el.getBoundingClientRect();
+      const bounds = this.getMiniBounds();
+      dragStartX = e.clientX;
+      dragStartY = e.clientY;
+      origLeft = rect.left;
+      origTop = rect.top;
+      minLeft = bounds.leftPad;
+      minTop = bounds.topPad;
+      maxLeft = Math.max(minLeft, window.innerWidth - rect.width - bounds.rightPad);
+      maxTop = Math.max(minTop, window.innerHeight - rect.height - bounds.bottomPad);
+      miniInteracting = true;
+      startMiniCanvasMirror(rect.width, rect.height);
+    });
+    el.addEventListener('pointermove', (e) => {
+      if (!dragging || e.pointerId !== activeDragPointerId) return;
+      const dx = e.clientX - dragStartX;
+      const dy = e.clientY - dragStartY;
+      if (!moved && Math.hypot(dx, dy) > 4) moved = true;
+      if (!moved) return;
+      const nextLeft = Math.max(minLeft, Math.min(maxLeft, origLeft + dx));
+      const nextTop = Math.max(minTop, Math.min(maxTop, origTop + dy));
+      lastTx = nextLeft - origLeft;
+      lastTy = nextTop - origTop;
+      if (dragRafId === null) {
+        dragRafId = requestAnimationFrame(applyDragTransform);
+      }
+    });
+    const endDrag = (e: PointerEvent) => {
+      if (!dragging || (activeDragPointerId !== null && e.pointerId !== activeDragPointerId)) return;
+      cancelDragRaf();
+      dragging = false;
+      activeDragPointerId = null;
+      miniInteracting = false;
+      stopMiniCanvasMirror(false);
+      el.classList.remove('is-pip-interacting');
+      if (moved) {
+        const finalLeft = Math.round(origLeft + lastTx);
+        const finalTop = Math.round(origTop + lastTy);
+        el.style.right = 'auto';
+        el.style.bottom = 'auto';
+        el.style.left = `${finalLeft}px`;
+        el.style.top = `${finalTop}px`;
+        el.style.transform = '';
+        suppressNextClick = true;
+        window.setTimeout(() => { suppressNextClick = false; }, 120);
+        try {
+          localStorage.setItem('feitian_mini_pos_v1', JSON.stringify({ left: finalLeft, top: finalTop }));
+        } catch { /* ignore */ }
+      }
+    };
+    el.addEventListener('pointerup', endDrag);
+    el.addEventListener('pointercancel', endDrag);
+
+    // 8-direction aspect-locked 16:9 resize matching multi-cam PiP
+    const ratio = 16 / 9;
+    el.querySelectorAll<HTMLElement>('[data-mini-resize]').forEach((handle) => {
+      let resizing = false;
+      let direction = '';
+      let rStartX = 0;
+      let rStartY = 0;
+      let startW = 0;
+      let startH = 0;
+      let startL = 0;
+      let startT = 0;
+      let lockedStartW = 1;
+      let lockedStartL = 0;
+      let lockedStartT = 0;
+      let pendingFrame: { width: number; left: number; top: number } | null = null;
+      let lastFrame: { width: number; left: number; top: number } | null = null;
+      let resizeRafId: number | null = null;
+      const cancelResizeRaf = () => {
+        if (resizeRafId !== null) {
+          if (typeof cancelAnimationFrame === 'function') cancelAnimationFrame(resizeRafId);
+          else clearTimeout(resizeRafId);
+          resizeRafId = null;
+        }
+      };
+      const applyResizeTransform = (frame: { width: number; left: number; top: number }) => {
+        const scale = frame.width / lockedStartW;
+        const tx = frame.left - lockedStartL;
+        const ty = frame.top - lockedStartT;
+        el.style.transform = `translate3d(${tx}px, ${ty}px, 0) scale(${scale})`;
+      };
+      const flushResizeFrame = () => {
+        resizeRafId = null;
+        if (!pendingFrame) return;
+        const frame = pendingFrame;
+        pendingFrame = null;
+        lastFrame = frame;
+        applyResizeTransform(frame);
+      };
+      handle.addEventListener('pointerdown', (event) => {
+        event.preventDefault();
+        event.stopPropagation();
+        el.classList.remove('ft-mini-enter');
+        resizing = true;
+        pendingFrame = null;
+        lastFrame = null;
+        direction = handle.dataset.miniResize || '';
+        handle.setPointerCapture?.(event.pointerId);
+        const rect = el.getBoundingClientRect();
+        rStartX = event.clientX;
+        rStartY = event.clientY;
+        startW = Math.max(1, rect.width);
+        startH = startW / ratio;
+        startL = rect.left;
+        startT = rect.top;
+        lockedStartW = Math.max(1, Math.round(startW));
+        lockedStartL = Math.round(startL);
+        lockedStartT = Math.round(startT);
+        el.style.right = 'auto';
+        el.style.bottom = 'auto';
+        el.style.width = `${lockedStartW}px`;
+        el.style.height = `${Math.round(startH)}px`;
+        el.style.left = `${lockedStartL}px`;
+        el.style.top = `${lockedStartT}px`;
+        el.style.transformOrigin = '0 0';
+        el.style.transform = '';
+        el.classList.add('is-pip-resizing');
+        handle.classList.add('is-resizing');
+        miniInteracting = true;
+        startMiniCanvasMirror(startW, startH);
+      });
+      handle.addEventListener('pointermove', (event) => {
+        if (!resizing) return;
+        const dx = event.clientX - rStartX;
+        const dy = event.clientY - rStartY;
+        const hasWest = direction.includes('w');
+        const hasEast = direction.includes('e');
+        const hasNorth = direction.includes('n');
+        const hasSouth = direction.includes('s');
+        const h = hasEast ? dx : hasWest ? -dx : 0;
+        const v = hasSouth ? dy : hasNorth ? -dy : 0;
+        let delta = 0;
+        if ((hasEast || hasWest) && (hasNorth || hasSouth)) {
+          delta = (h * ratio * ratio + v * ratio) / (ratio * ratio + 1);
+        } else if (hasEast || hasWest) {
+          delta = h;
+        } else {
+          delta = v * ratio;
+        }
+
+        const bounds = this.getMiniBounds();
+        const isAndroid = isAndroidPlatform();
+        const minW = isAndroid ? 180 : 260;
+        const maxW = Math.max(minW, Math.min(isAndroid ? 320 : 560, Math.round(window.innerWidth * (isAndroid ? 0.65 : 0.48))));
+        const edgeMaxW = hasWest
+          ? startL + startW - bounds.leftPad
+          : hasEast
+            ? window.innerWidth - startL - bounds.rightPad
+            : window.innerWidth - bounds.leftPad - bounds.rightPad;
+        const edgeMaxH = hasNorth
+          ? startT + startH - bounds.topPad
+          : hasSouth
+            ? window.innerHeight - startT - bounds.bottomPad
+            : window.innerHeight - bounds.topPad - bounds.bottomPad;
+        const nextW = Math.round(Math.max(minW, Math.min(maxW, edgeMaxW, edgeMaxH * ratio, startW + delta)));
+        const nextH = Math.round(nextW / ratio);
+        const nextL = hasWest
+          ? startL + startW - nextW
+          : hasEast
+            ? startL
+            : startL + (startW - nextW) / 2;
+        const nextT = hasNorth
+          ? startT + startH - nextH
+          : hasSouth
+            ? startT
+            : startT + (startH - nextH) / 2;
+        pendingFrame = {
+          width: nextW,
+          left: Math.round(Math.max(bounds.leftPad, Math.min(window.innerWidth - nextW - bounds.rightPad, nextL))),
+          top: Math.round(Math.max(bounds.topPad, Math.min(window.innerHeight - nextH - bounds.bottomPad, nextT))),
+        };
+        if (resizeRafId === null) {
+          resizeRafId = requestAnimationFrame(flushResizeFrame);
+        }
+      });
+      const stopResize = () => {
+        if (!resizing) return;
+        cancelResizeRaf();
+        const finalFrame = pendingFrame ?? lastFrame;
+        pendingFrame = null;
+        lastFrame = null;
+        if (finalFrame) {
+          el.style.width = `${finalFrame.width}px`;
+          el.style.left = `${finalFrame.left}px`;
+          el.style.top = `${finalFrame.top}px`;
+        }
+        el.style.height = '';
+        el.style.transform = '';
+        el.style.transformOrigin = '';
+        resizing = false;
+        miniInteracting = false;
+        stopMiniCanvasMirror(false);
+        el.classList.remove('is-pip-resizing');
+        handle.classList.remove('is-resizing');
+        const rect = el.getBoundingClientRect();
+        try {
+          localStorage.setItem('feitian_mini_size_v1', String(Math.round(rect.width)));
+          localStorage.setItem('feitian_mini_pos_v1', JSON.stringify({ left: rect.left, top: rect.top }));
+        } catch { /* ignore */ }
+      };
+      handle.addEventListener('pointerup', stopResize);
+      handle.addEventListener('pointercancel', stopResize);
+    });
+
     el.addEventListener('click', (e) => {
-      if ((e.target as HTMLElement).closest('button')) return;
+      if (suppressNextClick) return;
+      if ((e.target as HTMLElement).closest('button,[data-mini-resize]')) return;
+      if (isAndroidPlatform() && !el.classList.contains('ft-mini-controls-visible')) {
+        this.setMiniControlsVisible(true, true);
+        return;
+      }
       this.expandFromMiniPlayer();
+    });
+    el.querySelector('#ftMiniExpandBtn')?.addEventListener('click', (e) => {
+      e.stopPropagation();
+      this.expandFromMiniPlayer();
+    });
+    el.querySelector('#ftMiniSysPipBtn')?.addEventListener('click', (e) => {
+      e.stopPropagation();
+      void this.openSystemPipFromMini();
     });
     el.querySelector('#ftMiniPlayBtn')?.addEventListener('click', (e) => {
       e.stopPropagation();
       this.player?.togglePlayExternal();
+      if (isAndroidPlatform()) this.setMiniControlsVisible(true, true);
     });
     el.querySelector('#ftMiniCloseBtn')?.addEventListener('click', (e) => {
       e.stopPropagation();
       this.dismissMiniPlayer(true);
     });
+    window.addEventListener('resize', () => this.clampMiniPlayerBounds());
     return el;
+  }
+
+  private getMiniBounds(): { leftPad: number; rightPad: number; topPad: number; bottomPad: number } {
+    const cs = typeof getComputedStyle === 'function' ? getComputedStyle(document.documentElement) : null;
+    const readSafe = (name: string) => {
+      const raw = cs?.getPropertyValue(name)?.trim() || '0';
+      const parsed = parseFloat(raw);
+      return Number.isFinite(parsed) && parsed > 0 ? parsed : 0;
+    };
+    const isAndroid = isAndroidPlatform();
+    const safeTop = isAndroid ? readSafe('--ft-safe-top') : 0;
+    const safeRight = isAndroid ? readSafe('--ft-safe-right') : 0;
+    const safeBottom = isAndroid ? readSafe('--ft-safe-bottom') : 0;
+    const safeLeft = isAndroid ? readSafe('--ft-safe-left') : 0;
+    return {
+      leftPad: safeLeft + 12,
+      rightPad: safeRight + 12,
+      topPad: safeTop + 12,
+      bottomPad: safeBottom + (isAndroid && window.innerWidth <= 767 ? 84 : 12),
+    };
+  }
+
+  private setMiniControlsVisible(visible: boolean, autoHide = true): void {
+    if (this.miniControlsTimer !== null) {
+      window.clearTimeout(this.miniControlsTimer);
+      this.miniControlsTimer = null;
+    }
+    this.miniEl.classList.toggle('ft-mini-controls-visible', visible);
+    if (visible && autoHide) {
+      this.miniControlsTimer = window.setTimeout(() => {
+        this.miniControlsTimer = null;
+        this.miniEl.classList.remove('ft-mini-controls-visible');
+      }, 3500);
+    }
+  }
+
+  private clampMiniPlayerBounds(): void {
+    if (!this.miniVisible || !this.miniEl.style.left || !this.miniEl.style.top) return;
+    const rect = this.miniEl.getBoundingClientRect();
+    const bounds = this.getMiniBounds();
+    const isAndroid = isAndroidPlatform();
+    const minW = isAndroid ? 180 : 260;
+    const maxW = Math.max(minW, Math.min(isAndroid ? 320 : 560, Math.round(window.innerWidth * (isAndroid ? 0.65 : 0.48))));
+    const width = Math.max(minW, Math.min(maxW, rect.width || 360));
+    const height = width * (9 / 16);
+    this.miniEl.style.width = `${width}px`;
+    this.miniEl.style.left = `${Math.max(bounds.leftPad, Math.min(window.innerWidth - width - bounds.rightPad, rect.left))}px`;
+    this.miniEl.style.top = `${Math.max(bounds.topPad, Math.min(window.innerHeight - height - bounds.bottomPad, rect.top))}px`;
+  }
+
+  private async openSystemPipFromMini(): Promise<void> {
+    if (!this.player) return;
+    const mode = await this.player.toggleSystemPictureInPicture();
+    if (mode === 'native') {
+      this.miniVisible = false;
+      this.miniEl.classList.add('hidden');
+      this.player.detachMiniStage();
+    } else if (mode === 'unsupported') {
+      this.toast('当前视频暂不支持画中画', 'warn');
+    }
   }
 
   private showMiniPlayer(): void {
     if (!this.player) return;
+    // On macOS desktop, automatically open the native always-on-top floating NSPanel
+    // so the mini-player stays visible over BOTH Home and every other macOS window/Space!
+    if (isNativeHost() && !isWindowsPlatform() && !isAndroidPlatform() && !this.isDemo) {
+      if (this.player.openNativeFloatingPip?.()) {
+        this.miniVisible = false;
+        this.miniEl.classList.add('hidden');
+        return;
+      }
+    }
     const slot = this.miniEl.querySelector<HTMLElement>('#ftMiniVideoSlot');
     const titleEl = this.miniEl.querySelector<HTMLElement>('#ftMiniTitle');
     const subEl = this.miniEl.querySelector<HTMLElement>('#ftMiniSub');
     const progEl = this.miniEl.querySelector<HTMLElement>('#ftMiniProgress');
     const playBtn = this.miniEl.querySelector<HTMLButtonElement>('#ftMiniPlayBtn');
     if (!slot) return;
+
+    try {
+      const savedW = Number(localStorage.getItem('feitian_mini_size_v1'));
+      if (Number.isFinite(savedW) && savedW > 0) {
+        const isAndroid = isAndroidPlatform();
+        const minW = isAndroid ? 180 : 260;
+        const maxW = Math.max(minW, Math.min(isAndroid ? 320 : 560, Math.round(window.innerWidth * (isAndroid ? 0.65 : 0.48))));
+        this.miniEl.style.width = `${Math.max(minW, Math.min(maxW, savedW))}px`;
+      }
+      const savedPosRaw = localStorage.getItem('feitian_mini_pos_v1');
+      if (savedPosRaw) {
+        const savedPos = JSON.parse(savedPosRaw) as { left?: number; top?: number };
+        if (Number.isFinite(savedPos.left) && Number.isFinite(savedPos.top)) {
+          this.miniEl.style.right = 'auto';
+          this.miniEl.style.bottom = 'auto';
+          this.miniEl.style.left = `${savedPos.left}px`;
+          this.miniEl.style.top = `${savedPos.top}px`;
+        }
+      }
+    } catch { /* ignore */ }
 
     const meta = this.player.getMiniMeta();
     if (titleEl) titleEl.textContent = meta.courseName;
@@ -934,6 +1590,10 @@ export class FeitianApp {
     this.miniEl.classList.remove('ft-mini-enter');
     void this.miniEl.offsetWidth;
     this.miniEl.classList.add('ft-mini-enter');
+    this.clampMiniPlayerBounds();
+    if (isAndroidPlatform()) {
+      this.setMiniControlsVisible(true, true);
+    }
 
     this.player.attachMiniStage(slot, (pct, playing) => {
       if (progEl) progEl.style.width = `${pct}%`;
@@ -943,6 +1603,9 @@ export class FeitianApp {
 
   private expandFromMiniPlayer(): void {
     if (!this.player) return;
+    this.setMiniControlsVisible(false, false);
+    this.stopMiniCanvasMirrorFn?.(true);
+    this.player.closeNativeFloatingPip?.();
     this.miniVisible = false;
     this.miniEl.classList.add('hidden');
     this.player.detachMiniStage();
@@ -951,6 +1614,9 @@ export class FeitianApp {
   }
 
   private dismissMiniPlayer(pauseAudio: boolean): void {
+    this.setMiniControlsVisible(false, false);
+    this.stopMiniCanvasMirrorFn?.(true);
+    this.player?.closeNativeFloatingPip?.();
     if (!this.miniVisible) return;
     this.miniVisible = false;
     this.miniEl.classList.add('hidden');
@@ -963,6 +1629,8 @@ export class FeitianApp {
   }
 
   private destroyPlayer(): void {
+    // A new course replaces the old player. Clear the floating mini-player on
+    // every desktop platform so an old PiP cannot survive into new history.
     this.dismissMiniPlayer(false);
     if (this.keepAliveTimer !== null) {
       window.clearInterval(this.keepAliveTimer);
@@ -1183,6 +1851,12 @@ export class FeitianApp {
       this.screen = 'home';
       this.showHomeLayer();
       this.render();
+    });
+    this.playerLayer.querySelector('#pLoadingSidebarToggle')?.addEventListener('click', () => {
+      if (seq !== this.openSeq) return;
+      this.prefs.sidebarOpen = !this.prefs.sidebarOpen;
+      this.playerLayer.querySelector('.ft-player-sidebar')?.classList.toggle('hidden', !this.prefs.sidebarOpen);
+      void saveSharedPrefs({ sidebarOpen: this.prefs.sidebarOpen });
     });
 
     try {
@@ -1550,6 +2224,7 @@ export class FeitianApp {
       initialVideoFit: this.prefs.videoFit,
       initialEnhanceLevel: this.prefs.enhanceLevel,
       initialAudioEnhance: this.prefs.audioEnhance,
+      initialVideoPreload: this.prefs.videoPreload !== false,
       initialSpeed: this.prefs.defaultSpeed,
       initialSubtitles: this.prefs.subtitleEnabled,
       initialSidebarOpen: this.prefs.sidebarOpen,
@@ -1809,30 +2484,22 @@ export class FeitianApp {
             try {
               const d = await getVodDetail(lec.courId, course.teacNames);
               if (!isCurrent()) return;
-              const pptStream = d.streams.find((s) => s.role === 'ppt');
-              const teacherStream = d.streams.find((s) => s.role === 'teacher');
-              const isSingle = d.streams.length <= 1;
-              const effectiveView: OfflineViewMode = isSingle
-                ? (pptStream ? 'ppt' : 'teacher')
-                : viewMode;
-              const primaryUrl =
-                effectiveView === 'teacher'
-                  ? (teacherStream?.rawUrl || pptStream?.rawUrl || d.streams[0]?.rawUrl || '')
-                  : (pptStream?.rawUrl || teacherStream?.rawUrl || d.streams[0]?.rawUrl || '');
-              if (!primaryUrl) {
+              const urls = this.pickOfflineStreamUrls(d, viewMode);
+              if (!urls?.primaryUrl) {
                 failed++;
                 if (!firstError) firstError = '未找到可用的视频地址';
                 continue;
               }
+              const effectiveView: OfflineViewMode = urls.effectiveView;
               const rec = await startOfflineDownload({
                 courId: d.courId,
                 teclId: course.teclId,
                 courseName: d.subjName || course.subjName,
                 lectureTitle: d.title || lec.title,
                 teacherName: d.teacherName || course.teacNames,
-                primaryUrl,
-                secondaryUrl: effectiveView === 'dual' ? teacherStream?.rawUrl : undefined,
-                teacherAudioUrl: effectiveView === 'ppt' ? teacherStream?.rawUrl : undefined,
+                primaryUrl: urls.primaryUrl,
+                secondaryUrl: urls.secondaryUrl,
+                teacherAudioUrl: urls.teacherAudioUrl,
                 courBeginTime: lec.courBeginTime,
                 durationSec: lec.durationSec || d.durationSec,
                 viewMode: effectiveView,
@@ -2036,6 +2703,7 @@ export class FeitianApp {
       },
       onSelectTerm: (termId: string) => {
         this.selectedTermId = termId;
+        this.updateHomeTermSelection();
         void this.loadCoursesForTerm(termId);
       },
       onFavGroupModeChange: (mode: 'course' | 'time') => {
@@ -2343,19 +3011,27 @@ export class FeitianApp {
           this.toast('演示模式：已继续');
           return;
         }
-        void resumeOfflineDownload(courId)
-          .then((rec) => {
-            if (!isCurrent()) return;
-            if (rec) {
-              this.offlineRecords = this.offlineRecords.map((r) => (r.courId === courId ? rec : r));
-              const homeSlot = this.homeLayer.querySelector<HTMLElement>('#homeSlot');
-              if (homeSlot) this.refreshHomeMainOnly(homeSlot);
-              this.toast('已继续下载');
-            }
-          })
+        if (this.offlineResumeInFlight.has(courId)) return;
+        this.offlineResumeInFlight.add(courId);
+        const rec = this.offlineRecords.find((r) => r.courId === courId);
+        void (async () => {
+          const fresh = await this.resolveFreshOfflineUrls(rec, isCurrent);
+          if (fresh === 'auth_expired' || !isCurrent()) return;
+          const updated = await resumeOfflineDownload(courId, fresh);
+          if (!isCurrent()) return;
+          if (updated) {
+            this.offlineRecords = this.offlineRecords.map((r) => (r.courId === courId ? updated : r));
+            const homeSlot = this.homeLayer.querySelector<HTMLElement>('#homeSlot');
+            if (homeSlot) this.refreshHomeMainOnly(homeSlot);
+            this.toast('已继续下载');
+          }
+        })()
           .catch((err) => {
             if (!isCurrent()) return;
             this.toast(err instanceof Error ? err.message : '继续下载失败', 'error');
+          })
+          .finally(() => {
+            this.offlineResumeInFlight.delete(courId);
           });
       },
       onRetryOffline: (courId: string) => {
@@ -2364,19 +3040,28 @@ export class FeitianApp {
           this.toast('演示模式：已模拟重试下载');
           return;
         }
-        void retryOfflineDownload(courId)
-          .then((rec) => {
-            if (!isCurrent()) return;
-            if (rec) {
-              this.offlineRecords = this.offlineRecords.map((r) => (r.courId === courId ? rec : r));
-              const homeSlot = this.homeLayer.querySelector<HTMLElement>('#homeSlot');
-              if (homeSlot) this.refreshHomeMainOnly(homeSlot);
-              this.toast('已重新开始下载');
-            }
-          })
+        if (this.offlineResumeInFlight.has(courId)) return;
+        this.offlineResumeInFlight.add(courId);
+        const rec = this.offlineRecords.find((r) => r.courId === courId);
+        const hasPartial = Boolean(rec && rec.receivedBytes > 0);
+        void (async () => {
+          const fresh = await this.resolveFreshOfflineUrls(rec, isCurrent);
+          if (fresh === 'auth_expired' || !isCurrent()) return;
+          const updated = await retryOfflineDownload(courId, fresh);
+          if (!isCurrent()) return;
+          if (updated) {
+            this.offlineRecords = this.offlineRecords.map((r) => (r.courId === courId ? updated : r));
+            const homeSlot = this.homeLayer.querySelector<HTMLElement>('#homeSlot');
+            if (homeSlot) this.refreshHomeMainOnly(homeSlot);
+            this.toast(hasPartial ? '已从断点继续下载' : '已重新开始下载');
+          }
+        })()
           .catch((err) => {
             if (!isCurrent()) return;
             this.toast(err instanceof Error ? err.message : '无法直接重试，请从课次目录重新下载', 'warn');
+          })
+          .finally(() => {
+            this.offlineResumeInFlight.delete(courId);
           });
       },
       onDeleteOffline: (courId: string) => {
@@ -2398,6 +3083,56 @@ export class FeitianApp {
       },
       onOpenLogin: () => postNative({ type: 'openLogin' }),
     };
+  }
+
+  private pickOfflineStreamUrls(
+    detail: VodDetail,
+    requestedView: OfflineViewMode
+  ): (OfflineResumeUrls & { effectiveView: OfflineViewMode }) | null {
+    const pptStream = detail.streams.find((s) => s.role === 'ppt');
+    const teacherStream = detail.streams.find((s) => s.role === 'teacher');
+    const isSingle = detail.streams.length <= 1;
+    const effectiveView: OfflineViewMode = isSingle
+      ? (pptStream ? 'ppt' : 'teacher')
+      : requestedView;
+    const primaryUrl =
+      effectiveView === 'teacher'
+        ? (teacherStream?.rawUrl || pptStream?.rawUrl || detail.streams[0]?.rawUrl || '')
+        : (pptStream?.rawUrl || teacherStream?.rawUrl || detail.streams[0]?.rawUrl || '');
+    if (!primaryUrl) return null;
+    return {
+      effectiveView,
+      primaryUrl,
+      secondaryUrl: effectiveView === 'dual' ? teacherStream?.rawUrl : undefined,
+      teacherAudioUrl: effectiveView === 'ppt' ? teacherStream?.rawUrl : undefined,
+    };
+  }
+
+  private async resolveFreshOfflineUrls(
+    rec: OfflineRecord | undefined,
+    isCurrent: () => boolean
+  ): Promise<OfflineResumeUrls | undefined | 'auth_expired'> {
+    if (!rec) return undefined;
+    try {
+      const detail = await getVodDetail(rec.courId, rec.teacherName);
+      if (!isCurrent()) return undefined;
+      const picked = this.pickOfflineStreamUrls(detail, rec.viewMode || 'ppt');
+      if (!picked) return undefined;
+      return {
+        primaryUrl: picked.primaryUrl,
+        secondaryUrl: picked.secondaryUrl,
+        teacherAudioUrl: picked.teacherAudioUrl,
+      };
+    } catch (err) {
+      if (err instanceof AuthRequiredError) {
+        if (isCurrent()) {
+          this.toast('登录已失效，正在打开登录窗口，重新登录后即可断点续传', 'warn');
+          postNative({ type: 'openLogin' });
+        }
+        return 'auth_expired';
+      }
+      return undefined;
+    }
   }
 
   private seedDemoKnowledgeIndex(): void {
@@ -2750,7 +3485,146 @@ export class FeitianApp {
   }
 
   private refreshHomeMainOnly(homeSlot: HTMLElement, animateCards = false): void {
-    updateHomeMain(homeSlot, this.buildHomeProps(), animateCards);
+    const props = this.buildHomeProps();
+    (homeSlot as HTMLElement & { __ftHomeProps?: typeof props }).__ftHomeProps = props;
+    updateHomeMain(homeSlot, props, animateCards);
+  }
+
+  private updateHomeHeaderForNav(homeSlot: HTMLElement, nav: NavSection): boolean {
+    const header = homeSlot.querySelector<HTMLElement>('.ft-home-header');
+    if (!header || header.classList.contains('ft-settings-header')) return false;
+    const searchWrap = header.querySelector<HTMLElement>('.ft-home-search');
+    const termWrap = header.querySelector<HTMLElement>('#homeTermWrap');
+    const showSearch = nav !== 'offline';
+    const showTermSelector = true;
+    if ((showSearch && !searchWrap) || (showTermSelector && !termWrap)) return false;
+
+    const sectionTitle = nav === 'courses'
+      ? '我的课程'
+      : nav === 'history'
+        ? '观看历史'
+        : nav === 'favorites'
+          ? '我的收藏'
+          : nav === 'notes'
+            ? '我的笔记'
+            : '离线缓存';
+    const placeholder = nav === 'history'
+      ? '搜索观看历史...'
+      : nav === 'favorites'
+        ? '搜索收藏的课次、备注...'
+        : nav === 'notes'
+          ? '搜索笔记内容、课程或节次...'
+          : '搜索课程、老师或知识点（如：一致收敛）...';
+
+    header.querySelector('h1')?.replaceChildren(document.createTextNode(sectionTitle));
+    header.classList.toggle('ft-home-header-offline', !showSearch);
+    searchWrap?.classList.toggle('hidden', !showSearch);
+    termWrap?.classList.toggle('hidden', !showTermSelector);
+    const searchInput = header.querySelector<HTMLInputElement>('#homeSearchInput');
+    if (searchInput) {
+      searchInput.value = '';
+      searchInput.placeholder = placeholder;
+    }
+    const termBtn = header.querySelector<HTMLButtonElement>('#homeTermBtn');
+    if (termBtn?.getAttribute('aria-expanded') === 'true') termBtn.click();
+    return true;
+  }
+
+  /** Keep the term control mounted while a course request refreshes the feed. */
+  private updateHomeTermSelection(): void {
+    const homeSlot = this.homeLayer.querySelector<HTMLElement>('#homeSlot');
+    const label = homeSlot?.querySelector<HTMLElement>('#homeTermLabel');
+    const menu = homeSlot?.querySelector<HTMLElement>('#homeTermMenu');
+    const activeTerm = this.terms.find((term) => term.id === this.selectedTermId);
+    if (label) label.textContent = activeTerm?.label ?? '全部学期';
+    if (!menu) return;
+    menu.querySelectorAll<HTMLButtonElement>('[data-term-opt]').forEach((option) => {
+      const selected = option.dataset.termOpt === this.selectedTermId;
+      option.setAttribute('aria-selected', String(selected));
+      option.classList.toggle('bg-secondary-container', selected);
+      option.classList.toggle('text-primary', selected);
+      option.classList.toggle('font-medium', selected);
+      option.classList.toggle('text-fg-muted', !selected);
+      option.classList.toggle('hover:text-fg', !selected);
+      option.classList.toggle('hover:bg-surface-highest', !selected);
+      const check = option.querySelector<HTMLElement>('[data-term-check]');
+      if (check) check.innerHTML = selected ? icons.check(13) : '';
+    });
+  }
+
+  private refreshHomeContentOnly(animateCards = false): void {
+    if (this.screen !== 'home' || this.nav === 'settings') {
+      this.render();
+      return;
+    }
+    const homeSlot = this.homeLayer.querySelector<HTMLElement>('#homeSlot');
+    if (!homeSlot) {
+      this.render();
+      return;
+    }
+    this.refreshHomeMainOnly(homeSlot, animateCards);
+  }
+
+  /**
+   * Switch the home section in place. Rebuilding the outer app shell on every
+   * rail tap caused a visible flash and reset scroll and input state on
+   * Android. The rail and content slots are independent, so only those two
+   * slots need to be updated for navigation.
+   */
+  private handleNavSelect(nav: NavSection): void {
+    if (this.screen !== 'home') return;
+    // A rail tap on the already active section is still a meaningful escape
+    // action on touch devices. Close a detached term popover instead of
+    // leaving the semester control in its pressed or hover-looking state.
+    if (nav === this.nav) {
+      const termBtn = this.homeLayer.querySelector<HTMLButtonElement>('#homeTermBtn');
+      if (termBtn?.getAttribute('aria-expanded') === 'true') termBtn.click();
+      const activeElement = document.activeElement as HTMLElement | null;
+      if (activeElement?.matches('#homeSearchInput')) activeElement.blur();
+      return;
+    }
+    const previousNav = this.nav;
+    this.nav = nav;
+    this.searchQuery = '';
+    if (nav === 'notes') void this.refreshAllNotes();
+
+    const railSlot = this.homeLayer.querySelector<HTMLElement>('#railSlot');
+    const homeSlot = this.homeLayer.querySelector<HTMLElement>('#homeSlot');
+    if (!railSlot || !homeSlot) {
+      this.render();
+      return;
+    }
+
+    this.renderRailSlot(railSlot);
+    if (nav === 'settings') {
+      renderSettingsView(homeSlot, this.buildSettingsProps());
+    } else if (previousNav !== 'settings' && this.updateHomeHeaderForNav(homeSlot, nav)) {
+      this.refreshHomeMainOnly(homeSlot, false);
+    } else {
+      renderHomeView(homeSlot, this.buildHomeProps(), false);
+    }
+  }
+
+  private renderRailSlot(railSlot: HTMLElement): void {
+    const activeDownloads = this.offlineRecords.filter((r) => r.status === 'downloading').length;
+    renderRail(railSlot, {
+      activeNav: this.nav,
+      themeMode: themeController.getMode(),
+      resolvedTheme: themeController.getResolved(),
+      user: this.user,
+      isDemo: this.isDemo,
+      activeDownloads,
+      onSelectNav: (nav) => this.handleNavSelect(nav),
+      onSetTheme: (mode) => this.setTheme(mode),
+      onOpenSettings: () => this.openSettingsView(),
+      onOpenAccount: () => {
+        if (this.isDemo) {
+          postNative({ type: 'openLogin' });
+        } else {
+          this.showAccountDialog();
+        }
+      },
+    });
   }
 
   private render(): void {
@@ -2792,6 +3666,10 @@ export class FeitianApp {
     }
 
     if (this.screen === 'home') {
+      const prevSettingsScrollTop =
+        this.nav === 'settings'
+          ? (this.homeLayer.querySelector<HTMLElement>('.ft-settings-main')?.scrollTop ?? 0)
+          : 0;
       this.homeLayer.innerHTML = `<div class="ft-home-shell h-full w-full flex bg-bg overflow-hidden">
         <div id="railSlot" class="h-full shrink-0"></div>
         <div id="homeSlot" class="flex-1 min-w-0 h-full overflow-hidden"></div>
@@ -2799,34 +3677,14 @@ export class FeitianApp {
 
       const railSlot = this.homeLayer.querySelector<HTMLElement>('#railSlot')!;
       const homeSlot = this.homeLayer.querySelector<HTMLElement>('#homeSlot')!;
-      const activeDownloads = this.offlineRecords.filter((r) => r.status === 'downloading').length;
-
-      renderRail(railSlot, {
-        activeNav: this.nav,
-        themeMode: themeController.getMode(),
-        resolvedTheme: themeController.getResolved(),
-        user: this.user,
-        isDemo: this.isDemo,
-        activeDownloads,
-        onSelectNav: (nav) => {
-          this.nav = nav;
-          this.searchQuery = '';
-          if (nav === 'notes') void this.refreshAllNotes();
-          this.render();
-        },
-        onSetTheme: (mode) => this.setTheme(mode),
-        onOpenSettings: () => this.openSettingsView(),
-        onOpenAccount: () => {
-          if (this.isDemo) {
-            postNative({ type: 'openLogin' });
-          } else {
-            this.showAccountDialog();
-          }
-        },
-      });
+      this.renderRailSlot(railSlot);
 
       if (this.nav === 'settings') {
         renderSettingsView(homeSlot, this.buildSettingsProps());
+        const nextScrollEl = homeSlot.querySelector<HTMLElement>('.ft-settings-main');
+        if (nextScrollEl && prevSettingsScrollTop > 0) {
+          nextScrollEl.scrollTop = prevSettingsScrollTop;
+        }
       } else {
         renderHomeView(homeSlot, this.buildHomeProps());
       }
@@ -2834,9 +3692,14 @@ export class FeitianApp {
   }
 
   private handleAndroidBack(): boolean {
-    const modals = document.querySelectorAll('.ft-modal-backdrop');
+    const modals = document.querySelectorAll('.ft-modal-backdrop:not(.hidden)');
     if (modals.length > 0) {
       const topModal = modals[modals.length - 1] as HTMLElement;
+      if (topModal.id === 'pModal' || topModal.id === 'pCourseSearchModal') {
+        if (this.player?.closeActiveModal?.()) return true;
+        topModal.classList.add('hidden');
+        return true;
+      }
       topModal.remove();
       return true;
     }
@@ -2868,16 +3731,22 @@ export class FeitianApp {
 
   private openSettingsView(): void {
     if (this.screen === 'loading' || this.screen === 'login') return;
+    // Settings is a full-page task on Android. Keep the floating player out of
+    // the way so cards and controls remain reachable in portrait.
+    if (isAndroidPlatform()) this.dismissMiniPlayer(false);
     if (this.screen === 'player') {
+      if (isAndroidPlatform()) {
+        this.player?.pauseForBackground();
+      }
       this.screen = 'home';
       this.nav = 'settings';
       this.render();
-      this.showMiniPlayer();
+      if (!isAndroidPlatform()) this.showMiniPlayer();
       return;
     }
-    this.nav = 'settings';
-    this.searchQuery = '';
-    this.render();
+    if (this.screen === 'home') {
+      this.handleNavSelect('settings');
+    }
   }
 
   private maybeShowFirstRunOnboarding(): void {
@@ -2932,6 +3801,29 @@ export class FeitianApp {
       });
   }
 
+  private triggerCheckUpdate(): void {
+    if (!isNativeHost()) {
+      this.toast('桌面客户端中支持自动检查更新', 'warn');
+      return;
+    }
+    this.updateState = { ...this.updateState, status: 'checking', currentVersion: this.updateState.currentVersion || APP_VERSION, message: undefined };
+    const homeSlot = this.homeLayer.querySelector<HTMLElement>('#homeSlot');
+    if (this.screen === 'home' && this.nav === 'settings' && homeSlot) {
+      updateSettingsUpdateUI(homeSlot, this.updateState, () => this.triggerDownloadUpdate());
+    }
+    postNative({ type: 'checkUpdate' });
+  }
+
+  private triggerDownloadUpdate(): void {
+    if (!isNativeHost()) return;
+    this.updateState = { ...this.updateState, status: 'downloading', message: undefined };
+    const homeSlot = this.homeLayer.querySelector<HTMLElement>('#homeSlot');
+    if (this.screen === 'home' && this.nav === 'settings' && homeSlot) {
+      updateSettingsUpdateUI(homeSlot, this.updateState, () => this.triggerDownloadUpdate());
+    }
+    postNative({ type: 'downloadUpdate' });
+  }
+
   private buildSettingsProps(): SettingsViewProps {
     const session = this.sessionSeq;
     this.ensureAllTermsCatalogForSettings();
@@ -2949,6 +3841,9 @@ export class FeitianApp {
       offlineBytes,
       notesCount: this.allNotes.length,
       offlineCacheDir: this.offlineCacheDir,
+      updateState: this.updateState,
+      onCheckUpdate: () => this.triggerCheckUpdate(),
+      onDownloadUpdate: () => this.triggerDownloadUpdate(),
       onSetTheme: (mode) => {
         this.setTheme(mode);
         if (this.screen === 'home' && this.nav === 'settings') {
@@ -2960,6 +3855,9 @@ export class FeitianApp {
         if (session !== this.sessionSeq) return;
         this.prefs = { ...this.prefs, ...patch };
         this.persistPrefs();
+        if (patch.videoPreload !== undefined) {
+          this.player?.setVideoPreload(patch.videoPreload !== false);
+        }
         if (this.screen === 'home' && this.nav === 'settings') {
           const homeSlot = this.homeLayer.querySelector<HTMLElement>('#homeSlot');
           if (homeSlot) renderSettingsView(homeSlot, this.buildSettingsProps());
@@ -3005,9 +3903,7 @@ export class FeitianApp {
         });
       },
       onNavigateOffline: () => {
-        this.nav = 'offline';
-        this.searchQuery = '';
-        this.render();
+        this.handleNavSelect('offline');
       },
       onPickOfflineCacheDir: () => {
         if (this.isDemo) {
@@ -3085,6 +3981,7 @@ export class FeitianApp {
           <div class="text-[12px] text-fg-muted">${escapeHtml(this.user?.orgaName ?? '南京航空航天大学')} · 会话有效</div>
         </div>
         <div class="space-y-2 pt-1">
+          ${isAndroidPlatform() ? '<button id="accSettings" type="button" class="ft-press w-full py-2 rounded-full bg-surface-high text-fg text-[13px] font-medium hover:opacity-90">打开设置</button>' : ''}
           <button id="accRelogin" type="button" class="ft-press w-full py-2 rounded-full bg-surface-high text-fg text-[13px] font-medium hover:opacity-90">重新登录</button>
           <button id="accLogout" type="button" class="ft-press w-full py-2 rounded-full bg-surface-high text-danger text-[13px] font-medium hover:opacity-90">退出登录</button>
           <button id="accClose" type="button" class="w-full py-1.5 text-[12px] text-fg-muted hover:text-fg">关闭</button>
@@ -3095,6 +3992,10 @@ export class FeitianApp {
     backdrop.querySelector('#accClose')?.addEventListener('click', () => backdrop.remove());
     backdrop.addEventListener('click', (e) => {
       if (e.target === backdrop) backdrop.remove();
+    });
+    backdrop.querySelector('#accSettings')?.addEventListener('click', () => {
+      backdrop.remove();
+      this.openSettingsView();
     });
     backdrop.querySelector('#accRelogin')?.addEventListener('click', () => {
       backdrop.remove();

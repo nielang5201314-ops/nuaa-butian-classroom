@@ -1,8 +1,10 @@
 import type Hls from 'hls.js';
 import {
   clearImportedTranscript,
+  configureMediaPreload,
   decorateLocalMediaUrl,
   getLocalAuthToken,
+  getMediaPreloadStatus,
   loadImportedTranscript,
   saveImportedTranscript,
 } from '../services/api.ts';
@@ -43,7 +45,7 @@ import {
   SPEED_STEPS,
 } from '../utils/format.ts';
 import { LectureTransitionTracker, resolveAudioRole } from '../utils/playback.ts';
-import { isAndroidPlatform, isWindowsPlatform, modKeyLabel, postNative, renderWinControlsHtml } from '../services/theme.ts';
+import { isAndroidPlatform, isNativeHost, isWindowsPlatform, modKeyLabel, postNative, renderWinControlsHtml } from '../services/theme.ts';
 import {
   highlightKnowledgeText,
   searchKnowledgeIndex,
@@ -84,6 +86,7 @@ export interface PlayerControllerOptions {
   initialVideoFit: VideoFitMode;
   initialEnhanceLevel: EnhanceLevel;
   initialAudioEnhance: boolean;
+  initialVideoPreload?: boolean;
   initialSpeed: number;
   initialSubtitles: boolean;
   initialSidebarOpen: boolean;
@@ -160,15 +163,17 @@ export function renderPlayerLoadingShell(opts: {
   sidebarOpen: boolean;
   isFullscreen: boolean;
 }): string {
+  const isAndroid = isAndroidPlatform();
+  const pendingPill = 'ft-tool-pill ft-tool-pill-pending inline-flex items-center gap-1 px-2.5 py-1 rounded-full text-[12px] font-medium whitespace-nowrap shrink-0 text-fg-muted';
   return `
-    <div class="w-full h-full flex flex-col bg-bg text-fg overflow-hidden">
-      <div class="ft-player-titlebar h-[28px] shrink-0 px-[84px] flex items-center justify-center bg-bg mac-drag select-none">
+    <div class="ft-player-shell w-full h-full flex flex-col bg-bg text-fg overflow-hidden">
+      <div class="ft-player-titlebar h-[28px] shrink-0 px-[84px] flex items-center justify-center mac-drag select-none">
         <h1 class="text-[12px] font-medium text-fg-muted truncate">
           <span class="text-fg font-semibold">${escapeHtml(opts.courseName)}</span><span class="text-fg-muted"> · 正在加载回放…</span>
         </h1>
       </div>
 
-      <header class="ft-player-header ft-glass-toolbar ${isWindowsPlatform() ? 'h-[42px] pl-3.5 pr-0' : 'h-[40px] px-3.5'} shrink-0 flex items-center justify-between gap-2 win-drag">
+      <header class="ft-player-header ft-floating-toolbar ft-glass-toolbar ${isWindowsPlatform() ? 'h-[42px] pl-3.5 pr-0' : 'h-[40px] px-3.5'} shrink-0 flex items-center justify-between gap-2 win-drag">
         <div class="flex items-center gap-2 min-w-0">
           <button id="pLoadingBackBtn" type="button" class="win-no-drag ft-press inline-flex items-center gap-1 h-7 pl-2 pr-2.5 rounded-full text-[12px] font-medium text-fg-muted hover:text-fg hover:bg-surface-high transition-colors shrink-0 whitespace-nowrap" title="返回主页">
             ${icons.arrowLeft(14)}
@@ -177,11 +182,37 @@ export function renderPlayerLoadingShell(opts: {
           <span id="pLoadingTitleText" class="${isWindowsPlatform() ? 'hidden md:inline max-w-[200px] lg:max-w-[280px] xl:max-w-[360px]' : opts.isFullscreen ? 'hidden xl:inline max-w-[260px]' : 'hidden'} text-[12px] font-medium text-fg-muted truncate">${escapeHtml(opts.courseName)}</span>
         </div>
         <div class="flex items-center gap-1.5 shrink-0 h-full">
-          <div class="flex items-center gap-1.5 opacity-60 pointer-events-none">
-            <div class="h-[30px] w-[140px] rounded-full bg-surface-container animate-pulse"></div>
-            <div class="h-[30px] w-[220px] rounded-full bg-surface-container animate-pulse"></div>
-            <div class="w-[30px] h-[30px] rounded-full bg-surface-container animate-pulse"></div>
+          <div class="win-no-drag ft-player-tool-group inline-flex items-center rounded-full p-0.5 shrink-0">
+            <button type="button" disabled class="${pendingPill}" title="${isAndroid ? '截取当前画面保存为带图笔记' : '截取当前画面保存为带图笔记 (S)'}">
+              ${icons.camera(13)}
+              <span class="ft-tool-label">截图</span>
+            </button>
+            <button type="button" disabled class="${pendingPill}" title="${isAndroid ? '框选任意区域放大，点按缩放按钮还原' : '框选任意区域放大 (Z) · 按 Esc 还原'}">
+              ${icons.crop(13)}
+              <span class="ft-tool-label">自由缩放</span>
+            </button>
           </div>
+          <div class="win-no-drag ft-player-tool-group inline-flex items-center rounded-full p-0.5 shrink-0">
+            <button type="button" disabled class="${pendingPill}" title="${isAndroid ? '搜索整门课知识点' : `搜索整门课知识点 (${modKeyLabel('K')})`}">
+              ${icons.search(13)}
+              <span class="ft-tool-label">搜知识点</span>
+            </button>
+            <button type="button" disabled class="${pendingPill}" title="查看本节 AI 课程总结">
+              ${icons.sparkles(13)}
+              <span class="ft-tool-label">AI 总结</span>
+            </button>
+            <button type="button" disabled class="${pendingPill}" title="查看或下载本节课件">
+              ${icons.fileText(13)}
+              <span class="ft-tool-label">课件</span>
+            </button>
+            <button type="button" disabled class="${pendingPill}" title="收藏本节">
+              ${icons.star(13, false)}
+              <span class="ft-tool-label">收藏</span>
+            </button>
+          </div>
+          <button id="pLoadingSidebarToggle" type="button" class="win-no-drag ft-glass-control ft-press w-[30px] h-[30px] rounded-full flex items-center justify-center text-fg-muted hover:text-fg transition-colors shrink-0" title="收起/展开侧边栏">
+            ${icons.panelRight(15)}
+          </button>
           ${renderWinControlsHtml(true)}
         </div>
       </header>
@@ -193,12 +224,12 @@ export function renderPlayerLoadingShell(opts: {
           </div>
         </div>
 
-        <aside class="ft-player-sidebar ${opts.sidebarOpen ? '' : 'hidden'} w-[280px] lg:w-[300px] xl:w-[320px] 2xl:w-[340px] shrink-0 mb-3 mr-3 mt-1.5 ft-glass-surface rounded-2xl flex flex-col overflow-hidden">
+        <aside class="ft-player-sidebar ${opts.sidebarOpen ? '' : 'hidden'} w-[280px] lg:w-[300px] xl:w-[320px] 2xl:w-[340px] shrink-0 mb-3 mr-3 mt-1.5 ft-glass-surface rounded-[22px] flex flex-col overflow-hidden">
           <div class="shrink-0 p-3 pb-2">
-            <div class="grid grid-cols-3 p-1 rounded-full bg-surface-container gap-1">
-              <div class="h-7 rounded-full bg-surface-high animate-pulse"></div>
-              <div class="h-7 rounded-full"></div>
-              <div class="h-7 rounded-full"></div>
+            <div class="ft-player-seg grid grid-cols-3 p-1 rounded-full text-[12px]">
+              <button type="button" class="ft-player-seg-active py-1.5 rounded-full font-medium cursor-default">课次目录</button>
+              <button type="button" class="py-1.5 rounded-full font-medium text-fg-muted cursor-default">AI 字幕</button>
+              <button type="button" class="py-1.5 rounded-full font-medium text-fg-muted cursor-default">笔记</button>
             </div>
           </div>
           <div class="flex-1 p-3 space-y-2.5 overflow-hidden">
@@ -229,7 +260,7 @@ export class PlayerController {
   private secondaryRole: StreamRole = 'teacher';
   private singleRole: StreamRole = 'ppt';
   private splitPercent = 66;
-  private pipSizePercent = 24;
+  private pipSizePercent = 28;
   private sidebarOpen: boolean;
   private sideTab: PlayerSideTab = 'transcript';
   private speed: number;
@@ -239,8 +270,10 @@ export class PlayerController {
   private fallbackTranscript: TranscriptData = { paragraphs: [], cues: [] };
   private muted = false;
   private volume = 0.85;
+  private playbackBrightness = 1;
   private audioRole: StreamRole = 'teacher'; // NUAA puts mic audio on teacher camera stream
   private transcriptQuery = '';
+  private transcriptMatchCursor = -1;
   private courseSearchQuery = '';
   private courseSearchOpen = false;
   private isCourseSearchComposing = false;
@@ -277,6 +310,30 @@ export class PlayerController {
   private autoNextTimer: number | null = null;
   private autoNextRemaining = 0;
   private autoNextLecture: LectureItem | null = null;
+  private playbackGestureIndicatorTimer: number | null = null;
+  private isScrubbing = false;
+  private isPipInteracting = false;
+  private pipMirrorCanvas: HTMLCanvasElement | null = null;
+  private pipMirrorRafId: number | null = null;
+  private pipMirrorStopRaf1: number | null = null;
+  private pipMirrorStopRaf2: number | null = null;
+  private scrubOriginRatio = 0;
+  private scrubLastX = 0;
+  private scrubTiltResetTimer: number | null = null;
+  private previewVideo: HTMLVideoElement | null = null;
+  private previewCanvas: HTMLCanvasElement | null = null;
+  private previewUrl = '';
+  private previewFrameCache = new Map<number, string>();
+  private previewDebounceTimer: number | null = null;
+  private previewPendingBucket: number | null = null;
+  private previewSeeking = false;
+  private previewActiveBucket: number | null = null;
+  private lecturesScrollTop = 0;
+  private videoPreload = true;
+  private preloadBufferedRatio = 0;
+  private preloadPollTimer: number | null = null;
+  private preloadActiveUrls: string[] = [];
+  private nativeFloatingPipActive = false;
 
   private onToastAction: ((msg: string, tone?: 'ok' | 'warn' | 'error', action?: { label: string; onClick: () => void }) => void) | null = null;
   private transition: LectureTransitionTracker;
@@ -297,6 +354,7 @@ export class PlayerController {
     this.videoFit = opts.initialVideoFit || 'contain';
     this.enhanceLevel = opts.initialEnhanceLevel || 'off';
     this.audioEnhance = Boolean(opts.initialAudioEnhance);
+    this.videoPreload = opts.initialVideoPreload !== false;
     this.speed = opts.initialSpeed || 1.5;
     this.subtitlesOn = opts.initialSubtitles;
     this.sidebarOpen = opts.initialSidebarOpen;
@@ -313,7 +371,7 @@ export class PlayerController {
     }
     try {
       const savedPipSize = Number(localStorage.getItem('feitian_pip_size_v1'));
-      if (Number.isFinite(savedPipSize)) this.pipSizePercent = Math.max(10, Math.min(70, savedPipSize));
+      if (Number.isFinite(savedPipSize)) this.pipSizePercent = Math.max(18, Math.min(48, savedPipSize));
     } catch { /* local storage may be unavailable in private previews */ }
     this.cachedCourIds = new Set(opts.cachedCourIds ?? []);
     this.duration = opts.detail.durationSec || (opts.isDemo ? 3301 : 0);
@@ -499,7 +557,7 @@ export class PlayerController {
       sub.classList.remove('bottom-4');
       sub.classList.add('bottom-[88px]');
     }
-    if (pip && pip.style.top === '') pip.style.bottom = '96px';
+    if (pip && pip.style.top === '') pip.style.bottom = '104px';
     this.scheduleControlsHide(autoHideAfterMs);
   }
 
@@ -508,7 +566,7 @@ export class PlayerController {
       window.clearTimeout(this.controlsHideTimer);
       this.controlsHideTimer = null;
     }
-    if (!this.playing || this.hoveringControls || this.isAnyControlMenuOpen() || this.autoNextTimer !== null) {
+    if (!this.playing || this.hoveringControls || this.isScrubbing || this.isAnyControlMenuOpen() || this.autoNextTimer !== null) {
       return;
     }
     this.controlsHideTimer = window.setTimeout(() => {
@@ -573,7 +631,245 @@ export class PlayerController {
     }, 1000);
   }
 
+  private stopMediaPreload(notifyNative = true): void {
+    if (this.preloadPollTimer !== null) {
+      window.clearInterval(this.preloadPollTimer);
+      this.preloadPollTimer = null;
+    }
+    const hadActive = this.preloadActiveUrls.length > 0;
+    this.preloadActiveUrls = [];
+    this.preloadBufferedRatio = 0;
+    if (notifyNative && hadActive) {
+      void configureMediaPreload([], false);
+    }
+  }
+
+  private syncMediaPreload(): void {
+    if (this.destroyed || this.opts.isDemo || this.opts.offlineLocalUrl || !this.videoPreload) {
+      this.stopMediaPreload(true);
+      this.updateBufferDisplay();
+      return;
+    }
+    const visibleRole = this.layout === 'single' ? this.singleRole : this.primaryRole;
+    const ordered = [...this.opts.detail.streams]
+      .filter((s) => {
+        const raw = (s.rawUrl || '').trim();
+        return raw.startsWith('http') && !raw.toLowerCase().includes('.m3u8');
+      })
+      .sort((a, b) => {
+        const score = (role: StreamRole) => (role === this.audioRole ? 0 : role === visibleRole ? 1 : 2);
+        return score(a.role) - score(b.role);
+      })
+      .map((s) => s.rawUrl.trim());
+
+    const unique = [...new Set(ordered)];
+    if (unique.length === 0) {
+      this.stopMediaPreload(true);
+      return;
+    }
+
+    const gen = this.transition.mediaGeneration;
+    this.preloadActiveUrls = unique;
+    void configureMediaPreload(unique, true);
+
+    if (this.preloadPollTimer !== null) {
+      window.clearInterval(this.preloadPollTimer);
+      this.preloadPollTimer = null;
+    }
+    const poll = () => {
+      if (this.destroyed || !this.transition.isEventCurrent(gen) || !this.videoPreload) return;
+      const targetUrl = this.preloadActiveUrls[0];
+      if (!targetUrl) return;
+      void getMediaPreloadStatus(targetUrl).then((st) => {
+        if (!st || this.destroyed || !this.transition.isEventCurrent(gen)) return;
+        const ratio = st.totalBytes > 0 ? Math.max(0, Math.min(1, st.contiguousEndBytes / st.totalBytes)) : 0;
+        if (Math.abs(ratio - this.preloadBufferedRatio) > 0.002) {
+          this.preloadBufferedRatio = ratio;
+          this.updateBufferDisplay();
+        }
+      });
+    };
+    poll();
+    this.preloadPollTimer = window.setInterval(poll, 2500);
+  }
+
+  public setVideoPreload(enabled: boolean): void {
+    const next = Boolean(enabled);
+    if (this.videoPreload === next) return;
+    this.videoPreload = next;
+    this.syncMediaPreload();
+  }
+
+  public getFloatingPipPayload(): {
+    url: string;
+    audioUrl?: string;
+    timeSec: number;
+    durationSec: number;
+    playbackRate: number;
+    title: string;
+    playing: boolean;
+    poster?: string;
+  } | null {
+    if (this.opts.isDemo) return null;
+    const role = this.layout === 'single' ? this.singleRole : this.primaryRole;
+    const visibleVideo = this.getMediaEl(role) || this.getMasterVideo();
+    const master = this.getMasterVideo();
+    if (!visibleVideo) return null;
+    const resolveAbs = (raw: string): string => {
+      if (!raw || raw.startsWith('blob:')) return '';
+      try {
+        return new URL(raw, window.location.href).href;
+      } catch {
+        return raw;
+      }
+    };
+    const streamUrlForRole = (r: StreamRole): string => {
+      const stream = this.opts.detail.streams.find((s) => s.role === r);
+      if (stream?.playUrl) return resolveAbs(stream.playUrl);
+      if (r === 'ppt' && this.opts.offlineLocalUrl) return resolveAbs(this.opts.offlineLocalUrl);
+      if (r === 'teacher' && this.opts.offlineSecondaryUrl) return resolveAbs(this.opts.offlineSecondaryUrl);
+      return '';
+    };
+    const toAbs = (v: HTMLVideoElement | null, fallbackRole: StreamRole): string => {
+      if (!v) return streamUrlForRole(fallbackRole);
+      const fromEl = resolveAbs(v.currentSrc || v.src || '');
+      if (fromEl) return fromEl;
+      return streamUrlForRole(fallbackRole);
+    };
+    const url = toAbs(visibleVideo, role);
+    if (!url) return null;
+    const audioUrl = master && master !== visibleVideo ? toAbs(master, this.audioRole) || undefined : undefined;
+    const timeSec = Number.isFinite(master?.currentTime)
+      ? master!.currentTime
+      : Number.isFinite(visibleVideo.currentTime)
+        ? visibleVideo.currentTime
+        : this.currentTime;
+    let poster: string | undefined;
+    if (visibleVideo.readyState >= 2 && visibleVideo.videoWidth > 0 && visibleVideo.videoHeight > 0 && typeof document !== 'undefined') {
+      try {
+        const canvas = document.createElement('canvas');
+        canvas.width = 640;
+        canvas.height = 360;
+        const ctx = canvas.getContext('2d');
+        if (ctx) {
+          ctx.fillStyle = '#000';
+          ctx.fillRect(0, 0, canvas.width, canvas.height);
+          const scale = Math.min(canvas.width / visibleVideo.videoWidth, canvas.height / visibleVideo.videoHeight);
+          const dw = visibleVideo.videoWidth * scale;
+          const dh = visibleVideo.videoHeight * scale;
+          ctx.drawImage(visibleVideo, (canvas.width - dw) / 2, (canvas.height - dh) / 2, dw, dh);
+          poster = canvas.toDataURL('image/jpeg', 0.78);
+        }
+      } catch {
+        // Ignore tainted or unsupported canvas environments
+      }
+    }
+    return {
+      url,
+      audioUrl,
+      timeSec,
+      durationSec: Number.isFinite(this.duration) && this.duration > 0 ? this.duration : 0,
+      playbackRate: Number.isFinite(this.speed) && this.speed > 0 ? this.speed : 1,
+      title: `${this.opts.detail.subjName || this.opts.course.subjName} · ${this.opts.detail.title}`,
+      playing: this.playing || !this.playbackStarted,
+      poster,
+    };
+  }
+
+  public openNativeFloatingPip(): boolean {
+    const payload = this.getFloatingPipPayload();
+    if (!payload) return false;
+    this.wasPlayingBeforePause = payload.playing;
+    if (this.playing) {
+      this.togglePlay();
+    }
+    this.vocalEnhancer.setPaused(true);
+    for (const v of this.getAllVideos()) {
+      try { v.pause(); } catch { /* ignore */ }
+    }
+    this.saveProgressNow();
+    this.nativeFloatingPipActive = true;
+    this.opts.container.querySelector('#pPipActiveOverlay')?.classList.remove('hidden');
+    postNative({ type: 'openFloatingPip', ...payload });
+    return true;
+  }
+
+  public closeNativeFloatingPip(): void {
+    this.opts.container.querySelector('#pPipActiveOverlay')?.classList.add('hidden');
+    if (!this.nativeFloatingPipActive) return;
+    this.nativeFloatingPipActive = false;
+    postNative({ type: 'closeFloatingPip' });
+  }
+
+  public async toggleSystemPictureInPicture(): Promise<'web' | 'native' | 'unsupported'> {
+    if (this.opts.isDemo) return 'unsupported';
+    // macOS WKWebView HTML5 PiP is unreliable; always use our native floating NSPanel!
+    if (isNativeHost() && !isWindowsPlatform() && !isAndroidPlatform()) {
+      return this.openNativeFloatingPip() ? 'native' : 'unsupported';
+    }
+    const v = this.getMasterVideo() ?? this.getMediaEl(this.layout === 'single' ? this.singleRole : this.primaryRole);
+    if (!v) return 'unsupported';
+    const doc = document as Document & {
+      pictureInPictureElement?: Element | null;
+      pictureInPictureEnabled?: boolean;
+      exitPictureInPicture?: () => Promise<void>;
+    };
+    if (doc.pictureInPictureElement === v && typeof doc.exitPictureInPicture === 'function') {
+      try {
+        await doc.exitPictureInPicture();
+        return 'web';
+      } catch { /* fall through */ }
+    }
+    const vid = v as HTMLVideoElement & {
+      requestPictureInPicture?: () => Promise<unknown>;
+      webkitSupportsPresentationMode?: (mode: string) => boolean;
+      webkitSetPresentationMode?: (mode: string) => void;
+      webkitPresentationMode?: string;
+    };
+    if (typeof vid.requestPictureInPicture === 'function' && doc.pictureInPictureEnabled !== false) {
+      try {
+        await vid.requestPictureInPicture();
+        return 'web';
+      } catch { /* fall back to native floating panel */ }
+    }
+    if (typeof vid.webkitSupportsPresentationMode === 'function' && vid.webkitSupportsPresentationMode('picture-in-picture')) {
+      try {
+        vid.webkitSetPresentationMode?.(vid.webkitPresentationMode === 'picture-in-picture' ? 'inline' : 'picture-in-picture');
+        return 'web';
+      } catch { /* fall back to native floating panel */ }
+    }
+    return this.openNativeFloatingPip() ? 'native' : 'unsupported';
+  }
+
+  public syncFromFloatingPip(timeSec: number, shouldPlay: boolean): void {
+    this.nativeFloatingPipActive = false;
+    this.opts.container.querySelector('#pPipActiveOverlay')?.classList.add('hidden');
+    if (Number.isFinite(timeSec) && timeSec >= 0) {
+      this.seekTo(timeSec);
+    }
+    this.wasPlayingBeforePause = shouldPlay;
+    if (shouldPlay && !this.playing) {
+      this.togglePlay();
+    } else if (!shouldPlay && this.playing) {
+      this.togglePlay();
+    }
+  }
+
   private teardownMediaOnly(): void {
+    this.opts.container.querySelector('#pPipActiveOverlay')?.classList.add('hidden');
+    if (this.nativeFloatingPipActive) {
+      this.nativeFloatingPipActive = false;
+      postNative({ type: 'closeFloatingPip' });
+    }
+    this.stopMediaPreload(true);
+    this.stopPipCanvasMirror(true);
+    this.resetHoverPreview();
+    this.hidePlaybackGestureIndicator();
+    this.isScrubbing = false;
+    if (this.scrubTiltResetTimer !== null) {
+      window.clearTimeout(this.scrubTiltResetTimer);
+      this.scrubTiltResetTimer = null;
+    }
     this.playbackStarted = false;
     if (this.demoTimer !== null) {
       window.clearInterval(this.demoTimer);
@@ -594,13 +890,16 @@ export class PlayerController {
       if (v) {
         v.pause();
         v.remove();
-        v.src = '';
+        v.removeAttribute('src');
         v.load();
       }
     }
     this.videoPpt = null;
     this.videoTeacher = null;
     this.videoRoom = null;
+    if (typeof window !== 'undefined' && window.__feitianSubtitleFileSelected) {
+      window.__feitianSubtitleFileSelected = undefined;
+    }
   }
 
   public beginLectureTransition(targetLecture: LectureItem): void {
@@ -792,7 +1091,7 @@ export class PlayerController {
 
     wrap.classList.remove('hidden');
     wrap.innerHTML = `
-      <div class="inline-flex items-center rounded-full p-0.5 bg-surface-container text-[12px] shrink-0 whitespace-nowrap">
+      <div class="ft-player-tool-group inline-flex items-center rounded-full p-0.5 text-[12px] shrink-0 whitespace-nowrap">
         ${(['pip', 'split', 'single'] as PlayerLayoutMode[])
           .map((m) => {
             const label = m === 'pip' ? '画中画' : m === 'split' ? '分屏' : '单屏';
@@ -800,7 +1099,7 @@ export class PlayerController {
           })
           .join('')}
       </div>
-      <div class="inline-flex items-center rounded-full p-0.5 bg-surface-container text-[12px] shrink-0 whitespace-nowrap">
+      <div class="ft-player-tool-group inline-flex items-center rounded-full p-0.5 text-[12px] shrink-0 whitespace-nowrap">
         <button type="button" data-cam="ppt" class="px-2.5 py-1 rounded-full font-medium whitespace-nowrap shrink-0 transition-colors">PPT</button>
         ${hasTeacher ? `<button type="button" data-cam="teacher" class="px-2.5 py-1 rounded-full font-medium whitespace-nowrap shrink-0 transition-colors">教师</button>` : ''}
         ${hasRoom ? `<button type="button" data-cam="room" class="px-2.5 py-1 rounded-full font-medium whitespace-nowrap shrink-0 transition-colors">教室</button>` : ''}
@@ -859,7 +1158,7 @@ export class PlayerController {
               s.role === 'teacher'
                 ? '教师/黑板麦克风（推荐）'
                 : s.role === 'ppt'
-                  ? 'PPT 电脑声音'
+                  ? (isAndroidPlatform() ? '课件声音' : 'PPT 电脑声音')
                   : '教室全景声音';
             const tag = s.hasAudio === false ? ' · 无音轨' : '';
             return `<button type="button" data-audio-role="${s.role}" class="w-full px-2.5 py-1.5 rounded-lg text-left text-[12px] flex items-center justify-between hover:bg-white/10 transition-colors ${
@@ -923,6 +1222,7 @@ export class PlayerController {
     }
     this.saveProgressNow();
     window.removeEventListener('keydown', this.keyHandler);
+    window.removeEventListener('resize', this.pipWindowResizeHandler);
     document.removeEventListener('click', this.docClickHandler);
   }
 
@@ -1047,7 +1347,23 @@ export class PlayerController {
     this.applyVideoFitAndEnhance();
     this.applyZoomTransform();
     window.addEventListener('keydown', this.keyHandler);
+    window.addEventListener('resize', this.pipWindowResizeHandler);
     document.addEventListener('click', this.docClickHandler);
+  }
+
+  public closeActiveModal(): boolean {
+    const csModal = this.opts.container.querySelector<HTMLElement>('#pCourseSearchModal');
+    if (csModal && !csModal.classList.contains('hidden')) {
+      this.closeCourseSearchModal();
+      return true;
+    }
+    const modal = this.opts.container.querySelector<HTMLElement>('#pModal');
+    if (modal && !modal.classList.contains('hidden')) {
+      this.openModalKind = null;
+      modal.classList.add('hidden');
+      return true;
+    }
+    return false;
   }
 
   private emitMiniProgress(): void {
@@ -1074,6 +1390,7 @@ export class PlayerController {
   public destroy(): void {
     this.flushNoteEdits();
     this.destroyed = true;
+    this.stopPipCanvasMirror(true);
     this.cancelAutoNextCountdown();
     if (this.controlsHideTimer !== null) {
       window.clearTimeout(this.controlsHideTimer);
@@ -1081,6 +1398,7 @@ export class PlayerController {
     }
     this.saveProgressNow();
     window.removeEventListener('keydown', this.keyHandler);
+    window.removeEventListener('resize', this.pipWindowResizeHandler);
     document.removeEventListener('click', this.docClickHandler);
     if (this.progressSaveTimer !== null) {
       window.clearInterval(this.progressSaveTimer);
@@ -1092,9 +1410,7 @@ export class PlayerController {
 
   private toolbarPillClass(active = false): string {
     return `ft-tool-pill ft-press inline-flex items-center gap-1 px-2.5 py-1 rounded-full text-[12px] font-medium whitespace-nowrap shrink-0 transition-colors ${
-      active
-        ? 'bg-secondary-container text-primary shadow-sm'
-        : 'text-fg-muted hover:text-fg hover:bg-surface-high'
+      active ? 'ft-tool-pill-active' : 'text-fg-muted hover:text-fg'
     }`;
   }
 
@@ -1114,16 +1430,16 @@ export class PlayerController {
     } as const;
 
     c.innerHTML = `
-      <div class="w-full h-full flex flex-col bg-bg text-fg overflow-hidden">
+      <div class="ft-player-shell w-full h-full flex flex-col bg-bg text-fg overflow-hidden">
         <!-- Native 28px macOS Titlebar Strip (hidden automatically in fullscreen) -->
-        <div id="pTitlebarStrip" class="ft-player-titlebar h-[28px] shrink-0 px-[84px] flex items-center justify-center bg-bg mac-drag select-none">
+        <div id="pTitlebarStrip" class="ft-player-titlebar h-[28px] shrink-0 px-[84px] flex items-center justify-center mac-drag select-none">
           <h1 id="pHeaderTitle" class="text-[12px] font-medium text-fg-muted truncate">
             <span class="text-fg font-semibold">${escapeHtml(this.opts.detail.subjName || this.opts.course.subjName)}</span><span class="text-fg-muted"> · ${escapeHtml(this.opts.detail.title)}</span>
           </h1>
         </div>
 
         <!-- Soft Seamless Interactive Toolbar (A1 unified frameless header on Windows) -->
-        <header class="ft-player-header ft-glass-toolbar ${isWindowsPlatform() ? 'h-[42px] pl-3.5 pr-0' : 'h-[40px] px-3.5'} shrink-0 flex items-center justify-between gap-2 win-drag">
+        <header class="ft-player-header ft-floating-toolbar ft-glass-toolbar ${isWindowsPlatform() ? 'h-[42px] pl-3.5 pr-0' : 'h-[40px] px-3.5'} shrink-0 flex items-center justify-between gap-2 win-drag">
           <div class="flex items-center gap-2 min-w-0">
             <button id="pBackBtn" type="button" class="win-no-drag ft-press inline-flex items-center gap-1 h-7 pl-2 pr-2.5 rounded-full text-[12px] font-medium text-fg-muted hover:text-fg hover:bg-surface-high transition-colors shrink-0 whitespace-nowrap" title="返回主页（小窗继续播放）">
               ${icons.arrowLeft(14)}
@@ -1140,7 +1456,7 @@ export class PlayerController {
 
           <div class="flex items-center gap-1.5 shrink-0 h-full">
             <!-- Frame Tools Group: Screenshot + Free Zoom -->
-            <div class="win-no-drag inline-flex items-center rounded-full p-0.5 bg-surface-container shrink-0">
+            <div class="win-no-drag ft-player-tool-group inline-flex items-center rounded-full p-0.5 shrink-0">
               <button id="pCaptureBtn" type="button" class="${this.toolbarPillClass(false)}" title="${isAndroid ? '截取当前画面保存为带图笔记' : '截取当前画面保存为带图笔记 (S)'}">
                 ${icons.camera(13)}
                 <span class="ft-tool-label">截图</span>
@@ -1152,7 +1468,7 @@ export class PlayerController {
             </div>
 
             <!-- Course Tools Group: Knowledge Search + AI Summary + Courseware + Bookmark -->
-            <div class="win-no-drag inline-flex items-center rounded-full p-0.5 bg-surface-container shrink-0">
+            <div class="win-no-drag ft-player-tool-group inline-flex items-center rounded-full p-0.5 shrink-0">
               <button id="pCourseSearchBtn" type="button" class="${this.toolbarPillClass(false)}" title="${isAndroid ? '搜索整门课知识点' : `搜索整门课知识点 (${modKeyLabel('K')})`}">
                 ${icons.search(13)}
                 <span class="ft-tool-label">搜知识点</span>
@@ -1175,7 +1491,7 @@ export class PlayerController {
             </div>
 
             <!-- Sidebar Toggle -->
-            <button id="pSidebarToggle" type="button" class="win-no-drag ft-press w-[30px] h-[30px] rounded-full bg-surface-container flex items-center justify-center text-fg-muted hover:text-fg hover:bg-surface-high transition-colors shrink-0" title="收起/展开侧边栏">
+            <button id="pSidebarToggle" type="button" class="win-no-drag ft-glass-control ft-press w-[30px] h-[30px] rounded-full flex items-center justify-center text-fg-muted hover:text-fg transition-colors shrink-0" title="收起/展开侧边栏">
               ${icons.panelRight(15)}
             </button>
 
@@ -1196,12 +1512,12 @@ export class PlayerController {
                 <div id="pSecondarySlot" class="hidden relative min-w-0 h-full overflow-hidden flex items-center justify-center"></div>
 
                 <!-- Draggable PiP Shell -->
-                <div id="pPipShell" class="ft-pip hidden" style="right: 16px; bottom: 96px;">
-                  <div id="pPipInner" class="w-full h-full"></div>
+                <div id="pPipShell" class="ft-pip hidden" style="right: 16px; bottom: 104px;">
+                  <div id="pPipInner" class="relative w-full h-full"></div>
                   ${(['n', 'ne', 'e', 'se', 's', 'sw', 'w', 'nw'] as const)
                     .map((direction) => `<div data-pip-resize="${direction}" class="ft-pip-resize-handle ft-pip-resize-${direction}" role="button" tabindex="0" aria-label="从${pipResizeLabels[direction]}边调整画中画窗口大小"></div>`)
                     .join('')}
-                  <div class="ft-pip-controls absolute inset-0 flex flex-col justify-between p-2" style="background: rgba(13,14,18,0.42);">
+                  <div class="ft-pip-controls absolute inset-0 flex flex-col justify-between p-3 pb-4" style="background: rgba(13,14,18,0.34);">
                     <div class="flex items-center justify-between">
                       <span id="pPipLabel" class="px-2 py-0.5 rounded text-[12px] text-white" style="background: rgba(0,0,0,0.55);">老师</span>
                     </div>
@@ -1223,6 +1539,13 @@ export class PlayerController {
                 <!-- Hidden host that keeps the active audio <video> mounted when viewing a different camera in Single mode -->
                 <div id="pAudioHost" class="sr-only pointer-events-none" aria-hidden="true"></div>
 
+                <!-- Bilibili-style placeholder while playing in native floating PiP -->
+                <div id="pPipActiveOverlay" class="hidden absolute inset-0 z-[26] flex flex-col items-center justify-center gap-3 text-white" style="background: rgba(11, 13, 18, 0.96);">
+                  <div class="text-white/75">${icons.pip(42)}</div>
+                  <div class="text-[13px] font-medium text-white/80">此视频正在以画中画模式播放。</div>
+                  <button id="pExitPipBtn" type="button" class="ft-press mt-1 px-4 py-1.5 rounded-full text-[12px] font-medium text-white/95 hover:text-white transition-colors" style="background: rgba(255,255,255,0.14); border: 1px solid rgba(255,255,255,0.22);">回到当前窗口播放</button>
+                </div>
+
                 <!-- Calm Monochrome Frosted Buffering Bumper -->
                 <div id="pStageLoading" class="${this.opts.isDemo ? 'hidden' : ''} pointer-events-none absolute inset-0 z-[28] flex flex-col items-center justify-center gap-3 transition-opacity duration-200" style="background: #000000;">
                   ${renderStageBumperInnerHtml(this.opts.loadingStartedAt)}
@@ -1234,6 +1557,12 @@ export class PlayerController {
                 <!-- Centered Play/Pause Flash Feedback -->
                 <div id="pCenterFlash" class="pointer-events-none hidden absolute inset-0 z-30 flex items-center justify-center">
                   <div class="w-16 h-16 rounded-full flex items-center justify-center text-white backdrop-blur-md ft-center-flash" style="background: rgba(13,14,18,0.62);"></div>
+                </div>
+
+                <!-- Android Bilibili-style vertical gesture feedback -->
+                <div id="pPlaybackGestureIndicator" class="pointer-events-none hidden absolute left-1/2 top-1/2 -translate-x-1/2 -translate-y-1/2 z-[40] min-w-[124px] px-4 py-3 rounded-2xl flex flex-col items-center gap-1 text-white backdrop-blur-md" style="background: rgba(13,14,18,0.78);">
+                  <div id="pPlaybackGestureIcon" class="h-6 flex items-center justify-center"></div>
+                  <div id="pPlaybackGestureLabel" class="text-[13px] font-medium whitespace-nowrap"></div>
                 </div>
 
                 <!-- Clean Synced Subtitle Overlay -->
@@ -1257,7 +1586,7 @@ export class PlayerController {
                 </div>
 
                 <!-- Interactive Crop Selection Overlay (drag rectangle over PPT/blackboard) -->
-                <div id="pCropOverlay" class="hidden absolute inset-0 z-[32] cursor-crosshair select-none" style="background: rgba(8,9,12,0.32);">
+                <div id="pCropOverlay" class="hidden absolute inset-0 z-[32] cursor-crosshair select-none" style="background: rgba(8,9,12,0.32); touch-action: none;">
                   <div class="absolute top-3 left-1/2 -translate-x-1/2 px-3.5 py-1.5 rounded-full text-[12px] font-medium text-white shadow-lg" style="background: rgba(24,25,32,0.88);">
                     ${isAndroid ? '拖动画面选择要放大的 PPT 或黑板区域 · 点按缩放按钮取消' : '拖动鼠标框选要放大的 PPT 或黑板区域 · 按 Esc 取消'}
                   </div>
@@ -1265,19 +1594,55 @@ export class PlayerController {
                 </div>
 
                 <!-- Floating Auto-Hiding Glass Control Overlay -->
-                <div id="pControlsOverlay" class="ft-controls-overlay absolute inset-x-0 bottom-0 z-[35] pt-10 pb-2.5 px-4 space-y-1.5" style="background: linear-gradient(to top, rgba(8,10,18,0.90) 0%, rgba(8,10,18,0.56) 62%, rgba(8,10,18,0) 100%);">
-                  <!-- Sleek Heatmap + Scrub Bar -->
-                  <div id="pTimeline" class="relative pt-2 pb-1 cursor-pointer group" role="slider" aria-label="播放进度">
-                    <svg id="pHeatSvg" viewBox="0 0 1000 24" preserveAspectRatio="none" class="w-full h-4 block overflow-visible transition-opacity duration-200 opacity-55 group-hover:opacity-95 ${this.opts.heatmap.length ? '' : 'hidden'}">
-                      <path id="pHeatArea" d="" style="fill: rgba(189, 197, 238, 0.28);"></path>
-                      <path id="pHeatLine" d="" fill="none" stroke-width="1.4" style="stroke: rgba(224, 231, 255, 0.85);"></path>
+                <div id="pControlsOverlay" class="ft-controls-overlay pointer-events-none absolute inset-x-0 bottom-0 z-[35] pt-10 pb-2.5 px-4" style="background: linear-gradient(to top, rgba(8,10,18,0.90) 0%, rgba(8,10,18,0.56) 62%, rgba(8,10,18,0) 100%);">
+                  <div id="pControlsInner" class="pointer-events-auto space-y-1.5">
+                  <!-- Brand Cloud Mascot Heatmap + Live Directional Scrub Bar -->
+                  <div id="pTimeline" data-scrub-dir="idle" class="ft-timeline relative pt-2.5 pb-1.5 cursor-pointer group" role="slider" aria-label="播放进度" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0" style="touch-action: none;">
+                    <svg id="pHeatSvg" viewBox="0 0 1000 24" preserveAspectRatio="none" class="ft-heat-svg w-full h-[18px] block overflow-visible ${this.opts.heatmap.length ? '' : 'hidden'}">
+                      <defs>
+                        <clipPath id="pHeatScrubClip">
+                          <rect id="pHeatScrubRect" x="0" y="0" width="0" height="24"></rect>
+                        </clipPath>
+                      </defs>
+                      <path id="pHeatArea" d="" style="fill: rgba(255, 255, 255, 0.14);"></path>
+                      <path id="pHeatLine" d="" fill="none" stroke-width="1.3" style="stroke: rgba(224, 231, 255, 0.42);"></path>
+                      <g clip-path="url(#pHeatScrubClip)">
+                        <path id="pHeatActiveArea" class="ft-heat-active-area" d=""></path>
+                        <path id="pHeatActiveLine" class="ft-heat-active-line" d="" fill="none" stroke-width="1.6"></path>
+                      </g>
                     </svg>
-                    <div class="relative h-[3px] group-hover:h-[5px] rounded-full overflow-hidden transition-all duration-150 bg-white/22">
-                      <div id="pProgressFill" class="h-full rounded-full bg-[#BDC5EE]" style="width: 0%;"></div>
+                    <div id="pScrubNeedle" class="ft-scrub-needle pointer-events-none hidden" style="left: 0%;"></div>
+                    <div class="ft-timeline-bar-wrap relative flex items-center">
+                      <div class="ft-timeline-track w-full">
+                        <div id="pBufferFill" class="ft-timeline-buffer" style="width: 0%;"></div>
+                        <div id="pProgressFill" class="ft-timeline-fill" style="width: 0%;"></div>
+                        <div id="pScrubRange" class="ft-timeline-scrub-range hidden" style="left: 0%; width: 0%;"></div>
+                      </div>
+                      <div id="pTimelineMarkers" class="pointer-events-none absolute inset-x-0 top-1/2 -translate-y-1/2 h-1.5 z-[4]"></div>
+                      <div id="pProgressThumb" data-scrub-dir="idle" class="ft-scrub-thumb" style="left: 0%;">
+                        <svg viewBox="0 0 32 24" width="28" height="21" aria-hidden="true" class="block overflow-visible">
+                          <ellipse cx="15.8" cy="21.8" rx="10.2" ry="1.6" fill="rgba(0, 0, 0, 0.28)"/>
+                          <path d="M8.8 20.5 C4.8 20.5 2.4 17.9 2.4 14.6 C2.4 11.6 4.7 9.2 7.6 8.8 C8.8 5.4 12.1 3.1 16.0 3.1 C20.6 3.1 24.3 6.5 24.6 10.9 C27.2 11.3 29.2 13.3 29.2 15.8 C29.2 18.4 27.0 20.5 24.2 20.5 Z" fill="#FFFFFF" stroke="rgba(15, 23, 42, 0.46)" stroke-width="1.4" stroke-linejoin="round"/>
+                          <g class="ft-cloud-eyes">
+                            <rect x="12.2" y="10.8" width="2.3" height="4.8" rx="1.15" fill="#1E294B"/>
+                            <rect x="19.5" y="10.8" width="2.3" height="4.8" rx="1.15" fill="#1E294B"/>
+                            <ellipse cx="10.2" cy="15.4" rx="1.5" ry="0.85" fill="rgba(56, 189, 248, 0.34)"/>
+                            <ellipse cx="23.8" cy="15.4" rx="1.5" ry="0.85" fill="rgba(56, 189, 248, 0.34)"/>
+                          </g>
+                        </svg>
+                      </div>
                     </div>
-                    <div id="pProgressThumb" class="absolute bottom-[0px] -translate-x-1/2 w-3 h-3 rounded-full bg-white shadow-md scale-0 group-hover:scale-100 transition-transform duration-150" style="left: 0%;"></div>
-                    <div id="pTimelineMarkers" class="pointer-events-none absolute bottom-[2px] left-0 right-0 h-2"></div>
-                    <div id="pHoverTip" class="pointer-events-none hidden absolute -top-5 -translate-x-1/2 px-2 py-0.5 rounded-md text-[12px] font-mono tabular-nums bg-[#121522]/90 text-white border border-white/15 shadow-lg backdrop-blur-md">00:00</div>
+                    <div id="pHoverTip" class="ft-scrub-tip pointer-events-none hidden">
+                      <div id="pHoverPreviewWrap" class="hidden relative w-[176px] aspect-video rounded-[7px] overflow-hidden bg-black">
+                        <img id="pHoverPreviewImg" class="w-full h-full object-contain hidden" alt="" />
+                        <div id="pHoverPreviewLoading" class="absolute inset-0 flex items-center justify-center text-[11px] text-white/45">预览加载中…</div>
+                      </div>
+                      <div class="flex items-center justify-center gap-1.5 px-1.5 pt-1 pb-0.5">
+                        <span id="pHoverTipTime" class="text-[12px] font-mono tabular-nums font-medium text-white">00:00</span>
+                        <span id="pHoverTipDelta" class="hidden text-[11px] font-mono tabular-nums font-medium"></span>
+                      </div>
+                      <div id="pHoverTipSub" class="hidden px-1.5 pb-0.5 text-[11px] leading-tight text-white/78 max-w-[176px] truncate text-center"></div>
+                    </div>
                   </div>
 
                   <!-- Glass Transport Row -->
@@ -1374,11 +1739,17 @@ export class PlayerController {
                       </div>
                       <input id="pVolSlider" type="range" min="0" max="100" value="85" class="ft-range-light hidden sm:block w-16" aria-label="音量" />
 
+                      <!-- Cross-window Always-on-Top PiP -->
+                      <button id="pSysPipBtn" type="button" class="w-8 h-8 rounded-full flex items-center justify-center text-white/85 hover:text-white hover:bg-white/14 transition-colors" title="画中画">
+                        ${icons.pip(15)}
+                      </button>
+
                       <!-- Fullscreen -->
                       <button id="pFullBtn" type="button" class="w-8 h-8 rounded-full flex items-center justify-center text-white/85 hover:text-white hover:bg-white/14 transition-colors" title="${isAndroid ? '全屏' : '全屏 (F)'}">
                         ${icons.maximize(16)}
                       </button>
                     </div>
+                  </div>
                   </div>
                 </div>
               </div>
@@ -1386,10 +1757,10 @@ export class PlayerController {
           </div>
 
           <!-- Right Collapsible Floating Rounded Study Panel -->
-          <aside id="pSidebar" class="ft-player-sidebar ${this.sidebarOpen ? '' : 'hidden'} w-[280px] lg:w-[300px] xl:w-[320px] 2xl:w-[340px] shrink-0 mb-3 mr-3 mt-1.5 ft-glass-surface rounded-2xl flex flex-col overflow-hidden">
+          <aside id="pSidebar" class="ft-player-sidebar ${this.sidebarOpen ? '' : 'hidden'} w-[280px] lg:w-[300px] xl:w-[320px] 2xl:w-[340px] shrink-0 mb-3 mr-3 mt-1.5 ft-glass-surface rounded-[22px] flex flex-col overflow-hidden">
             <!-- 3-Tab Segmented Header -->
             <div class="shrink-0 p-3 pb-2">
-              <div class="grid grid-cols-3 p-1 rounded-full bg-surface-container text-[12px]">
+              <div class="ft-player-seg grid grid-cols-3 p-1 rounded-full text-[12px]">
                 <button type="button" data-side="lectures" class="py-1.5 rounded-full font-medium transition-colors">课次目录</button>
                 <button type="button" data-side="transcript" class="py-1.5 rounded-full font-medium transition-colors">AI 字幕</button>
                 <button type="button" data-side="notes" class="py-1.5 rounded-full font-medium transition-colors">笔记 <span id="pNotesBadge" class="opacity-70">${this.notes.length}</span></button>
@@ -1403,7 +1774,7 @@ export class PlayerController {
 
         <!-- Slide-over Modal for AI Summary / Courseware -->
         <div id="pModal" class="hidden fixed inset-0 z-50 ft-modal-backdrop flex items-center justify-center p-6">
-          <div class="w-full max-w-[520px] max-h-[80vh] rounded-2xl bg-surface-container border border-hairline shadow-2xl flex flex-col overflow-hidden ft-modal-panel">
+          <div class="w-full max-w-[520px] max-h-[80vh] rounded-2xl border border-hairline shadow-2xl flex flex-col overflow-hidden ft-modal-panel">
             <div class="px-5 py-3.5 border-b border-hairline flex items-center justify-between">
               <h3 id="pModalTitle" class="text-[14px] font-semibold text-fg"></h3>
               <button id="pModalClose" type="button" class="w-7 h-7 rounded-full flex items-center justify-center text-fg-muted hover:text-fg hover:bg-surface-high">${icons.close(16)}</button>
@@ -1414,7 +1785,7 @@ export class PlayerController {
 
         <!-- Spotlight Course-Wide Knowledge Search Modal (⌘K) -->
         <div id="pCourseSearchModal" class="hidden fixed inset-0 z-[55] ft-modal-backdrop flex items-start justify-center pt-[10vh] px-6 pb-6">
-          <div class="w-full max-w-[600px] max-h-[76vh] rounded-3xl bg-surface-container border border-hairline shadow-2xl flex flex-col overflow-hidden ft-modal-panel">
+          <div class="w-full max-w-[600px] max-h-[76vh] rounded-3xl border border-hairline shadow-2xl flex flex-col overflow-hidden ft-modal-panel">
             <div class="px-4 py-3 border-b border-hairline flex items-center gap-2.5">
               <span class="text-primary shrink-0">${icons.search(17)}</span>
               <input
@@ -1423,7 +1794,8 @@ export class PlayerController {
                 placeholder="搜索《${escapeHtml(this.opts.course.subjName)}》全课知识点..."
                 class="flex-1 min-w-0 bg-transparent text-[14px] text-fg placeholder:text-fg-subtle outline-none"
               />
-              <kbd class="hidden sm:inline-block px-1.5 py-0.5 rounded bg-surface-low border border-hairline text-[11px] font-mono text-fg-subtle shrink-0">ESC</kbd>
+              <button id="pCourseSearchClear" type="button" class="hidden w-7 h-7 rounded-full items-center justify-center text-fg-muted hover:text-fg hover:bg-surface-high shrink-0" aria-label="清除课程搜索" title="清除搜索">${icons.close(14)}</button>
+              ${isAndroid ? '' : '<kbd class="hidden sm:inline-block px-1.5 py-0.5 rounded bg-surface-low border border-hairline text-[11px] font-mono text-fg-subtle shrink-0">ESC</kbd>'}
               <button id="pCourseSearchClose" type="button" class="w-7 h-7 rounded-full flex items-center justify-center text-fg-muted hover:text-fg hover:bg-surface-high shrink-0">${icons.close(15)}</button>
             </div>
             <div class="px-4 py-2 bg-surface-low/60 border-b border-hairline flex items-center justify-between gap-2 text-[12px]">
@@ -1500,6 +1872,20 @@ export class PlayerController {
     });
   }
 
+  private applyCssCropFallback(video: HTMLVideoElement, crop: CropRect | null): void {
+    if (!crop || crop.w <= 0 || crop.h <= 0) {
+      video.style.transform = '';
+      video.style.transformOrigin = '';
+      video.style.objectFit = '';
+      return;
+    }
+    // Android WebView can run without a usable WebGL video texture. Keep crop
+    // usable with a CSS fallback while the native renderer is unavailable.
+    video.style.objectFit = 'fill';
+    video.style.transformOrigin = '0 0';
+    video.style.transform = `scale(${(1 / crop.w).toFixed(4)}, ${(1 / crop.h).toFixed(4)}) translate(${-crop.x * 100}%, ${-crop.y * 100}%)`;
+  }
+
   private applyVideoFitAndEnhance(): void {
     const fitClass =
       this.videoFit === 'cover'
@@ -1516,6 +1902,7 @@ export class PlayerController {
       v.classList.remove('object-contain', 'object-cover', 'object-fill');
       v.classList.add(fitClass);
       v.style.filter = '';
+      if (v !== activePrimaryVideo) this.applyCssCropFallback(v, null);
 
       let renderer = this.glRenderers.get(v);
       if (!renderer && !this.opts.isDemo) {
@@ -1536,6 +1923,7 @@ export class PlayerController {
           renderer.canvas.classList.add('hidden');
           if (renderer.canvas.parentElement) renderer.canvas.remove();
           v.classList.remove('absolute', 'opacity-0', 'pointer-events-none', 'w-px', 'h-px');
+          this.applyCssCropFallback(v, useCrop ? this.getActiveCropRect() : null);
         } else {
           const rect = useCrop ? this.getActiveCropRect() : null;
           renderer.setState(this.enhanceLevel, this.videoFit, rect);
@@ -1549,13 +1937,19 @@ export class PlayerController {
             renderer.canvas.classList.remove('hidden');
             renderer.renderOnce();
             v.classList.add('absolute', 'opacity-0', 'pointer-events-none', 'w-px', 'h-px');
+            this.applyCssCropFallback(v, null);
           } else {
             renderer.canvas.classList.add('hidden');
             v.classList.remove('absolute', 'opacity-0', 'pointer-events-none', 'w-px', 'h-px');
+            this.applyCssCropFallback(v, useCrop ? this.getActiveCropRect() : null);
           }
         }
+      } else if (this.cropMode !== 'off' && v === activePrimaryVideo) {
+        // WebGLVideoRenderer is unavailable in some Android WebViews.
+        this.applyCssCropFallback(v, this.getActiveCropRect());
       }
     }
+    this.applyPlaybackBrightness();
     this.updateResolutionBadge();
   }
 
@@ -1596,7 +1990,9 @@ export class PlayerController {
       !this.destroyed && this.transition.isEventCurrent(gen) && v === this.getMasterVideo();
 
     const handleMediaError = () => {
-      if (isCurrentMaster()) {
+      const visibleRole = this.layout === 'single' ? this.singleRole : this.primaryRole;
+      const isCurrentVisible = !this.destroyed && this.transition.isEventCurrent(gen) && role === visibleRole;
+      if (isCurrentMaster() || isCurrentVisible) {
         logDiag('error', 'player', `Media error on ${role} (${v.error?.code ?? 'unknown'})`);
         this.failLectureTransition('视频无法加载，请检查网络连接或本地缓存后重试');
       }
@@ -1611,6 +2007,10 @@ export class PlayerController {
           if (HlsCtor.isSupported()) {
             const hls = new HlsCtor({
               enableWorker: true,
+              maxBufferLength: this.videoPreload ? 120 : 20,
+              maxMaxBufferLength: this.videoPreload ? 300 : 30,
+              maxBufferSize: this.videoPreload ? 150 * 1024 * 1024 : 30 * 1024 * 1024,
+              backBufferLength: 60,
               xhrSetup: (xhr, reqUrl) => {
                 const tok = getLocalAuthToken();
                 if (!tok) return;
@@ -1665,14 +2065,16 @@ export class PlayerController {
 
     v.addEventListener('loadeddata', () => {
       if (this.destroyed || !this.transition.isEventCurrent(gen)) return;
-      if (isCurrentMaster() || role === this.primaryRole) this.hideStageLoading();
+      const visibleRole = this.layout === 'single' ? this.singleRole : this.primaryRole;
+      if (isCurrentMaster() || role === visibleRole) this.hideStageLoading();
       if (this.enhanceLevel !== 'off' || this.cropMode !== 'off') {
         this.applyVideoFitAndEnhance();
       }
     });
     v.addEventListener('canplay', () => {
       if (this.destroyed || !this.transition.isEventCurrent(gen)) return;
-      if (isCurrentMaster() || role === this.primaryRole) this.hideStageLoading();
+      const visibleRole = this.layout === 'single' ? this.singleRole : this.primaryRole;
+      if (isCurrentMaster() || role === visibleRole) this.hideStageLoading();
       if (this.enhanceLevel !== 'off' || this.cropMode !== 'off') {
         this.applyVideoFitAndEnhance();
       }
@@ -1690,6 +2092,10 @@ export class PlayerController {
 
     // Attach clock/state listeners to EVERY stream element, gated dynamically on `v === this.getMasterVideo()`
     // so switching audio sources seamlessly transfers timeupdate, subtitles, progress & auto-next (P2-03)!
+    v.addEventListener('progress', () => {
+      if (!isCurrentMaster()) return;
+      this.updateBufferDisplay();
+    });
     v.addEventListener('timeupdate', () => {
       if (!isCurrentMaster()) return;
       if (this.pendingInitialSeekSec !== null) {
@@ -1762,6 +2168,7 @@ export class PlayerController {
         else if (s.role === 'teacher') this.videoTeacher = v;
         else if (s.role === 'room') this.videoRoom = v;
       }
+      this.syncMediaPreload();
       return;
     }
 
@@ -1771,7 +2178,10 @@ export class PlayerController {
       if (this.opts.offlineSecondaryUrl) {
         this.videoTeacher = this.createVideoEl(this.opts.offlineSecondaryUrl, 'teacher', true);
       }
+      this.stopMediaPreload(true);
+      return;
     }
+    this.syncMediaPreload();
   }
 
   private getMediaEl(role: StreamRole): HTMLVideoElement | null {
@@ -1842,12 +2252,33 @@ export class PlayerController {
       slot.innerHTML = `<div class="text-[13px] text-fg-muted">暂无可用视频流</div>`;
       return;
     }
+    this.prepareVisibleStream(target);
     // Move existing <video> element without destroying/reloading or firing unnecessary pause!
     if (target.parentElement !== slot) {
       for (const child of [...slot.children]) {
         if (child !== target) child.remove();
       }
       slot.appendChild(target);
+    }
+  }
+
+  /**
+   * Streams that were outside the initial layout are created with preload=none.
+   * WebView does not always begin fetching after only changing preload, which
+   * leaves a newly selected camera showing a permanent black frame. Warm the
+   * native media element before it is moved into the visible slot.
+   */
+  private prepareVisibleStream(video: HTMLVideoElement): void {
+    if (video.preload === 'none') {
+      video.preload = 'auto';
+      const src = video.currentSrc || video.src || '';
+      if (src && !src.startsWith('blob:') && video.readyState === 0) {
+        try {
+          video.load();
+        } catch {
+          // A provider-managed HLS element may reject an explicit reload.
+        }
+      }
     }
   }
 
@@ -1862,7 +2293,15 @@ export class PlayerController {
     const pipInner = c.querySelector<HTMLElement>('#pPipInner')!;
     const splitSwap = c.querySelector<HTMLElement>('#pSplitSwapBtn')!;
     const pipLabel = c.querySelector<HTMLElement>('#pPipLabel')!;
+    const visibleRole = this.layout === 'single' ? this.singleRole : this.primaryRole;
+    const visibleVideo = this.getMediaEl(visibleRole);
+    const visibleVideoNeedsLoad = Boolean(
+      visibleVideo && (visibleVideo.readyState < 2 || visibleVideo.videoWidth <= 0)
+    );
+    if (visibleVideoNeedsLoad) this.showStageLoading();
     pipShell.style.width = `${this.pipSizePercent}%`;
+    pipShell.style.minWidth = isAndroidPlatform() ? '140px' : '240px';
+    pipShell.style.maxWidth = isAndroidPlatform() ? '320px' : '480px';
 
     if (this.layout === 'pip') {
       primary.style.flex = '1';
@@ -1900,32 +2339,26 @@ export class PlayerController {
       this.placeStreamInSlot(primary, this.singleRole);
     }
 
+    if (visibleVideo && !visibleVideoNeedsLoad && visibleVideo.readyState >= 2) {
+      this.hideStageLoading();
+    }
+
     // Update top bar segmented buttons
     c.querySelectorAll<HTMLButtonElement>('[data-layout]').forEach((btn) => {
       const active = btn.dataset.layout === this.layout;
       btn.className = `px-2.5 py-1 rounded-full font-medium whitespace-nowrap shrink-0 transition-colors ${
-        active ? 'bg-surface-lowest dark:bg-surface-highest text-fg shadow-sm' : 'text-fg-muted hover:text-fg'
+        active ? 'ft-player-seg-active' : 'text-fg-muted hover:text-fg'
       }`;
-      if (active && this.opts.resolvedTheme === 'dark') {
-        btn.style.background = 'var(--surface-highest)';
-      } else if (active) {
-        btn.style.background = 'var(--surface-lowest)';
-      } else {
-        btn.style.background = 'transparent';
-      }
+      btn.style.background = '';
     });
 
     const activeCam = this.layout === 'single' ? this.singleRole : this.primaryRole;
     c.querySelectorAll<HTMLButtonElement>('[data-cam]').forEach((btn) => {
       const active = btn.dataset.cam === activeCam;
       btn.className = `px-2.5 py-1 rounded-full font-medium whitespace-nowrap shrink-0 transition-colors ${
-        active ? 'text-fg shadow-sm' : 'text-fg-muted hover:text-fg'
+        active ? 'ft-player-seg-active' : 'text-fg-muted hover:text-fg'
       }`;
-      btn.style.background = active
-        ? this.opts.resolvedTheme === 'dark'
-          ? 'var(--surface-highest)'
-          : 'var(--surface-lowest)'
-        : 'transparent';
+      btn.style.background = '';
     });
 
     // Ensure the active audio master stays mounted in #pAudioHost when viewing another camera (e.g. Single mode!)
@@ -1988,6 +2421,192 @@ export class PlayerController {
       }
     });
     window.setTimeout(() => { this.suppressMediaPauseEvents = false; }, 120);
+  }
+
+  private resetHoverPreview(): void {
+    if (this.previewDebounceTimer !== null) {
+      window.clearTimeout(this.previewDebounceTimer);
+      this.previewDebounceTimer = null;
+    }
+    this.previewPendingBucket = null;
+    this.previewActiveBucket = null;
+    this.previewSeeking = false;
+    this.previewFrameCache.clear();
+    if (this.previewVideo) {
+      try {
+        this.previewVideo.pause();
+        this.previewVideo.removeAttribute('src');
+        this.previewVideo.load();
+      } catch { /* ignore */ }
+      this.previewVideo = null;
+    }
+    this.previewUrl = '';
+    const img = this.opts.container.querySelector<HTMLImageElement>('#pHoverPreviewImg');
+    if (img) {
+      img.removeAttribute('src');
+      img.classList.add('hidden');
+    }
+  }
+
+  private getPreviewSourceUrl(): string {
+    if (this.opts.isDemo) return '';
+    const role = this.layout === 'single' ? this.singleRole : this.primaryRole;
+    const stream = this.opts.detail.streams.find((s) => s.role === role);
+    let raw = stream?.playUrl || '';
+    if (!raw && role === 'ppt' && this.opts.offlineLocalUrl) raw = this.opts.offlineLocalUrl;
+    if (!raw && role === 'teacher' && this.opts.offlineSecondaryUrl) raw = this.opts.offlineSecondaryUrl;
+    if (!raw || raw.startsWith('blob:') || raw.toLowerCase().includes('.m3u8')) return '';
+    const decorated = decorateLocalMediaUrl(raw);
+    const hashIdx = decorated.indexOf('#');
+    const base = hashIdx >= 0 ? decorated.slice(0, hashIdx) : decorated;
+    const hash = hashIdx >= 0 ? decorated.slice(hashIdx) : '';
+    if (base.includes('/media?') && !base.includes('preview=1')) {
+      return `${base}&preview=1${hash}`;
+    }
+    return decorated;
+  }
+
+  private showHoverPreviewImage(dataUrl: string): void {
+    const img = this.opts.container.querySelector<HTMLImageElement>('#pHoverPreviewImg');
+    const loading = this.opts.container.querySelector<HTMLElement>('#pHoverPreviewLoading');
+    if (img) {
+      img.src = dataUrl;
+      img.classList.remove('hidden');
+    }
+    loading?.classList.add('hidden');
+  }
+
+  private storePreviewFrame(bucket: number, dataUrl: string): void {
+    this.previewFrameCache.set(bucket, dataUrl);
+    if (this.previewFrameCache.size > 80) {
+      const oldest = this.previewFrameCache.keys().next().value;
+      if (oldest !== undefined) this.previewFrameCache.delete(oldest);
+    }
+  }
+
+  private ensurePreviewVideo(url: string): HTMLVideoElement | null {
+    if (this.previewVideo && this.previewUrl === url) return this.previewVideo;
+    if (typeof document === 'undefined') return null;
+    const v = document.createElement('video');
+    v.muted = true;
+    v.playsInline = true;
+    v.preload = 'metadata';
+    v.src = url;
+    v.addEventListener('seeked', () => {
+      const bucket = this.previewActiveBucket;
+      this.previewSeeking = false;
+      if (bucket !== null && this.previewUrl === url && v.videoWidth > 0 && v.videoHeight > 0) {
+        try {
+          if (!this.previewCanvas) {
+            this.previewCanvas = document.createElement('canvas');
+            this.previewCanvas.width = 240;
+            this.previewCanvas.height = 135;
+          }
+          const ctx = this.previewCanvas.getContext('2d');
+          if (ctx) {
+            ctx.fillStyle = '#000';
+            ctx.fillRect(0, 0, this.previewCanvas.width, this.previewCanvas.height);
+            const scale = Math.min(this.previewCanvas.width / v.videoWidth, this.previewCanvas.height / v.videoHeight);
+            const dw = v.videoWidth * scale;
+            const dh = v.videoHeight * scale;
+            const dx = (this.previewCanvas.width - dw) / 2;
+            const dy = (this.previewCanvas.height - dh) / 2;
+            ctx.drawImage(v, dx, dy, dw, dh);
+            const dataUrl = this.previewCanvas.toDataURL('image/jpeg', 0.72);
+            this.storePreviewFrame(bucket, dataUrl);
+            if (this.previewPendingBucket === null || this.previewPendingBucket === bucket) {
+              this.showHoverPreviewImage(dataUrl);
+            }
+          }
+        } catch { /* ignore tainted or unsupported canvas errors */ }
+      }
+      if (this.previewPendingBucket !== null && this.previewPendingBucket !== bucket) {
+        const next = this.previewPendingBucket;
+        this.previewPendingBucket = null;
+        this.seekPreviewVideo(next);
+      }
+    });
+    v.addEventListener('error', () => {
+      this.previewSeeking = false;
+      this.previewActiveBucket = null;
+    });
+    this.previewVideo = v;
+    this.previewUrl = url;
+    return v;
+  }
+
+  private seekPreviewVideo(bucket: number): void {
+    const url = this.getPreviewSourceUrl();
+    if (!url) return;
+    const v = this.ensurePreviewVideo(url);
+    if (!v) return;
+    if (this.previewSeeking) {
+      this.previewPendingBucket = bucket;
+      return;
+    }
+    this.previewSeeking = true;
+    this.previewActiveBucket = bucket;
+    const target = this.duration > 0 ? Math.max(0, Math.min(this.duration - 0.5, bucket)) : Math.max(0, bucket);
+    try {
+      v.currentTime = target;
+    } catch {
+      this.previewSeeking = false;
+    }
+  }
+
+  private updateHoverPreview(targetTime: number): void {
+    const wrap = this.opts.container.querySelector<HTMLElement>('#pHoverPreviewWrap');
+    const img = this.opts.container.querySelector<HTMLImageElement>('#pHoverPreviewImg');
+    const loading = this.opts.container.querySelector<HTMLElement>('#pHoverPreviewLoading');
+    const url = this.getPreviewSourceUrl();
+    if (!wrap || !url || !Number.isFinite(targetTime) || this.duration <= 0) {
+      wrap?.classList.add('hidden');
+      return;
+    }
+    if (this.previewUrl && this.previewUrl !== url) {
+      this.resetHoverPreview();
+    }
+    wrap.classList.remove('hidden');
+    const bucket = Math.max(0, Math.round(targetTime / 5) * 5);
+    const cached = this.previewFrameCache.get(bucket);
+    if (cached) {
+      this.showHoverPreviewImage(cached);
+      return;
+    }
+
+    // Fast path: capture directly from the live visible <video> when hovering nearby.
+    const role = this.layout === 'single' ? this.singleRole : this.primaryRole;
+    const live = this.getMediaEl(role);
+    if (live && live.readyState >= 2 && live.videoWidth > 0 && Math.abs((live.currentTime || 0) - targetTime) <= 2.5) {
+      try {
+        if (!this.previewCanvas) {
+          this.previewCanvas = document.createElement('canvas');
+          this.previewCanvas.width = 240;
+          this.previewCanvas.height = 135;
+        }
+        const ctx = this.previewCanvas.getContext('2d');
+        if (ctx) {
+          ctx.fillStyle = '#000';
+          ctx.fillRect(0, 0, this.previewCanvas.width, this.previewCanvas.height);
+          const scale = Math.min(this.previewCanvas.width / live.videoWidth, this.previewCanvas.height / live.videoHeight);
+          const dw = live.videoWidth * scale;
+          const dh = live.videoHeight * scale;
+          ctx.drawImage(live, (this.previewCanvas.width - dw) / 2, (this.previewCanvas.height - dh) / 2, dw, dh);
+          const dataUrl = this.previewCanvas.toDataURL('image/jpeg', 0.72);
+          this.storePreviewFrame(bucket, dataUrl);
+          this.showHoverPreviewImage(dataUrl);
+          return;
+        }
+      } catch { /* fall through to hidden preview video */ }
+    }
+
+    if (img && !img.src) img.classList.add('hidden');
+    loading?.classList.remove('hidden');
+    if (this.previewDebounceTimer !== null) window.clearTimeout(this.previewDebounceTimer);
+    this.previewDebounceTimer = window.setTimeout(() => {
+      this.previewDebounceTimer = null;
+      this.seekPreviewVideo(bucket);
+    }, 110);
   }
 
   private swapScreens(): void {
@@ -2121,28 +2740,37 @@ export class PlayerController {
     this.opts.onSpeedChange(speed);
   }
 
-  private setVolume(vol: number, muted: boolean): void {
-    this.volume = vol;
+  private setVolume(vol: number, muted: boolean, syncSystemVolume = false): void {
+    this.volume = Math.max(0, Math.min(1, vol));
     this.muted = muted;
     // Instant 0ms mute/unmute on Web Audio masterGain node
     this.vocalEnhancer.setMuted(muted);
     for (const v of this.getAllVideos()) {
-      v.volume = muted ? 0 : vol;
+      v.volume = muted ? 0 : this.volume;
       v.muted = muted || (v !== this.getMediaEl(this.audioRole));
     }
     const muteBtn = this.opts.container.querySelector('#pMuteBtn');
-    if (muteBtn) muteBtn.innerHTML = muted || vol === 0 ? icons.volumeOff(16) : icons.volumeOn(16);
+    const volumeSlider = this.opts.container.querySelector<HTMLInputElement>('#pVolSlider');
+    if (volumeSlider) volumeSlider.value = String(Math.round(this.volume * 100));
+    if (muteBtn) muteBtn.innerHTML = muted || this.volume === 0 ? icons.volumeOff(16) : icons.volumeOn(16);
+    if (syncSystemVolume && isAndroidPlatform()) {
+      postNative({ type: 'setSystemVolume', volume: this.volume, muted: this.muted });
+    }
   }
 
   private renderHeatmap(): void {
     const pts = this.opts.heatmap;
     const lineEl = this.opts.container.querySelector('#pHeatLine');
     const areaEl = this.opts.container.querySelector('#pHeatArea');
+    const activeLineEl = this.opts.container.querySelector('#pHeatActiveLine');
+    const activeAreaEl = this.opts.container.querySelector('#pHeatActiveArea');
     if (!lineEl || !areaEl) return;
 
     if (!pts.length) {
-      lineEl.setAttribute('d', 'M0,22 L1000,22');
+      lineEl.setAttribute('d', 'M0,24 L1000,24');
       areaEl.setAttribute('d', '');
+      activeLineEl?.setAttribute('d', 'M0,24 L1000,24');
+      activeAreaEl?.setAttribute('d', '');
       return;
     }
 
@@ -2152,11 +2780,14 @@ export class PlayerController {
     let dLine = '';
     pts.forEach((p, i) => {
       const x = (i * step).toFixed(1);
-      const y = (h - 2 - p.norm * (h - 4)).toFixed(1);
+      const y = (h - p.norm * (h - 3)).toFixed(1);
       dLine += `${i === 0 ? 'M' : 'L'}${x},${y} `;
     });
+    const dArea = `${dLine}L${w},${h} L0,${h} Z`;
     lineEl.setAttribute('d', dLine);
-    areaEl.setAttribute('d', `${dLine}L${w},${h} L0,${h} Z`);
+    areaEl.setAttribute('d', dArea);
+    activeLineEl?.setAttribute('d', dLine);
+    activeAreaEl?.setAttribute('d', dArea);
   }
 
   private renderTimelineMarkers(): void {
@@ -2170,14 +2801,54 @@ export class PlayerController {
       .join('');
   }
 
+  private updateBufferDisplay(): void {
+    const bufferFill = this.opts.container.querySelector<HTMLElement>('#pBufferFill');
+    if (!bufferFill) return;
+    if (this.duration <= 0) {
+      bufferFill.style.width = `${Math.max(0, Math.min(100, this.preloadBufferedRatio * 100))}%`;
+      return;
+    }
+    let videoRatio = 0;
+    const buffered = this.getMasterVideo()?.buffered;
+    if (buffered && buffered.length > 0) {
+      let bufEnd = 0;
+      let covered = false;
+      for (let i = 0; i < buffered.length; i++) {
+        const start = buffered.start(i);
+        const end = buffered.end(i);
+        if (this.currentTime >= start - 1 && this.currentTime <= end + 1) {
+          bufEnd = end;
+          covered = true;
+          break;
+        }
+        if (end >= this.currentTime && end > bufEnd) {
+          bufEnd = end;
+        }
+      }
+      if (!covered && this.currentTime > 0) {
+        bufEnd = Math.max(this.currentTime, bufEnd);
+      }
+      videoRatio = Math.max(0, Math.min(1, bufEnd / this.duration));
+    }
+    const mergedRatio = Math.max(videoRatio, this.preloadBufferedRatio);
+    if (mergedRatio > 0 || buffered?.length === 0) {
+      bufferFill.style.width = `${Math.max(0, Math.min(100, mergedRatio * 100))}%`;
+    }
+  }
+
   private updateTimeDisplay(): void {
     const pct = this.duration > 0 ? Math.max(0, Math.min(100, (this.currentTime / this.duration) * 100)) : 0;
-    const fill = this.opts.container.querySelector<HTMLElement>('#pProgressFill');
-    const thumb = this.opts.container.querySelector<HTMLElement>('#pProgressThumb');
-    const timeText = this.opts.container.querySelector('#pTimeText');
-    if (fill) fill.style.width = `${pct}%`;
-    if (thumb) thumb.style.left = `${pct}%`;
-    if (timeText) timeText.textContent = `${formatTime(this.currentTime)} / ${formatTime(this.duration)}`;
+    this.updateBufferDisplay();
+    if (!this.isScrubbing) {
+      const tl = this.opts.container.querySelector<HTMLElement>('#pTimeline');
+      const fill = this.opts.container.querySelector<HTMLElement>('#pProgressFill');
+      const thumb = this.opts.container.querySelector<HTMLElement>('#pProgressThumb');
+      const timeText = this.opts.container.querySelector('#pTimeText');
+      if (fill) fill.style.width = `${pct}%`;
+      if (thumb) thumb.style.left = `${pct}%`;
+      if (timeText) timeText.textContent = `${formatTime(this.currentTime)} / ${formatTime(this.duration)}`;
+      tl?.setAttribute('aria-valuenow', String(Math.round(pct)));
+    }
 
     // Sync fine-grained on-screen subtitles (from beforeAssemblyList when available) + paragraph highlight
     const cueList = this.opts.subtitleCues.length > 0 ? this.opts.subtitleCues : this.opts.transcript;
@@ -2222,13 +2893,9 @@ export class PlayerController {
     this.opts.container.querySelectorAll<HTMLButtonElement>('[data-side]').forEach((btn) => {
       const active = btn.dataset.side === this.sideTab;
       btn.className = `py-1.5 rounded-full font-medium transition-colors ${
-        active ? 'text-fg shadow-sm' : 'text-fg-muted hover:text-fg'
+        active ? 'ft-player-seg-active' : 'text-fg-muted hover:text-fg'
       }`;
-      btn.style.background = active
-        ? this.opts.resolvedTheme === 'dark'
-          ? 'var(--surface-highest)'
-          : 'var(--surface-lowest)'
-        : 'transparent';
+      btn.style.background = '';
     });
     const badge = this.opts.container.querySelector('#pNotesBadge');
     if (badge) badge.textContent = String(this.notes.length);
@@ -2237,6 +2904,10 @@ export class PlayerController {
   private renderSidePanelContent(): void {
     const body = this.opts.container.querySelector<HTMLElement>('#pSideBody');
     if (!body) return;
+    const prevLecturesScroll = body.querySelector<HTMLElement>('[data-lectures-scroll]');
+    if (prevLecturesScroll) {
+      this.lecturesScrollTop = prevLecturesScroll.scrollTop;
+    }
     const badge = this.opts.container.querySelector('#pNotesBadge');
     if (badge) badge.textContent = String(this.notes.length);
 
@@ -2285,7 +2956,7 @@ export class PlayerController {
                 }`
           }
         </div>
-        <div class="flex-1 overflow-y-auto ft-scroll ft-scroll-fade px-3 pb-3 space-y-3">
+        <div data-lectures-scroll class="flex-1 overflow-y-auto ft-scroll ft-scroll-fade px-3 pb-3 space-y-3">
           ${groups
             .map(
               (grp) => `
@@ -2372,6 +3043,13 @@ export class PlayerController {
         }
       `;
 
+      const lecturesScrollEl = body.querySelector<HTMLElement>('[data-lectures-scroll]');
+      if (lecturesScrollEl) {
+        lecturesScrollEl.scrollTop = this.lecturesScrollTop;
+        lecturesScrollEl.addEventListener('scroll', () => {
+          this.lecturesScrollTop = lecturesScrollEl.scrollTop;
+        }, { passive: true });
+      }
       body.querySelector('#pLecBatchToggleBtn')?.addEventListener('click', () => {
         this.lectureBatchMode = true;
         this.selectedLectureIds.clear();
@@ -2428,7 +3106,10 @@ export class PlayerController {
               placeholder="搜索${this.customTranscript ? '自定义' : 'AI'}字幕关键词..."
               class="ft-field w-full h-9 pl-9 pr-14 rounded-full bg-surface-container border border-transparent text-[12px] text-fg placeholder:text-fg-subtle focus:bg-surface-high"
             />
-            <span id="pTrMatchCount" class="absolute right-3 text-[12px] text-fg-subtle tabular-nums"></span>
+            <span id="pTrMatchCount" class="absolute right-9 text-[12px] text-fg-subtle tabular-nums"></span>
+            <button id="pTrClearBtn" type="button" class="hidden absolute right-2 w-6 h-6 rounded-full items-center justify-center text-fg-subtle hover:text-fg hover:bg-surface-high" aria-label="清除字幕搜索" title="清除搜索">
+              ${icons.close(13)}
+            </button>
           </div>
           <div class="flex items-center justify-between gap-2 px-0.5 min-h-8">
             <div class="min-w-0 flex-1 flex items-center gap-1.5 overflow-hidden">
@@ -2438,7 +3119,7 @@ export class PlayerController {
             <div class="flex items-center justify-end gap-1 shrink-0 h-8">
               <div class="relative">
                 <input id="pSubFileInput" type="file" accept=".srt,.vtt,.txt,text/plain,text/vtt,application/x-subrip" class="absolute inset-0 z-10 w-full h-full opacity-0 cursor-pointer pointer-events-none" aria-label="选择字幕文件" />
-                <button id="pImportSubBtn" type="button" class="ft-press h-8 min-h-8 box-border inline-flex items-center justify-center gap-1 px-2.5 rounded-full text-[12px] leading-none font-medium bg-surface-container text-primary hover:bg-surface-high transition-colors" title="导入校正字幕，需含时间戳（SRT/VTT 或 [00:00:05] 文本）" aria-label="导入校正字幕，需包含时间戳">
+                <button id="pImportSubBtn" type="button" class="ft-press h-8 min-h-8 box-border inline-flex items-center justify-center gap-1 px-2.5 rounded-full text-[12px] leading-none font-medium bg-surface-container text-primary hover:bg-surface-high transition-colors" title="${isAndroidPlatform() ? '从 Android 系统文件选择器导入字幕' : '导入校正字幕，需含时间戳（SRT/VTT 或 [00:00:05] 文本）'}" aria-label="导入校正字幕，需包含时间戳">
                   ${icons.fileText(12)}<span>导入</span>
                 </button>
               </div>
@@ -2494,60 +3175,79 @@ export class PlayerController {
       trSearch?.addEventListener('compositionend', () => {
         this.isTrComposing = false;
         this.transcriptQuery = trSearch.value;
+        this.transcriptMatchCursor = -1;
         this.renderTranscriptListOnly();
       });
       trSearch?.addEventListener('input', () => {
         if (this.isTrComposing) return;
         this.transcriptQuery = trSearch.value;
+        this.transcriptMatchCursor = -1;
         this.renderTranscriptListOnly();
+      });
+      trSearch?.addEventListener('keydown', (e) => {
+        if (e.key !== 'Enter' || this.isTrComposing) return;
+        e.preventDefault();
+        this.jumpToTranscriptMatch(e.shiftKey ? -1 : 1);
+      });
+      body.querySelector<HTMLButtonElement>('#pTrClearBtn')?.addEventListener('click', () => {
+        if (!trSearch) return;
+        trSearch.value = '';
+        this.transcriptQuery = '';
+        this.transcriptMatchCursor = -1;
+        this.renderTranscriptListOnly();
+        trSearch.focus();
       });
 
       const subFileInput = body.querySelector<HTMLInputElement>('#pSubFileInput');
-      body.querySelector('#pImportSubBtn')?.addEventListener('click', () => subFileInput?.click());
-      subFileInput?.addEventListener('change', () => {
-        const file = subFileInput.files?.[0];
+      const importSubtitleText = (raw: string, fileName: string) => {
         const importCourId = this.opts.detail.courId;
         const importGeneration = this.transition.mediaGeneration;
+        try {
+          if (
+            this.destroyed ||
+            this.transition.isTransitioning ||
+            this.opts.detail.courId !== importCourId ||
+            this.transition.loadedCourId !== importCourId ||
+            !this.transition.isEventCurrent(importGeneration)
+          ) return;
+          const parsed = parseSubtitleFileText(raw, fileName);
+          if (!saveImportedTranscript(importCourId, parsed.data, fileName)) {
+            throw new Error('字幕保存失败，请检查应用存储空间');
+          }
+          this.customTranscript = parsed.data;
+          this.customSubtitleName = fileName;
+          this.fallbackTranscript = this.fallbackTranscript.paragraphs.length > 0
+            ? this.fallbackTranscript
+            : { paragraphs: [...this.opts.transcript], cues: [...this.opts.subtitleCues] };
+          this.opts.transcript = [...parsed.data.paragraphs];
+          this.opts.subtitleCues = [...parsed.data.cues];
+          this.opts.transcriptLoading = false;
+          this.transcriptQuery = '';
+          this.renderSidePanelContent();
+          this.updateTimeDisplay();
+          this.opts.onToast(`已导入校正字幕（${parsed.data.paragraphs.length} 条）`);
+        } catch (error) {
+          this.opts.onToast(error instanceof Error ? error.message : '字幕导入失败', 'error');
+        }
+      };
+      body.querySelector('#pImportSubBtn')?.addEventListener('click', () => {
+        if (isAndroidPlatform()) {
+          window.__feitianSubtitleFileSelected = (raw, fileName) => {
+            window.__feitianSubtitleFileSelected = undefined;
+            if (!raw || !fileName) return;
+            importSubtitleText(raw, fileName);
+          };
+          postNative({ type: 'pickSubtitle' });
+        } else {
+          subFileInput?.click();
+        }
+      });
+      subFileInput?.addEventListener('change', () => {
+        const file = subFileInput.files?.[0];
         subFileInput.value = '';
         if (!file) return;
-        void file.text().then((raw) => {
-          try {
-            if (
-              this.destroyed ||
-              this.transition.isTransitioning ||
-              this.opts.detail.courId !== importCourId ||
-              this.transition.loadedCourId !== importCourId ||
-              !this.transition.isEventCurrent(importGeneration)
-            ) return;
-            const parsed = parseSubtitleFileText(raw, file.name);
-            if (!saveImportedTranscript(importCourId, parsed.data, file.name)) {
-              throw new Error('字幕保存失败，请检查浏览器存储空间');
-            }
-            this.customTranscript = parsed.data;
-            this.customSubtitleName = file.name;
-            this.fallbackTranscript = this.fallbackTranscript.paragraphs.length > 0
-              ? this.fallbackTranscript
-              : { paragraphs: [...this.opts.transcript], cues: [...this.opts.subtitleCues] };
-            this.opts.transcript = [...parsed.data.paragraphs];
-            this.opts.subtitleCues = [...parsed.data.cues];
-            this.opts.transcriptLoading = false;
-            this.transcriptQuery = '';
-            this.renderSidePanelContent();
-            this.updateTimeDisplay();
-            this.opts.onToast(`已导入校正字幕（${parsed.data.paragraphs.length} 条）`);
-          } catch (error) {
-            this.opts.onToast(error instanceof Error ? error.message : '字幕导入失败', 'error');
-          }
-        }).catch(() => {
-          if (
-            !this.destroyed &&
-            !this.transition.isTransitioning &&
-            this.opts.detail.courId === importCourId &&
-            this.transition.loadedCourId === importCourId &&
-            this.transition.isEventCurrent(importGeneration)
-          ) {
-            this.opts.onToast('无法读取字幕文件', 'error');
-          }
+        void file.text().then((raw) => importSubtitleText(raw, file.name)).catch(() => {
+          this.opts.onToast('无法读取字幕文件', 'error');
         });
       });
       body.querySelector('#pClearSubBtn')?.addEventListener('click', () => {
@@ -2800,6 +3500,11 @@ export class PlayerController {
     if (countEl) {
       countEl.textContent = q ? `${matchCount} 处` : '';
     }
+    const clearBtn = this.opts.container.querySelector<HTMLButtonElement>('#pTrClearBtn');
+    if (clearBtn) {
+      clearBtn.classList.toggle('hidden', !q);
+      clearBtn.classList.toggle('inline-flex', Boolean(q));
+    }
 
     listEl.innerHTML =
       this.opts.transcriptLoading && this.opts.transcript.length === 0
@@ -2815,12 +3520,28 @@ export class PlayerController {
               .map((line) => {
                 const isNow = activeLine && Math.abs(line.timeSec - activeLine.timeSec) < 0.1;
                 const safeText = escapeHtml(line.text);
-                const highlighted = q
-                  ? safeText.replace(
-                      new RegExp(escapeRegex(escapeHtml(q)), 'gi'),
-                      (m) => `<mark class="ft-mark">${m}</mark>`
-                    )
-                  : safeText;
+                let highlighted = safeText;
+                if (q) {
+                  const rawTerms = q
+                    .split(/\s+/)
+                    .filter(Boolean)
+                    .sort((a, b) => b.length - a.length)
+                    .map((term) => escapeRegex(term));
+                  if (rawTerms.length) {
+                    const re = new RegExp(`(${rawTerms.join('|')})`, 'gi');
+                    let lastIdx = 0;
+                    let out = '';
+                    let m: RegExpExecArray | null;
+                    while ((m = re.exec(line.text)) !== null) {
+                      if (!m[0]) { re.lastIndex++; continue; }
+                      out += escapeHtml(line.text.slice(lastIdx, m.index));
+                      out += `<mark class="ft-mark">${escapeHtml(m[0])}</mark>`;
+                      lastIdx = m.index + m[0].length;
+                    }
+                    out += escapeHtml(line.text.slice(lastIdx));
+                    highlighted = out;
+                  }
+                }
                 return `
                   <div data-tr-time="${line.timeSec}" class="w-full text-left p-3 rounded-xl transition-colors cursor-pointer ${
                     isNow ? 'bg-surface-high' : 'hover:bg-surface-container'
@@ -2849,6 +3570,19 @@ export class PlayerController {
         this.seekTo(Number(card.dataset.trTime));
       });
     });
+  }
+
+  private jumpToTranscriptMatch(direction: 1 | -1): void {
+    const query = this.transcriptQuery.trim();
+    if (!query) return;
+    const matches = filterTranscript(this.opts.transcript, query);
+    if (matches.length === 0) return;
+    this.transcriptMatchCursor = (this.transcriptMatchCursor + direction + matches.length) % matches.length;
+    const match = matches[this.transcriptMatchCursor];
+    this.seekTo(match.timeSec);
+    const card = [...this.opts.container.querySelectorAll<HTMLElement>('[data-tr-time]')]
+      .find((el) => el.dataset.trTime === String(match.timeSec));
+    card?.scrollIntoView({ behavior: 'smooth', block: 'center' });
   }
 
   private flushNoteEdits(): void {
@@ -3160,19 +3894,30 @@ export class PlayerController {
       if (target) this.opts.onSwitchLecture(target);
     });
 
+    // Suppress cluttered default browser right-click menus on the player shell
+    // while keeping native copy/paste inside inputs, notes, and text selections.
+    const playerShell = c.querySelector<HTMLElement>('.ft-player-shell');
+    playerShell?.addEventListener('contextmenu', (e) => {
+      const target = e.target as HTMLElement | null;
+      if (target?.closest('input, textarea, [contenteditable="true"], .select-text')) return;
+      const selection = typeof window !== 'undefined' ? window.getSelection?.()?.toString().trim() : '';
+      if (selection) return;
+      e.preventDefault();
+    });
+
     // Floating control bar auto-hide interactions
     const stageEl = c.querySelector<HTMLElement>('#pStage');
-    const controlsEl = c.querySelector<HTMLElement>('#pControlsOverlay');
+    const controlsHoverEl = c.querySelector<HTMLElement>('#pControlsInner') || c.querySelector<HTMLElement>('#pControlsOverlay');
     stageEl?.addEventListener('pointermove', () => this.showControls());
     stageEl?.addEventListener('pointerdown', () => this.showControls());
     stageEl?.addEventListener('pointerleave', () => {
       if (this.playing) this.scheduleControlsHide(800);
     });
-    controlsEl?.addEventListener('pointerenter', () => {
+    controlsHoverEl?.addEventListener('pointerenter', () => {
       this.hoveringControls = true;
       this.showControls();
     });
-    controlsEl?.addEventListener('pointerleave', () => {
+    controlsHoverEl?.addEventListener('pointerleave', () => {
       this.hoveringControls = false;
       this.scheduleControlsHide(1400);
     });
@@ -3190,24 +3935,221 @@ export class PlayerController {
     });
     c.querySelector('#pSplitSwapBtn')?.addEventListener('click', () => this.swapScreens());
 
-    // Timeline scrubbing
+    // Timeline scrubbing (Brand cloud thumb centered on track + distinct left/right drag direction FX)
     const tl = c.querySelector<HTMLElement>('#pTimeline');
     const tip = c.querySelector<HTMLElement>('#pHoverTip');
+    const tipTime = c.querySelector<HTMLElement>('#pHoverTipTime');
+    const tipDelta = c.querySelector<HTMLElement>('#pHoverTipDelta');
+    const tipSub = c.querySelector<HTMLElement>('#pHoverTipSub');
+    const needle = c.querySelector<HTMLElement>('#pScrubNeedle');
+    const fill = c.querySelector<HTMLElement>('#pProgressFill');
+    const thumb = c.querySelector<HTMLElement>('#pProgressThumb');
+    const timeText = c.querySelector<HTMLElement>('#pTimeText');
+    const scrubRange = c.querySelector<HTMLElement>('#pScrubRange');
+    const heatScrubRect = c.querySelector<SVGElement>('#pHeatScrubRect');
     if (tl) {
-      const ratioFromEvent = (e: MouseEvent) => {
-        const rect = tl.getBoundingClientRect();
-        return Math.max(0, Math.min(1, (e.clientX - rect.left) / Math.max(1, rect.width)));
+      let cachedRect: { left: number; width: number } | null = null;
+      const ratioFromClientX = (clientX: number) => {
+        const rect = this.isScrubbing && cachedRect ? cachedRect : tl.getBoundingClientRect();
+        return Math.max(0, Math.min(1, (clientX - rect.left) / Math.max(1, rect.width)));
       };
-      tl.addEventListener('mousemove', (e) => {
-        const r = ratioFromEvent(e);
+      const setScrubDir = (dir: 'idle' | 'left' | 'right') => {
+        tl.setAttribute('data-scrub-dir', dir);
+        thumb?.setAttribute('data-scrub-dir', dir);
+      };
+      const hideHoverOverlay = () => {
+        tip?.classList.add('hidden');
+        tipDelta?.classList.add('hidden');
+        tipDelta?.classList.remove('is-forward', 'is-backward');
+        tipSub?.classList.add('hidden');
+        needle?.classList.add('hidden');
+      };
+      const applyScrubVisual = (ratio: number, isDragging: boolean, deltaX = 0) => {
+        const clamped = Math.max(0, Math.min(1, ratio));
+        const pct = clamped * 100;
+        const targetTime = clamped * this.duration;
         if (tip) {
           tip.classList.remove('hidden');
-          tip.style.left = `${r * 100}%`;
-          tip.textContent = formatTime(r * this.duration);
+          const tlWidth = tl.clientWidth || 0;
+          if (tlWidth > 200) {
+            const halfW = 96;
+            const px = Math.max(halfW, Math.min(tlWidth - halfW, clamped * tlWidth));
+            tip.style.left = `${px}px`;
+          } else {
+            tip.style.left = `${Math.max(6, Math.min(94, pct))}%`;
+          }
         }
+        this.updateHoverPreview(targetTime);
+        if (tipTime) {
+          tipTime.textContent = formatTime(targetTime);
+        } else if (tip) {
+          tip.textContent = formatTime(targetTime);
+        }
+        if (tipDelta) {
+          if (isDragging && this.duration > 0) {
+            const diffSec = Math.round(targetTime - this.scrubOriginRatio * this.duration);
+            if (Math.abs(diffSec) >= 1) {
+              if (diffSec > 0) {
+                tipDelta.textContent = `+${formatTime(diffSec)}`;
+                tipDelta.classList.add('is-forward');
+                tipDelta.classList.remove('is-backward');
+              } else {
+                tipDelta.textContent = `-${formatTime(Math.abs(diffSec))}`;
+                tipDelta.classList.add('is-backward');
+                tipDelta.classList.remove('is-forward');
+              }
+              tipDelta.classList.remove('hidden');
+            } else {
+              tipDelta.classList.add('hidden');
+              tipDelta.classList.remove('is-forward', 'is-backward');
+            }
+          } else {
+            tipDelta.classList.add('hidden');
+            tipDelta.classList.remove('is-forward', 'is-backward');
+          }
+        }
+        if (tipSub) {
+          const cueList = this.opts.subtitleCues.length > 0 ? this.opts.subtitleCues : this.opts.transcript;
+          const cueIdx = cueList.length > 0 ? findActiveTranscriptIndex(cueList, targetTime) : -1;
+          const cueText = cueIdx >= 0 ? cueList[cueIdx]?.text.trim() : '';
+          if (cueText) {
+            tipSub.textContent = cueText.length > 26 ? `${cueText.slice(0, 26)}…` : cueText;
+            tipSub.classList.remove('hidden');
+          } else {
+            tipSub.classList.add('hidden');
+          }
+        }
+        if (needle) {
+          needle.classList.remove('hidden');
+          needle.style.left = `${pct}%`;
+        }
+        if (isDragging) {
+          if (fill) fill.style.width = `${pct}%`;
+          if (thumb) {
+            thumb.style.left = `${pct}%`;
+          }
+          if (deltaX >= 4) {
+            setScrubDir('right');
+            if (this.scrubTiltResetTimer !== null) window.clearTimeout(this.scrubTiltResetTimer);
+            this.scrubTiltResetTimer = window.setTimeout(() => {
+              this.scrubTiltResetTimer = null;
+              setScrubDir('idle');
+            }, 550);
+          } else if (deltaX <= -4) {
+            setScrubDir('left');
+            if (this.scrubTiltResetTimer !== null) window.clearTimeout(this.scrubTiltResetTimer);
+            this.scrubTiltResetTimer = window.setTimeout(() => {
+              this.scrubTiltResetTimer = null;
+              setScrubDir('idle');
+            }, 550);
+          }
+          if (timeText) timeText.textContent = `${formatTime(targetTime)} / ${formatTime(this.duration)}`;
+          tl.setAttribute('aria-valuenow', String(Math.round(pct)));
+
+          const minRatio = Math.min(this.scrubOriginRatio, clamped);
+          const spanRatio = Math.abs(clamped - this.scrubOriginRatio);
+          if (heatScrubRect) {
+            heatScrubRect.setAttribute('x', (minRatio * 1000).toFixed(1));
+            heatScrubRect.setAttribute('width', (spanRatio * 1000).toFixed(1));
+          }
+          if (scrubRange) {
+            if (spanRatio > 0.002) {
+              scrubRange.style.left = `${minRatio * 100}%`;
+              scrubRange.style.width = `${spanRatio * 100}%`;
+              scrubRange.classList.remove('hidden');
+            } else {
+              scrubRange.classList.add('hidden');
+            }
+          }
+        }
+        return clamped;
+      };
+
+      let scrubMoved = false;
+      let scrubStartX = 0;
+      let suppressTimelineClickUntil = 0;
+      let pointerHovering = false;
+      tl.addEventListener('mouseenter', () => {
+        if (this.isPipInteracting) return;
+        pointerHovering = true;
       });
-      tl.addEventListener('mouseleave', () => tip?.classList.add('hidden'));
-      tl.addEventListener('click', (e) => this.seekTo(ratioFromEvent(e) * this.duration));
+      tl.addEventListener('mousemove', (e) => {
+        if (this.isPipInteracting) return;
+        if (!this.isScrubbing) applyScrubVisual(ratioFromClientX(e.clientX), false);
+      });
+      tl.addEventListener('mouseleave', () => {
+        pointerHovering = false;
+        if (!this.isScrubbing) hideHoverOverlay();
+      });
+      tl.addEventListener('pointerdown', (e) => {
+        if (e.pointerType === 'mouse' && e.button !== 0) return;
+        e.preventDefault();
+        e.stopPropagation();
+        this.isScrubbing = true;
+        const r = tl.getBoundingClientRect();
+        cachedRect = r.width > 0 ? { left: r.left, width: r.width } : null;
+        this.scrubOriginRatio = this.duration > 0 ? Math.max(0, Math.min(1, this.currentTime / this.duration)) : 0;
+        this.scrubLastX = e.clientX;
+        scrubMoved = false;
+        scrubStartX = e.clientX;
+        const downRatio = ratioFromClientX(e.clientX);
+        if (downRatio > this.scrubOriginRatio + 0.002) {
+          setScrubDir('right');
+        } else if (downRatio < this.scrubOriginRatio - 0.002) {
+          setScrubDir('left');
+        } else {
+          setScrubDir('idle');
+        }
+        tl.classList.add('is-scrubbing');
+        tl.setPointerCapture?.(e.pointerId);
+        this.showControls();
+        applyScrubVisual(downRatio, true, 0);
+      });
+      tl.addEventListener('pointermove', (e) => {
+        if (!this.isScrubbing) return;
+        e.preventDefault();
+        e.stopPropagation();
+        const deltaX = e.clientX - this.scrubLastX;
+        this.scrubLastX = e.clientX;
+        if (Math.abs(e.clientX - scrubStartX) > 3) scrubMoved = true;
+        applyScrubVisual(ratioFromClientX(e.clientX), true, deltaX);
+      });
+      const finishScrub = (e: PointerEvent) => {
+        if (!this.isScrubbing) return;
+        const canceled = e.type === 'pointercancel';
+        e.preventDefault();
+        e.stopPropagation();
+        const ratio = ratioFromClientX(e.clientX);
+        this.isScrubbing = false;
+        cachedRect = null;
+        tl.classList.remove('is-scrubbing');
+        setScrubDir('idle');
+        scrubRange?.classList.add('hidden');
+        heatScrubRect?.setAttribute('width', '0');
+        if (this.scrubTiltResetTimer !== null) {
+          window.clearTimeout(this.scrubTiltResetTimer);
+          this.scrubTiltResetTimer = null;
+        }
+        try { tl.releasePointerCapture?.(e.pointerId); } catch { /* ignore */ }
+        if (!canceled) {
+          this.seekTo(ratio * this.duration);
+        } else {
+          this.updateTimeDisplay();
+        }
+        if (e.pointerType !== 'mouse' || !pointerHovering) {
+          hideHoverOverlay();
+        } else {
+          applyScrubVisual(ratio, false);
+        }
+        if (scrubMoved) suppressTimelineClickUntil = Date.now() + 300;
+        this.scheduleControlsHide();
+      };
+      tl.addEventListener('pointerup', finishScrub);
+      tl.addEventListener('pointercancel', finishScrub);
+      tl.addEventListener('click', (e) => {
+        if (Date.now() < suppressTimelineClickUntil) return;
+        this.seekTo(ratioFromClientX(e.clientX) * this.duration);
+      });
     }
 
     // Fit / Black-bar Removal Popover
@@ -3351,13 +4293,23 @@ export class PlayerController {
     c.querySelector('#pMuteBtn')?.addEventListener('click', () => {
       const nextMuted = !this.muted;
       if (volSlider) volSlider.value = nextMuted ? '0' : String(Math.round(this.volume * 100));
-      this.setVolume(this.volume, nextMuted);
+      this.setVolume(this.volume, nextMuted, true);
     });
     volSlider?.addEventListener('input', () => {
       const val = Number(volSlider.value) / 100;
-      this.setVolume(val, val === 0);
+      this.setVolume(val, val === 0, true);
     });
 
+    c.querySelector('#pSysPipBtn')?.addEventListener('click', () => {
+      void this.toggleSystemPictureInPicture().then((mode) => {
+        if (mode === 'unsupported') {
+          this.opts.onToast('当前视频暂不支持画中画', 'warn');
+        }
+      });
+    });
+    c.querySelector('#pExitPipBtn')?.addEventListener('click', () => {
+      postNative({ type: 'closeFloatingPip', syncBack: true });
+    });
     c.querySelector('#pFullBtn')?.addEventListener('click', () => this.opts.onToggleFullscreen());
 
     // Action pill buttons
@@ -3397,10 +4349,21 @@ export class PlayerController {
       this.courseSearchQuery = csInput.value;
       this.refreshCourseSearchModalHeaderAndResults();
     });
+    c.querySelector<HTMLButtonElement>('#pCourseSearchClear')?.addEventListener('click', () => {
+      if (!csInput) return;
+      csInput.value = '';
+      this.courseSearchQuery = '';
+      this.refreshCourseSearchModalHeaderAndResults();
+      csInput.focus();
+    });
 
     // Right sidebar tabs
     c.querySelectorAll<HTMLButtonElement>('[data-side]').forEach((btn) => {
       btn.addEventListener('click', () => {
+        const prevLecturesScroll = c.querySelector<HTMLElement>('#pSideBody [data-lectures-scroll]');
+        if (prevLecturesScroll) {
+          this.lecturesScrollTop = prevLecturesScroll.scrollTop;
+        }
         this.userPickedSideTab = true;
         this.sideTab = btn.dataset.side as PlayerSideTab;
         this.syncSideTabs();
@@ -3422,56 +4385,231 @@ export class PlayerController {
     });
   }
 
+  private hideTimelineHoverArtifacts(): void {
+    this.opts.container.querySelector('#pHoverTip')?.classList.add('hidden');
+    this.opts.container.querySelector('#pScrubNeedle')?.classList.add('hidden');
+  }
+
+  private cancelAnyRaf(id: number | null): void {
+    if (id === null) return;
+    if (typeof cancelAnimationFrame === 'function') cancelAnimationFrame(id);
+    else clearTimeout(id);
+  }
+
+  private startPipCanvasMirror(pipWidth: number, pipHeight: number): void {
+    this.cancelAnyRaf(this.pipMirrorStopRaf1);
+    this.cancelAnyRaf(this.pipMirrorStopRaf2);
+    this.pipMirrorStopRaf1 = null;
+    this.pipMirrorStopRaf2 = null;
+    this.cancelAnyRaf(this.pipMirrorRafId);
+    this.pipMirrorRafId = null;
+
+    const pipInner = this.opts.container.querySelector<HTMLElement>('#pPipInner');
+    const video = pipInner?.querySelector<HTMLVideoElement>('video');
+    if (!pipInner || !video || video.readyState < 2 || video.videoWidth <= 0 || video.videoHeight <= 0) {
+      return;
+    }
+    const canvas = this.pipMirrorCanvas ?? document.createElement('canvas');
+    canvas.className = 'ft-pip-mirror-canvas pointer-events-none absolute inset-0 w-full h-full block';
+    canvas.style.zIndex = '2';
+    canvas.style.transform = 'translateZ(0)';
+    const ctx = canvas.getContext?.('2d');
+    if (!ctx) return;
+
+    const dpr = Math.min(2, typeof window !== 'undefined' ? (window.devicePixelRatio || 1) : 1);
+    const cw = Math.max(240, Math.min(640, Math.round(pipWidth * dpr)));
+    const ch = Math.max(135, Math.min(360, Math.round(pipHeight * dpr)));
+    if (canvas.width !== cw) canvas.width = cw;
+    if (canvas.height !== ch) canvas.height = ch;
+
+    const drawFrame = () => {
+      try {
+        ctx.fillStyle = '#000';
+        ctx.fillRect(0, 0, cw, ch);
+        const vw = video.videoWidth;
+        const vh = video.videoHeight;
+        if (vw > 0 && vh > 0) {
+          const scale = Math.min(cw / vw, ch / vh);
+          const dw = vw * scale;
+          const dh = vh * scale;
+          ctx.drawImage(video, (cw - dw) / 2, (ch - dh) / 2, dw, dh);
+        }
+      } catch {
+        // Ignore cross-origin / tainted frame errors and leave native video visible.
+      }
+    };
+
+    drawFrame();
+    if (canvas.parentElement !== pipInner) {
+      pipInner.appendChild(canvas);
+    }
+    this.pipMirrorCanvas = canvas;
+
+    const tick = () => {
+      if (!this.isPipInteracting || this.pipMirrorCanvas !== canvas || this.destroyed) {
+        this.pipMirrorRafId = null;
+        return;
+      }
+      drawFrame();
+      this.pipMirrorRafId = requestAnimationFrame(tick);
+    };
+    this.pipMirrorRafId = requestAnimationFrame(tick);
+  }
+
+  private stopPipCanvasMirror(immediate = false): void {
+    this.cancelAnyRaf(this.pipMirrorRafId);
+    this.pipMirrorRafId = null;
+    this.cancelAnyRaf(this.pipMirrorStopRaf1);
+    this.cancelAnyRaf(this.pipMirrorStopRaf2);
+    this.pipMirrorStopRaf1 = null;
+    this.pipMirrorStopRaf2 = null;
+
+    const removeCanvas = () => {
+      if (this.pipMirrorCanvas) {
+        this.pipMirrorCanvas.remove();
+        this.pipMirrorCanvas = null;
+      }
+    };
+    if (immediate || !this.pipMirrorCanvas) {
+      removeCanvas();
+      return;
+    }
+    // Keep the last mirror frame visible for 2 vsync frames so the GPUProcess
+    // AVPlayerLayer settles at the final committed coordinates with zero flash.
+    this.pipMirrorStopRaf1 = requestAnimationFrame(() => {
+      this.pipMirrorStopRaf1 = null;
+      this.pipMirrorStopRaf2 = requestAnimationFrame(() => {
+        this.pipMirrorStopRaf2 = null;
+        removeCanvas();
+      });
+    });
+  }
+
   private bindPipDrag(): void {
     const pip = this.opts.container.querySelector<HTMLElement>('#pPipShell');
     const stage = this.opts.container.querySelector<HTMLElement>('#pStage');
     if (!pip || !stage) return;
 
     let dragging = false;
+    let moved = false;
+    let anchorConverted = false;
     let startX = 0;
     let startY = 0;
     let origLeft = 0;
     let origTop = 0;
+    let maxX = 8;
+    let maxY = 8;
+    let lastTx = 0;
+    let lastTy = 0;
+    let rafId: number | null = null;
+
+    const cancelPendingRaf = () => {
+      if (rafId !== null) {
+        if (typeof cancelAnimationFrame === 'function') cancelAnimationFrame(rafId);
+        else clearTimeout(rafId);
+        rafId = null;
+      }
+    };
+
+    const applyTransform = () => {
+      rafId = null;
+      if (!dragging || !moved) return;
+      if (!anchorConverted) {
+        anchorConverted = true;
+        pip.style.right = 'auto';
+        pip.style.bottom = 'auto';
+        pip.style.left = `${Math.round(origLeft)}px`;
+        pip.style.top = `${Math.round(origTop)}px`;
+      }
+      pip.style.transform = `translate3d(${Math.round(lastTx)}px, ${Math.round(lastTy)}px, 0)`;
+    };
 
     pip.addEventListener('pointerdown', (e) => {
-      if ((e.target as HTMLElement).closest('button')) return;
+      const target = e.target as HTMLElement;
+      if (target.closest('button,[data-pip-resize]')) return;
+      e.preventDefault();
+      e.stopPropagation();
       dragging = true;
-      pip.setPointerCapture(e.pointerId);
+      moved = false;
+      anchorConverted = false;
+      lastTx = 0;
+      lastTy = 0;
+      this.isPipInteracting = true;
+      this.hideTimelineHoverArtifacts();
+      pip.classList.add('is-pip-interacting');
+      pip.setPointerCapture?.(e.pointerId);
       const sRect = stage.getBoundingClientRect();
       const pRect = pip.getBoundingClientRect();
       startX = e.clientX;
       startY = e.clientY;
       origLeft = pRect.left - sRect.left;
       origTop = pRect.top - sRect.top;
-      pip.style.right = 'auto';
-      pip.style.bottom = 'auto';
-      pip.style.left = `${origLeft}px`;
-      pip.style.top = `${origTop}px`;
+      maxX = Math.max(8, sRect.width - pRect.width - 8);
+      maxY = Math.max(8, sRect.height - pRect.height - 8);
+      this.startPipCanvasMirror(pRect.width, pRect.height);
     });
 
     pip.addEventListener('pointermove', (e) => {
       if (!dragging) return;
-      const sRect = stage.getBoundingClientRect();
-      const pRect = pip.getBoundingClientRect();
-      const maxX = Math.max(8, sRect.width - pRect.width - 8);
-      const maxY = Math.max(8, sRect.height - pRect.height - 8);
-      const nx = Math.max(8, Math.min(maxX, origLeft + (e.clientX - startX)));
-      const ny = Math.max(8, Math.min(maxY, origTop + (e.clientY - startY)));
-      pip.style.left = `${nx}px`;
-      pip.style.top = `${ny}px`;
+      e.preventDefault();
+      e.stopPropagation();
+      const dx = e.clientX - startX;
+      const dy = e.clientY - startY;
+      if (!moved && Math.hypot(dx, dy) > 4) moved = true;
+      if (!moved) return;
+      const nx = Math.max(8, Math.min(maxX, origLeft + dx));
+      const ny = Math.max(8, Math.min(maxY, origTop + dy));
+      lastTx = nx - origLeft;
+      lastTy = ny - origTop;
+      if (rafId === null) {
+        rafId = requestAnimationFrame(applyTransform);
+      }
     });
 
-    const stop = () => { dragging = false; };
+    const stop = (e: PointerEvent) => {
+      if (!dragging) return;
+      cancelPendingRaf();
+      const wasTap = !moved;
+      dragging = false;
+      if (moved) {
+        pip.style.right = 'auto';
+        pip.style.bottom = 'auto';
+        pip.style.left = `${Math.round(origLeft + lastTx)}px`;
+        pip.style.top = `${Math.round(origTop + lastTy)}px`;
+        pip.style.transform = '';
+      }
+      pip.classList.remove('is-pip-interacting');
+      this.isPipInteracting = false;
+      this.stopPipCanvasMirror(false);
+      if (wasTap && e.type !== 'pointercancel' && !(e.target as HTMLElement).closest('button,[data-pip-resize]')) {
+        pip.classList.toggle('pip-controls-visible');
+      }
+    };
     pip.addEventListener('pointerup', stop);
     pip.addEventListener('pointercancel', stop);
   }
 
+  private getPipWidthLimits(stageWidth: number): { minWidth: number; maxWidth: number } {
+    const isAndroid = isAndroidPlatform();
+    const minWidth = isAndroid ? 140 : 240;
+    const hardMax = isAndroid ? 320 : 480;
+    const ratioCap = Math.round(stageWidth * (isAndroid ? 0.50 : 0.48));
+    const maxWidth = Math.max(minWidth, Math.min(hardMax, ratioCap));
+    return { minWidth, maxWidth };
+  }
+
   private clampPipPosition(): void {
+    if (this.isPipInteracting) return;
     const pip = this.opts.container.querySelector<HTMLElement>('#pPipShell');
     const stage = this.opts.container.querySelector<HTMLElement>('#pStage');
     if (!pip || !stage || pip.classList.contains('hidden') || !pip.style.left || !pip.style.top) return;
     const stageRect = stage.getBoundingClientRect();
-    const pipRect = pip.getBoundingClientRect();
+    let pipRect = pip.getBoundingClientRect();
+    const { maxWidth } = this.getPipWidthLimits(stageRect.width);
+    if (pipRect.width > maxWidth) {
+      pip.style.width = `${maxWidth}px`;
+      pipRect = pip.getBoundingClientRect();
+    }
     const maxLeft = Math.max(8, stageRect.width - pipRect.width - 8);
     const maxTop = Math.max(8, stageRect.height - pipRect.height - 8);
     const currentLeft = pipRect.left - stageRect.left;
@@ -3492,12 +4630,43 @@ export class PlayerController {
       let startX = 0;
       let startY = 0;
       let startWidth = 0;
+      let startHeight = 0;
       let startLeft = 0;
       let startTop = 0;
+      let lockedStartW = 1;
+      let lockedStartL = 0;
+      let lockedStartT = 0;
       let stageWidth = 0;
       let stageHeight = 0;
       let ratio = 16 / 9;
       let direction = '';
+      let pendingFrame: { width: number; left: number; top: number } | null = null;
+      let lastFrame: { width: number; left: number; top: number } | null = null;
+      let rafId: number | null = null;
+
+      const cancelPendingRaf = () => {
+        if (rafId !== null) {
+          if (typeof cancelAnimationFrame === 'function') cancelAnimationFrame(rafId);
+          else clearTimeout(rafId);
+          rafId = null;
+        }
+      };
+
+      const applyTransformFrame = (frame: { width: number; left: number; top: number }) => {
+        const scale = frame.width / lockedStartW;
+        const tx = frame.left - lockedStartL;
+        const ty = frame.top - lockedStartT;
+        pip.style.transform = `translate3d(${tx}px, ${ty}px, 0) scale(${scale})`;
+      };
+
+      const flushFrame = () => {
+        rafId = null;
+        if (!pendingFrame) return;
+        const frame = pendingFrame;
+        pendingFrame = null;
+        lastFrame = frame;
+        applyTransformFrame(frame);
+      };
 
       handle.addEventListener('pointerdown', (event) => {
         event.preventDefault();
@@ -3505,21 +4674,35 @@ export class PlayerController {
         const stageRect = stage.getBoundingClientRect();
         const pipRect = pip.getBoundingClientRect();
         resizing = true;
+        pendingFrame = null;
+        lastFrame = null;
         direction = handle.dataset.pipResize || '';
-        handle.setPointerCapture(event.pointerId);
+        this.isPipInteracting = true;
+        this.hideTimelineHoverArtifacts();
+        handle.setPointerCapture?.(event.pointerId);
         startX = event.clientX;
         startY = event.clientY;
         startWidth = Math.max(1, pipRect.width);
+        ratio = pipRect.width / Math.max(1, pipRect.height);
+        startHeight = startWidth / ratio;
         startLeft = pipRect.left - stageRect.left;
         startTop = pipRect.top - stageRect.top;
+        lockedStartW = Math.max(1, Math.round(startWidth));
+        lockedStartL = Math.round(startLeft);
+        lockedStartT = Math.round(startTop);
         stageWidth = Math.max(1, stageRect.width);
         stageHeight = Math.max(1, stageRect.height);
-        ratio = pipRect.width / Math.max(1, pipRect.height);
         pip.style.right = 'auto';
         pip.style.bottom = 'auto';
-        pip.style.left = `${startLeft}px`;
-        pip.style.top = `${startTop}px`;
+        pip.style.width = `${lockedStartW}px`;
+        pip.style.height = `${Math.round(startHeight)}px`;
+        pip.style.left = `${lockedStartL}px`;
+        pip.style.top = `${lockedStartT}px`;
+        pip.style.transformOrigin = '0 0';
+        pip.style.transform = '';
+        pip.classList.add('is-pip-resizing');
         handle.classList.add('is-resizing');
+        this.startPipCanvasMirror(startWidth, startHeight);
       });
 
       handle.addEventListener('pointermove', (event) => {
@@ -3530,33 +4713,73 @@ export class PlayerController {
         const hasEast = direction.includes('e');
         const hasNorth = direction.includes('n');
         const hasSouth = direction.includes('s');
-        const horizontalDelta = hasEast ? dx : hasWest ? -dx : 0;
-        const verticalDelta = hasSouth ? dy * ratio : hasNorth ? -dy * ratio : 0;
-        let delta = horizontalDelta || verticalDelta;
-        if (horizontalDelta && verticalDelta) {
-          delta = Math.abs(horizontalDelta) >= Math.abs(verticalDelta) ? horizontalDelta : verticalDelta;
+        const h = hasEast ? dx : hasWest ? -dx : 0;
+        const v = hasSouth ? dy : hasNorth ? -dy : 0;
+        let delta = 0;
+        if ((hasEast || hasWest) && (hasNorth || hasSouth)) {
+          delta = (h * ratio * ratio + v * ratio) / (ratio * ratio + 1);
+        } else if (hasEast || hasWest) {
+          delta = h;
+        } else {
+          delta = v * ratio;
         }
 
-        const edgeMax = hasWest
+        const edgeMaxW = hasWest
           ? startLeft + startWidth - 8
           : hasEast
             ? stageWidth - startLeft - 8
-            : stageWidth * 0.70;
-        const minWidth = stageWidth * 0.10;
-        const nextWidth = Math.max(minWidth, Math.min(stageWidth * 0.70, edgeMax, startWidth + delta));
-        const nextLeft = hasWest ? startLeft + startWidth - nextWidth : startLeft;
-        const nextTop = hasNorth ? startTop + startWidth / ratio - nextWidth / ratio : startTop;
-        const maxTop = Math.max(8, stageHeight - nextWidth / ratio - 8);
-        pip.style.width = `${nextWidth}px`;
-        pip.style.left = `${Math.max(8, Math.min(stageWidth - nextWidth - 8, nextLeft))}px`;
-        pip.style.top = `${Math.max(8, Math.min(maxTop, nextTop))}px`;
-        this.pipSizePercent = Math.max(10, Math.min(70, (nextWidth / stageWidth) * 100));
+            : stageWidth - 16;
+        const edgeMaxH = hasNorth
+          ? startTop + startHeight - 8
+          : hasSouth
+            ? stageHeight - startTop - 8
+            : stageHeight - 16;
+        const { minWidth, maxWidth: capWidth } = this.getPipWidthLimits(stageWidth);
+        const maxWidth = Math.max(minWidth, Math.min(capWidth, edgeMaxW, edgeMaxH * ratio));
+        const nextWidth = Math.round(Math.max(minWidth, Math.min(maxWidth, startWidth + delta)));
+        const nextHeight = Math.round(nextWidth / ratio);
+        const nextLeft = hasWest
+          ? startLeft + startWidth - nextWidth
+          : hasEast
+            ? startLeft
+            : startLeft + (startWidth - nextWidth) / 2;
+        const nextTop = hasNorth
+          ? startTop + startHeight - nextHeight
+          : hasSouth
+            ? startTop
+            : startTop + (startHeight - nextHeight) / 2;
+        const maxLeft = Math.max(8, stageWidth - nextWidth - 8);
+        const maxTop = Math.max(8, stageHeight - nextHeight - 8);
+        pendingFrame = {
+          width: nextWidth,
+          left: Math.round(Math.max(8, Math.min(maxLeft, nextLeft))),
+          top: Math.round(Math.max(8, Math.min(maxTop, nextTop))),
+        };
+        if (rafId === null) {
+          rafId = requestAnimationFrame(flushFrame);
+        }
       });
 
       const stop = () => {
         if (!resizing) return;
+        cancelPendingRaf();
+        const finalFrame = pendingFrame ?? lastFrame;
+        pendingFrame = null;
+        lastFrame = null;
+        if (finalFrame) {
+          pip.style.width = `${finalFrame.width}px`;
+          pip.style.left = `${finalFrame.left}px`;
+          pip.style.top = `${finalFrame.top}px`;
+          this.pipSizePercent = Math.max(18, Math.min(48, (finalFrame.width / stageWidth) * 100));
+        }
+        pip.style.height = '';
+        pip.style.transform = '';
+        pip.style.transformOrigin = '';
         resizing = false;
+        pip.classList.remove('is-pip-resizing');
         handle.classList.remove('is-resizing');
+        this.isPipInteracting = false;
+        this.stopPipCanvasMirror(false);
         try { localStorage.setItem('feitian_pip_size_v1', String(this.pipSizePercent)); } catch { /* ignore unavailable storage */ }
       };
       handle.addEventListener('pointerup', stop);
@@ -3588,8 +4811,7 @@ export class PlayerController {
         event.stopPropagation();
         const startLeft = pipRect.left - stageRect.left;
         const startTop = pipRect.top - stageRect.top;
-        const minWidth = stageRect.width * 0.10;
-        const maxWidth = stageRect.width * 0.70;
+        const { minWidth, maxWidth } = this.getPipWidthLimits(stageRect.width);
         const nextWidth = Math.max(minWidth, Math.min(maxWidth, pipRect.width + delta));
         const nextLeft = hasWest ? startLeft + pipRect.width - nextWidth : startLeft;
         const nextTop = hasNorth ? startTop + pipRect.height - nextWidth / ratio : startTop;
@@ -3600,7 +4822,7 @@ export class PlayerController {
         pip.style.width = `${nextWidth}px`;
         pip.style.left = `${Math.max(8, Math.min(maxLeft, nextLeft))}px`;
         pip.style.top = `${Math.max(8, Math.min(maxTop, nextTop))}px`;
-        this.pipSizePercent = Math.max(10, Math.min(70, (nextWidth / stageRect.width) * 100));
+        this.pipSizePercent = Math.max(18, Math.min(48, (nextWidth / stageRect.width) * 100));
         try { localStorage.setItem('feitian_pip_size_v1', String(this.pipSizePercent)); } catch { /* ignore unavailable storage */ }
       });
     });
@@ -3638,6 +4860,7 @@ export class PlayerController {
     if (!modal) return;
     this.courseSearchOpen = true;
     modal.classList.remove('hidden');
+    modal.classList.toggle('ft-course-search-keyboard-safe', isAndroidPlatform());
     if (input) {
       input.value = this.courseSearchQuery;
       window.setTimeout(() => {
@@ -3652,7 +4875,9 @@ export class PlayerController {
 
   private closeCourseSearchModal(): void {
     this.courseSearchOpen = false;
-    this.opts.container.querySelector<HTMLElement>('#pCourseSearchModal')?.classList.add('hidden');
+    const modal = this.opts.container.querySelector<HTMLElement>('#pCourseSearchModal');
+    modal?.classList.add('hidden');
+    modal?.classList.remove('ft-course-search-keyboard-safe');
   }
 
   private refreshCourseSearchModalHeaderAndResults(): void {
@@ -3678,15 +4903,21 @@ export class PlayerController {
     if (refreshBtn) {
       refreshBtn.classList.toggle('hidden', Boolean(this.courseIndexProgressText));
     }
+    const clearEl = this.opts.container.querySelector<HTMLButtonElement>('#pCourseSearchClear');
+    if (clearEl) {
+      const hasQuery = this.courseSearchQuery.trim().length > 0;
+      clearEl.classList.toggle('hidden', !hasQuery);
+      clearEl.classList.toggle('inline-flex', hasQuery);
+    }
 
     const q = this.courseSearchQuery.trim();
-    if (q.length < 2) {
+    if (q.length < 1) {
       resEl.innerHTML = `<div class="py-12 px-4 text-center space-y-2">
         <div class="inline-flex items-center justify-center w-11 h-11 rounded-2xl bg-secondary-container text-primary mx-auto">
           ${icons.sparkles(20)}
         </div>
         <div class="text-[14px] font-medium text-fg">搜知识点 · 定位到具体哪一节与几分几秒</div>
-        <p class="text-[12px] text-fg-muted">输入至少 2 个字（例如：拉普拉斯变换、特征值、收敛域），同时检索整门课的 AI 总结与字幕。</p>
+        <p class="text-[12px] text-fg-muted">输入关键词（例如：拉普拉斯变换、特征值、收敛域），同时检索整门课的 AI 总结与字幕。</p>
       </div>`;
       return;
     }
@@ -3858,6 +5089,7 @@ export class PlayerController {
       overlay.removeEventListener('pointerdown', onDown);
       overlay.removeEventListener('pointermove', onMove);
       overlay.removeEventListener('pointerup', onUp);
+      overlay.removeEventListener('pointercancel', onCancel);
       window.removeEventListener('keydown', onEsc);
     };
 
@@ -3866,6 +5098,7 @@ export class PlayerController {
     };
 
     const onDown = (e: PointerEvent) => {
+      e.preventDefault();
       dragging = true;
       overlay.setPointerCapture(e.pointerId);
       const r = overlay.getBoundingClientRect();
@@ -3880,6 +5113,7 @@ export class PlayerController {
 
     const onMove = (e: PointerEvent) => {
       if (!dragging) return;
+      e.preventDefault();
       const r = overlay.getBoundingClientRect();
       const curX = Math.max(0, Math.min(r.width, e.clientX - r.left));
       const curY = Math.max(0, Math.min(r.height, e.clientY - r.top));
@@ -3893,6 +5127,7 @@ export class PlayerController {
 
     const onUp = (e: PointerEvent) => {
       if (!dragging) return;
+      e.preventDefault();
       dragging = false;
       const r = overlay.getBoundingClientRect();
       const curX = Math.max(0, Math.min(r.width, e.clientX - r.left));
@@ -3912,9 +5147,15 @@ export class PlayerController {
       }
     };
 
+    const onCancel = () => {
+      dragging = false;
+      cleanup();
+    };
+
     overlay.addEventListener('pointerdown', onDown);
     overlay.addEventListener('pointermove', onMove);
     overlay.addEventListener('pointerup', onUp);
+    overlay.addEventListener('pointercancel', onCancel);
     window.addEventListener('keydown', onEsc);
   }
 
@@ -3990,7 +5231,7 @@ export class PlayerController {
     const host = this.opts.container.querySelector<HTMLElement>('#pCenterFlash');
     const inner = host?.querySelector<HTMLElement>('div');
     if (!host || !inner) return;
-    inner.innerHTML = this.playing ? icons.play(26) : icons.pause(26);
+    inner.innerHTML = this.playing ? icons.pause(26) : icons.play(26);
     host.classList.remove('hidden');
     inner.classList.remove('ft-center-flash');
     void inner.offsetWidth;
@@ -4000,9 +5241,53 @@ export class PlayerController {
     }, 420);
   }
 
+  private applyPlaybackBrightness(): void {
+    const filter = `brightness(${this.playbackBrightness.toFixed(3)})`;
+    for (const video of this.getAllVideos()) video.style.filter = filter;
+    for (const renderer of this.glRenderers.values()) renderer.canvas.style.filter = filter;
+  }
+
+  private setPlaybackBrightness(value: number): void {
+    this.playbackBrightness = Math.max(0.35, Math.min(1.45, value));
+    this.applyPlaybackBrightness();
+  }
+
+  private hidePlaybackGestureIndicator(): void {
+    if (this.playbackGestureIndicatorTimer !== null) {
+      window.clearTimeout(this.playbackGestureIndicatorTimer);
+      this.playbackGestureIndicatorTimer = null;
+    }
+    this.opts.container.querySelector<HTMLElement>('#pPlaybackGestureIndicator')?.classList.add('hidden');
+  }
+
+  private showPlaybackGestureIndicator(kind: 'brightness' | 'volume'): void {
+    const host = this.opts.container.querySelector<HTMLElement>('#pPlaybackGestureIndicator');
+    const icon = this.opts.container.querySelector<HTMLElement>('#pPlaybackGestureIcon');
+    const label = this.opts.container.querySelector<HTMLElement>('#pPlaybackGestureLabel');
+    if (!host || !icon || !label) return;
+    const percent = Math.round(
+      kind === 'brightness'
+        ? ((this.playbackBrightness - 0.35) / (1.45 - 0.35)) * 100
+        : this.volume * 100
+    );
+    icon.innerHTML = kind === 'brightness' ? icons.sun(20) : (this.muted || this.volume <= 0 ? icons.volumeOff(20) : icons.volumeOn(20));
+    label.textContent = `${kind === 'brightness' ? '亮度' : '音量'} ${Math.max(0, Math.min(100, percent))}%`;
+    host.classList.remove('hidden');
+    if (this.playbackGestureIndicatorTimer !== null) window.clearTimeout(this.playbackGestureIndicatorTimer);
+    this.playbackGestureIndicatorTimer = window.setTimeout(() => {
+      this.playbackGestureIndicatorTimer = null;
+      if (!this.destroyed) host.classList.add('hidden');
+    }, 650);
+  }
+
   private bindZoomAndPan(): void {
     const stage = this.opts.container.querySelector<HTMLElement>('#pStage');
     if (!stage) return;
+    const isAndroid = isAndroidPlatform();
+
+    // Android WebView does not expose trackpad pinch events. Handle two-finger
+    // pinch directly through PointerEvents and keep the gesture inside the stage.
+    if (isAndroid) stage.style.touchAction = 'none';
 
     // Trackpad pinch-to-zoom (Ctrl+wheel) & Cmd+wheel
     stage.addEventListener(
@@ -4016,7 +5301,6 @@ export class PlayerController {
       { passive: false }
     );
 
-    // Drag to pan when zoomed in + click to play/pause
     let panning = false;
     let startX = 0;
     let startY = 0;
@@ -4025,12 +5309,64 @@ export class PlayerController {
     let downX = 0;
     let downY = 0;
     let clickTimer: number | null = null;
+    let androidTapTimer: number | null = null;
+    let androidLastTapAt = 0;
+    let androidLastTapX = 0;
+    let androidLastTapY = 0;
+    let gestureMoved = false;
+    let suppressClickUntil = 0;
+    let pinchStartDistance = 0;
+    let pinchStartZoom = 1;
+    let verticalGestureCandidate = false;
+    let verticalGestureActive = false;
+    let verticalGestureKind: 'brightness' | 'volume' = 'brightness';
+    let verticalGestureStartBrightness = this.playbackBrightness;
+    let verticalGestureStartVolume = this.volume;
+    const pointers = new Map<number, { x: number; y: number }>();
+
+    const pointerDistance = () => {
+      const values = [...pointers.values()];
+      if (values.length < 2) return 0;
+      return Math.hypot(values[0].x - values[1].x, values[0].y - values[1].y);
+    };
+
+    const pointerCenter = () => {
+      const values = [...pointers.values()];
+      if (values.length < 2) return { x: downX, y: downY };
+      return { x: (values[0].x + values[1].x) / 2, y: (values[0].y + values[1].y) / 2 };
+    };
+
+    const stopPan = () => {
+      if (!panning) return;
+      panning = false;
+      stage.classList.remove('cursor-grabbing');
+      if (this.zoom > 1.01) stage.classList.add('cursor-grab');
+    };
 
     stage.addEventListener('pointerdown', (e) => {
       const target = e.target as HTMLElement;
       if (target.closest('button, #pPipShell, #pSplitHandle, #pCropOverlay, #pControlsOverlay, #pAutoNextCard')) return;
+      pointers.set(e.pointerId, { x: e.clientX, y: e.clientY });
       downX = e.clientX;
       downY = e.clientY;
+      gestureMoved = false;
+      verticalGestureCandidate = isAndroid && e.pointerType === 'touch';
+      verticalGestureActive = false;
+      verticalGestureStartBrightness = this.playbackBrightness;
+      verticalGestureStartVolume = this.volume;
+      if (verticalGestureCandidate) stage.setPointerCapture?.(e.pointerId);
+
+      if (pointers.size >= 2) {
+        e.preventDefault();
+        verticalGestureCandidate = false;
+        verticalGestureActive = false;
+        stopPan();
+        pinchStartDistance = Math.max(1, pointerDistance());
+        pinchStartZoom = this.zoom;
+        gestureMoved = true;
+        stage.setPointerCapture?.(e.pointerId);
+        return;
+      }
       if (this.zoom <= 1.01) return;
       panning = true;
       startX = e.clientX;
@@ -4039,28 +5375,120 @@ export class PlayerController {
       origPanY = this.panY;
       stage.classList.add('cursor-grabbing');
       stage.classList.remove('cursor-grab');
-      stage.setPointerCapture(e.pointerId);
+      stage.setPointerCapture?.(e.pointerId);
     });
 
     stage.addEventListener('pointermove', (e) => {
+      if (!pointers.has(e.pointerId)) return;
+      pointers.set(e.pointerId, { x: e.clientX, y: e.clientY });
+
+      if (pointers.size >= 2) {
+        e.preventDefault();
+        verticalGestureCandidate = false;
+        verticalGestureActive = false;
+        const distance = pointerDistance();
+        if (pinchStartDistance > 0 && distance > 0) {
+          const center = pointerCenter();
+          this.setZoom(pinchStartZoom * (distance / pinchStartDistance), center.x, center.y);
+          gestureMoved = true;
+        }
+        return;
+      }
+      if (Math.hypot(e.clientX - downX, e.clientY - downY) > 5) gestureMoved = true;
+      if (verticalGestureCandidate && e.pointerType === 'touch') {
+        const dx = e.clientX - downX;
+        const dy = e.clientY - downY;
+        if (!verticalGestureActive && Math.abs(dy) > 18 && Math.abs(dy) > Math.abs(dx) * 1.15) {
+          verticalGestureActive = true;
+          gestureMoved = true;
+          stopPan();
+          const rect = stage.getBoundingClientRect();
+          verticalGestureKind = downX < rect.left + rect.width / 2 ? 'brightness' : 'volume';
+        }
+        if (verticalGestureActive) {
+          e.preventDefault();
+          const rect = stage.getBoundingClientRect();
+          const delta = -(e.clientY - downY) / Math.max(1, rect.height);
+          if (verticalGestureKind === 'brightness') {
+            this.setPlaybackBrightness(verticalGestureStartBrightness + delta * 1.1);
+            this.showPlaybackGestureIndicator('brightness');
+          } else {
+            this.setVolume(verticalGestureStartVolume + delta * 1.1, false, true);
+            this.showPlaybackGestureIndicator('volume');
+          }
+          return;
+        }
+        if (Math.abs(dx) > 14 && Math.abs(dx) > Math.abs(dy) * 1.2) {
+          verticalGestureCandidate = false;
+        }
+      }
       if (!panning) return;
       this.panX = origPanX + (e.clientX - startX);
       this.panY = origPanY + (e.clientY - startY);
       this.applyZoomTransform();
     });
 
-    const stopPan = () => {
-      if (!panning) return;
-      panning = false;
-      stage.classList.remove('cursor-grabbing');
-      if (this.zoom > 1.01) stage.classList.add('cursor-grab');
+    const finishPointer = (e: PointerEvent) => {
+      const wasTracked = pointers.has(e.pointerId);
+      pointers.delete(e.pointerId);
+      if (e.type === 'pointercancel') {
+        if (pointers.size === 0) {
+          stopPan();
+          pinchStartDistance = 0;
+          verticalGestureCandidate = false;
+          verticalGestureActive = false;
+        } else if (pointers.size === 1) {
+          stopPan();
+        }
+        return;
+      }
+      if (!wasTracked) return;
+      if (pointers.size === 0) {
+        stopPan();
+        if (gestureMoved) suppressClickUntil = Date.now() + 180;
+        pinchStartDistance = 0;
+        verticalGestureCandidate = false;
+        verticalGestureActive = false;
+        if (isAndroid && !gestureMoved) {
+          const now = Date.now();
+          const tapDistance = Math.hypot(e.clientX - androidLastTapX, e.clientY - androidLastTapY);
+          const isSecondTap = androidLastTapAt > 0 && now - androidLastTapAt <= 320 && tapDistance <= 42;
+          if (isSecondTap) {
+            if (androidTapTimer !== null) window.clearTimeout(androidTapTimer);
+            androidTapTimer = null;
+            androidLastTapAt = 0;
+            this.togglePlay();
+            this.flashCenterPlayIcon();
+          } else {
+            androidLastTapAt = now;
+            androidLastTapX = e.clientX;
+            androidLastTapY = e.clientY;
+            if (androidTapTimer !== null) window.clearTimeout(androidTapTimer);
+            androidTapTimer = window.setTimeout(() => {
+              androidTapTimer = null;
+              androidLastTapAt = 0;
+            }, 320);
+          }
+        }
+      } else if (pointers.size === 1) {
+        stopPan();
+      }
     };
-    stage.addEventListener('pointerup', stopPan);
-    stage.addEventListener('pointercancel', stopPan);
+    stage.addEventListener('pointerup', finishPointer);
+    stage.addEventListener('pointercancel', finishPointer);
+    stage.addEventListener('lostpointercapture', (e) => {
+      pointers.delete((e as PointerEvent).pointerId);
+      if (pointers.size === 0) stopPan();
+    });
 
     stage.addEventListener('click', (e) => {
       const target = e.target as HTMLElement;
       if (target.closest('button, #pPipShell, #pSplitHandle, #pCropOverlay, #pControlsOverlay, #pAutoNextCard')) return;
+      // A single finger tap on Android is too easy to trigger accidentally
+      // while scrolling or changing the viewing angle. Android playback is
+      // controlled by the double-tap handler below.
+      if (isAndroid) return;
+      if (Date.now() < suppressClickUntil) return;
       if (Math.hypot(e.clientX - downX, e.clientY - downY) >= 5) return;
       if (this.zoom > 1.01 || this.cropMode !== 'off') {
         if (clickTimer !== null) window.clearTimeout(clickTimer);
@@ -4075,7 +5503,9 @@ export class PlayerController {
       }
     });
 
-    // Double-click stage to reset zoom & crop
+    // Desktop keeps double-click for resetting zoom and crop. Android handles
+    // the gesture from pointerup so WebViews without a touch dblclick event
+    // still pause only after a deliberate double tap.
     stage.addEventListener('dblclick', (e) => {
       const target = e.target as HTMLElement;
       if (target.closest('button, #pPipShell, #pSplitHandle, #pCropOverlay, #pControlsOverlay, #pAutoNextCard')) return;
@@ -4083,9 +5513,8 @@ export class PlayerController {
         window.clearTimeout(clickTimer);
         clickTimer = null;
       }
-      if (this.zoom > 1.01 || this.cropMode !== 'off') {
-        this.resetZoomAndCrop();
-      }
+      if (isAndroid) return;
+      if (this.zoom > 1.01 || this.cropMode !== 'off') this.resetZoomAndCrop();
     });
   }
 

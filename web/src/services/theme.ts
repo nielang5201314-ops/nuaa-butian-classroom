@@ -17,10 +17,14 @@ declare global {
     };
     AndroidNative?: {
       postMessage: (msg: string) => void;
+      getLocalAuthToken?: () => string;
+      getSafeAreaInsetsJson?: () => string;
     };
     __feitianAuthUpdated?: () => void;
     __feitianNativeEvent?: (event: { type: string; payload?: unknown }) => void;
     __feitianHandleBack?: () => boolean;
+    __feitianSubtitleFileSelected?: (text: string, fileName: string) => void;
+    __feitianApplySafeArea?: (top: number, right: number, bottom: number, left: number) => void;
   }
 }
 
@@ -52,9 +56,46 @@ export function modKeyLabel(key: string): string {
   return isWindowsPlatform() ? `Ctrl+${key}` : `⌘${key}`;
 }
 
+export function applyAndroidSafeAreaInsets(top: number, right: number, bottom: number, left: number): void {
+  if (typeof document === 'undefined') return;
+  const style = document.documentElement?.style;
+  if (!style?.setProperty) return;
+  const clampPx = (v: number): string => {
+    const n = Number(v);
+    if (!Number.isFinite(n)) return '0px';
+    return `${Math.max(0, Math.round(n))}px`;
+  };
+  style.setProperty('--ft-safe-top', clampPx(top));
+  style.setProperty('--ft-safe-right', clampPx(right));
+  style.setProperty('--ft-safe-bottom', clampPx(bottom));
+  style.setProperty('--ft-safe-left', clampPx(left));
+}
+
+export function syncAndroidSafeAreaFromNative(): void {
+  if (typeof window === 'undefined') return;
+  try {
+    const raw = window.AndroidNative?.getSafeAreaInsetsJson?.();
+    if (!raw) return;
+    const parsed = JSON.parse(raw) as { top?: number; right?: number; bottom?: number; left?: number };
+    applyAndroidSafeAreaInsets(
+      parsed.top ?? 0,
+      parsed.right ?? 0,
+      parsed.bottom ?? 0,
+      parsed.left ?? 0
+    );
+  } catch {
+    // Ignore malformed native inset payload
+  }
+}
+
 if (typeof document !== 'undefined') {
   document.documentElement.classList.toggle('platform-win', isWindowsPlatform());
-  document.documentElement.classList.toggle('platform-android', isAndroidPlatform());
+  const android = isAndroidPlatform();
+  document.documentElement.classList.toggle('platform-android', android);
+  if (android && typeof window !== 'undefined') {
+    window.__feitianApplySafeArea = applyAndroidSafeAreaInsets;
+    syncAndroidSafeAreaFromNative();
+  }
 }
 
 export function isNativeHost(): boolean {

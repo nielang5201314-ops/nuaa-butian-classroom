@@ -398,3 +398,30 @@ it('propagates offline storage errors and shows real reason on resume failure', 
   await settle();
   expect(app.toast).toHaveBeenCalledWith('分片已损坏，需重新下载', 'error');
 });
+
+it('keeps mini-player alive when opening Settings from home on desktop, but dismisses it on Android', async () => {
+  await boot();
+  const dismissSpy = vi.spyOn(app, 'dismissMiniPlayer').mockImplementation(() => {});
+  const handleNavSpy = vi.spyOn(app, 'handleNavSelect').mockImplementation(() => {});
+
+  // Desktop: mini-player must stay visible when navigating to Settings from home
+  app.screen = 'home';
+  app.nav = 'courses';
+  app.openSettingsView();
+  expect(dismissSpy).not.toHaveBeenCalled();
+  expect(handleNavSpy).toHaveBeenCalledWith('settings');
+
+  // Android: mini-player is dismissed so portrait Settings stays unobstructed
+  dismissSpy.mockClear();
+  handleNavSpy.mockClear();
+  (window as unknown as { AndroidNative?: { postMessage: (msg: string) => void } }).AndroidNative = {
+    postMessage: () => {},
+  };
+  try {
+    app.openSettingsView();
+    expect(dismissSpy).toHaveBeenCalledWith(false);
+    expect(handleNavSpy).toHaveBeenCalledWith('settings');
+  } finally {
+    delete (window as unknown as { AndroidNative?: unknown }).AndroidNative;
+  }
+});

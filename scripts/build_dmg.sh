@@ -2,7 +2,7 @@
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
-APP_VERSION="${APP_VERSION:-1.2}"
+APP_VERSION="${APP_VERSION:-1.3dev}"
 VOL_NAME="补天云课堂"
 APP_NAME="补天云课堂.app"
 APP_PATH="$ROOT/$APP_NAME"
@@ -42,7 +42,7 @@ root = r"$ROOT"
 files = [os.path.join(root, "$APP_NAME")]
 symlinks = {"Applications": "/Applications"}
 background = os.path.join(root, "build", ".cache", "dmg-bg-2x.png")
-window_rect = ((180, 120), (840, 568))
+window_rect = ((180, 120), (660, 448))
 show_status_bar = False
 show_tab_view = False
 show_toolbar = False

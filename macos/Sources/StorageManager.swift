@@ -152,6 +152,7 @@ final class CookieStore {
         }
         if let data = try? JSONSerialization.data(withJSONObject: serialized) {
             try? data.write(to: persistURL, options: .atomic)
+            try? FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: persistURL.path)
         }
     }
 
@@ -245,6 +246,35 @@ private struct OfflineJob {
     var courId: String
     var role: String // "primary" | "secondary" | "audio"
     var generation: UInt64
+}
+
+private final class StreamTaskState {
+    let courId: String
+    let role: String
+    let generation: UInt64
+    let partURL: URL
+    var existingOffset: Int64
+    var writtenBytes: Int64
+    var expectedTotalBytes: Int64 = 0
+    var fileHandle: FileHandle?
+    var lastPersistTime: CFAbsoluteTime = CFAbsoluteTimeGetCurrent()
+    var alreadyCompleteFrom416 = false
+
+    init(courId: String, role: String, generation: UInt64, partURL: URL, existingOffset: Int64) {
+        self.courId = courId
+        self.role = role
+        self.generation = generation
+        self.partURL = partURL
+        self.existingOffset = existingOffset
+        self.writtenBytes = existingOffset
+    }
+
+    func closeFile() {
+        guard let fh = fileHandle else { return }
+        fileHandle = nil
+        try? fh.synchronize()
+        try? fh.close()
+    }
 }
 
 private final class OfflineJobContext {
@@ -357,12 +387,13 @@ private final class OfflineJobContext {
     }
 }
 
-final class StorageManager: NSObject, URLSessionDownloadDelegate {
+final class StorageManager: NSObject, URLSessionDataDelegate {
     static let shared = StorageManager()
 
     static let sharedPrefKeys: Set<String> = [
         "theme", "defaultSpeed", "subtitleEnabled", "sidebarOpen",
-        "layoutMode", "videoFit", "enhanceLevel", "audioEnhance", "onboardingCompleted"
+        "layoutMode", "videoFit", "enhanceLevel", "audioEnhance",
+        "autoCheckUpdate", "videoPreload", "onboardingCompleted"
     ]
     static let learningPrefKeys: Set<String> = [
         "favorites", "favoriteLectures", "courseRemarks", "watchProgress"
@@ -385,8 +416,9 @@ final class StorageManager: NSObject, URLSessionDownloadDelegate {
     private var jobGenerationCounter: UInt64 = 0
     private var offlineRecords: [String: OfflineRecordModel] = [:]
     private var activeTasks: [Int: OfflineJob] = [:] // taskIdentifier -> job
-    private var taskMap: [Int: URLSessionDownloadTask] = [:] // taskIdentifier -> live task
-    private var resumeDataMap: [String: [String: Data]] = [:] // courId -> [role: resumeData]
+    private var taskMap: [Int: URLSessionDataTask] = [:] // taskIdentifier -> live task
+    private var taskStates: [Int: StreamTaskState] = [:] // taskIdentifier -> streaming .part state
+    private var resumeDataMap: [String: [String: Data]] = [:] // courId -> [role: resumeData] (legacy cleanup only)
     private var jobContexts: [String: OfflineJobContext] = [:] // courId -> context
     private var pendingResumeWrites: [URL: UInt64] = [:] // Late cancellation callbacks must not recreate deleted files.
     private let processQueue = DispatchQueue(label: "edu.nuaa.feitian.offline-process")
@@ -582,8 +614,8 @@ final class StorageManager: NSObject, URLSessionDownloadDelegate {
         ioLock.unlock()
 
         let info = Bundle.main.infoDictionary
-        let shortVer = (info?["CFBundleShortVersionString"] as? String) ?? "1.2.0"
-        let buildVer = (info?["CFBundleVersion"] as? String) ?? "12"
+        let shortVer = (info?["CFBundleShortVersionString"] as? String) ?? "1.3.0"
+        let buildVer = (info?["CFBundleVersion"] as? String) ?? "13"
         let osVer = ProcessInfo.processInfo.operatingSystemVersionString
         let fmt = ISO8601DateFormatter()
 
@@ -1005,7 +1037,7 @@ final class StorageManager: NSObject, URLSessionDownloadDelegate {
         let normalized = userId?.trimmingCharacters(in: .whitespacesAndNewlines)
         let targetUser = (normalized?.isEmpty == false) ? normalized : nil
 
-        var tasksToPause: [(courId: String, role: String, task: URLSessionDownloadTask, resumeURL: URL, generation: UInt64)] = []
+        var tasksToPause: [(task: URLSessionDataTask, state: StreamTaskState?)] = []
         ioLock.lock()
         // Update shared lastActiveAccount & knownAccounts metadata
         guard var shared = checkedPrefsLocked(prefsURL) else {
@@ -1041,12 +1073,12 @@ final class StorageManager: NSObject, URLSessionDownloadDelegate {
             if let prevUid = oldUser {
                 let activeIds = Array(activeTasks.keys)
                 for id in activeIds {
-                    if let job = activeTasks.removeValue(forKey: id),
-                       let task = taskMap.removeValue(forKey: id) {
-                        let rURL = jobContexts[job.courId]?.resumeURL(for: job.role)
-                            ?? offlineDirs(for: prevUid).tmp.appendingPathComponent("\(Self.sanitizeToken(job.courId))_\(job.role).resume")
-                        pendingResumeWrites[rURL] = job.generation
-                        tasksToPause.append((job.courId, job.role, task, rURL, job.generation))
+                    _ = activeTasks.removeValue(forKey: id)
+                    let state = taskStates.removeValue(forKey: id)
+                    if let task = taskMap.removeValue(forKey: id) {
+                        tasksToPause.append((task, state))
+                    } else {
+                        state?.closeFile()
                     }
                 }
                 for (cid, var rec) in offlineRecords where rec.status == "downloading" {
@@ -1082,9 +1114,8 @@ final class StorageManager: NSObject, URLSessionDownloadDelegate {
         ioLock.unlock()
 
         for item in tasksToPause {
-            item.task.cancel { [weak self] data in
-                self?.saveResumeData(data, to: item.resumeURL, generation: item.generation, courId: item.courId, role: item.role)
-            }
+            item.task.cancel()
+            item.state?.closeFile()
         }
         return result
     }
@@ -2393,7 +2424,7 @@ final class StorageManager: NSObject, URLSessionDownloadDelegate {
 
         var mediaBox = CGRect(x: 0, y: 0, width: pageW, height: pageH)
         guard let pdfCtx = CGContext(dest as CFURL, mediaBox: &mediaBox, nil) else {
-            return StorageApiResult(ok: true, statusCode: 200, errorCode: nil, errorMessage: nil, body: ["saved": false])
+            return StorageApiResult(ok: false, statusCode: 500, errorCode: "pdf_write_failed", errorMessage: "无法创建 PDF 文件，请检查保存路径权限", body: [:])
         }
 
         let titleFont = NSFont.systemFont(ofSize: 19, weight: .semibold)
@@ -2839,21 +2870,36 @@ final class StorageManager: NSObject, URLSessionDownloadDelegate {
         defer { session.invalidateAndCancel() }
 
         let sem = DispatchSemaphore(value: 0)
+        let resLock = NSLock()
         var outData = Data()
         var outResp: HTTPURLResponse?
         var outErr: Error?
-        session.dataTask(with: req) { data, resp, err in
-            outData = data ?? Data()
+        let task = session.dataTask(with: req) { data, resp, err in
+            let safeData = (data?.count ?? 0) <= 200 * 1024 * 1024 ? (data ?? Data()) : Data()
+            resLock.lock()
+            outData = safeData
             outResp = resp as? HTTPURLResponse
-            outErr = err
+            outErr = (data?.count ?? 0) > 200 * 1024 * 1024
+                ? NSError(domain: "FeitianCourseware", code: 413, userInfo: [NSLocalizedDescriptionKey: "课件超过 200 MB 大小限制"])
+                : err
+            resLock.unlock()
             sem.signal()
-        }.resume()
-        _ = sem.wait(timeout: .now() + 30)
+        }
+        task.resume()
+        guard sem.wait(timeout: .now() + 30) == .success else {
+            task.cancel()
+            return StorageApiResult(ok: false, statusCode: 504, errorCode: "download_timeout", errorMessage: "课件下载超时，请重试", body: [:])
+        }
+        resLock.lock()
+        let finalData = outData
+        let finalResp = outResp
+        let finalErr = outErr
+        resLock.unlock()
 
-        if let err = outErr {
+        if let err = finalErr {
             return StorageApiResult(ok: false, statusCode: 502, errorCode: "download_failed", errorMessage: "课件下载失败：\(err.localizedDescription)", body: [:])
         }
-        guard let http = outResp else {
+        guard let http = finalResp else {
             return StorageApiResult(ok: false, statusCode: 502, errorCode: "download_failed", errorMessage: "未收到有效的 HTTP 响应", body: [:])
         }
 
@@ -2862,7 +2908,7 @@ final class StorageManager: NSObject, URLSessionDownloadDelegate {
             finalURL: http.url,
             locationHeader: http.value(forHTTPHeaderField: "Location"),
             contentType: http.value(forHTTPHeaderField: "Content-Type"),
-            data: outData,
+            data: finalData,
             expectPDF: expectPDF
         ) {
             let status = (http.statusCode == 401 || http.statusCode == 403 || errMsg.contains("登录已失效")) ? 401 : 422
@@ -2931,7 +2977,7 @@ final class StorageManager: NSObject, URLSessionDownloadDelegate {
             recordVideoDirs = recordVideoDirs.filter { seenVideo.insert($0.standardizedFileURL.path).inserted }
             var seenTmp = Set<String>()
             recordTmpDirs = recordTmpDirs.filter { seenTmp.insert($0.standardizedFileURL.path).inserted }
-            if rec.status == "downloading" || rec.status == "paused" {
+            if rec.status == "downloading" || rec.status == "paused" || rec.status == "error" {
                 let tok = Self.sanitizeToken(rec.courId)
                 let (pOk, pChg) = reconcilePartFlag(recordTmpDirs, rec.primaryPartName, rec.primaryDone, "\(tok)_primary.part")
                 rec.primaryDone = pOk
@@ -2945,6 +2991,28 @@ final class StorageManager: NSObject, URLSessionDownloadDelegate {
                     let (aOk, aChg) = reconcilePartFlag(recordTmpDirs, rec.audioPartName, rec.audioDone, "\(tok)_audio.part")
                     rec.audioDone = aOk
                     if aChg { dirty = true }
+                }
+                let sumPartSize: () -> Int64 = {
+                    var total: Int64 = 0
+                    let names: [String] = [
+                        rec.primaryPartName ?? "\(tok)_primary.part",
+                        rec.secondaryUrl != nil && !rec.secondaryUrl!.isEmpty ? (rec.secondaryPartName ?? "\(tok)_secondary.part") : "",
+                        rec.audioUrl != nil && !rec.audioUrl!.isEmpty ? (rec.audioPartName ?? "\(tok)_audio.part") : "",
+                    ].filter { !$0.isEmpty }
+                    for name in names {
+                        if let u = recordTmpDirs.map({ $0.appendingPathComponent(name) }).first(where: { fm.fileExists(atPath: $0.path) }) {
+                            total += Self.validPartialBytes(at: u)
+                        }
+                    }
+                    return total
+                }
+                let diskBytes = sumPartSize()
+                if diskBytes > rec.receivedBytes {
+                    rec.receivedBytes = diskBytes
+                    if rec.totalBytes > 0 {
+                        rec.progress = max(rec.progress, min(0.95, Double(diskBytes) / Double(rec.totalBytes)))
+                    }
+                    dirty = true
                 }
             }
             if rec.status == "downloading" {
@@ -3063,11 +3131,69 @@ final class StorageManager: NSObject, URLSessionDownloadDelegate {
         return Array(offlineRecords.values).sorted { $0.createdAt > $1.createdAt }
     }
 
-    private func makeDownloadRequest(_ url: URL) -> URLRequest {
+    static func parseContentRange(_ header: String?, expectedStart: Int64, contentLength: Int64) -> Int64? {
+        guard let raw = header?.trimmingCharacters(in: .whitespacesAndNewlines),
+              raw.lowercased().hasPrefix("bytes ") else {
+            return nil
+        }
+        let body = raw.dropFirst(6).trimmingCharacters(in: .whitespaces)
+        let slashParts = body.split(separator: "/", maxSplits: 1)
+        guard slashParts.count == 2,
+              let total = Int64(slashParts[1]),
+              total > 0 else {
+            return nil
+        }
+        let dashParts = slashParts[0].split(separator: "-", maxSplits: 1)
+        guard dashParts.count == 2,
+              let start = Int64(dashParts[0]),
+              let end = Int64(dashParts[1]),
+              start == expectedStart,
+              end >= start,
+              total > end else {
+            return nil
+        }
+        if contentLength > 0 && (end - start + 1) != contentLength {
+            return nil
+        }
+        return total
+    }
+
+    static func is416Satisfied(contentRange: String?, existingBytes: Int64) -> Bool {
+        guard existingBytes >= 1024,
+              let raw = contentRange?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() else {
+            return false
+        }
+        let normalized = raw.split(whereSeparator: { $0.isWhitespace }).joined(separator: " ")
+        return normalized == "bytes */\(existingBytes)"
+    }
+
+    static func validPartialBytes(at url: URL) -> Int64 {
+        let fm = FileManager.default
+        guard fm.fileExists(atPath: url.path),
+              let attrs = try? fm.attributesOfItem(atPath: url.path),
+              let size = attrs[.size] as? Int64,
+              size > 0 else {
+            return 0
+        }
+        if let handle = try? FileHandle(forReadingFrom: url) {
+            let head = (try? handle.read(upToCount: 512)) ?? Data()
+            try? handle.close()
+            if StoragePathHelper.isTextOrHtmlHeader(head) {
+                try? fm.removeItem(at: url)
+                return 0
+            }
+        }
+        return size
+    }
+
+    private func makeDownloadRequest(_ url: URL, rangeStart: Int64 = 0) -> URLRequest {
         var req = URLRequest(url: url)
         req.setValue("https://ft.nuaa.edu.cn/", forHTTPHeaderField: "Referer")
         if let cookie = CookieStore.shared.header(for: url) {
             req.setValue(cookie, forHTTPHeaderField: "Cookie")
+        }
+        if rangeStart > 0 {
+            req.setValue("bytes=\(rangeStart)-", forHTTPHeaderField: "Range")
         }
         return req
     }
@@ -3078,7 +3204,18 @@ final class StorageManager: NSObject, URLSessionDownloadDelegate {
         generation: UInt64
     ) -> OfflineJobContext? {
         guard let pUrlStr = record.primaryUrl, !pUrlStr.isEmpty else { return nil }
-        let odirs = offlineDirs(for: userId)
+        let baseDirs = offlineDirs(for: userId)
+        let odirs: (root: URL, videos: URL, tmp: URL, index: URL)
+        if let recDir = record.storageDir, !recDir.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            let videosURL = URL(fileURLWithPath: recDir, isDirectory: true)
+            let rootURL = videosURL.deletingLastPathComponent()
+            let tmpURL = rootURL.appendingPathComponent("tmp", isDirectory: true)
+            try? FileManager.default.createDirectory(at: videosURL, withIntermediateDirectories: true)
+            try? FileManager.default.createDirectory(at: tmpURL, withIntermediateDirectories: true)
+            odirs = (rootURL, videosURL, tmpURL, baseDirs.index)
+        } else {
+            odirs = baseDirs
+        }
         let baseToken = Self.sanitizeToken(record.courId)
         let viewMode = record.viewMode ?? "ppt"
         let quality = record.quality ?? "original"
@@ -3122,19 +3259,51 @@ final class StorageManager: NSObject, URLSessionDownloadDelegate {
         return ctx
     }
 
-    private func enqueueTaskLocked(ctx: OfflineJobContext, role: String, urlStr: String?, savedResume: [String: Data]) -> URLSessionDownloadTask? {
-        let task: URLSessionDownloadTask
-        let diskResumeURL = ctx.resumeURL(for: role)
-        if let rData = savedResume[role] ?? (try? Data(contentsOf: diskResumeURL)), !rData.isEmpty {
-            try? FileManager.default.removeItem(at: diskResumeURL)
-            task = downloadSession.downloadTask(withResumeData: rData)
-        } else if let s = urlStr, let u = URL(string: s), Self.isAllowedNuaaURL(u) {
-            task = downloadSession.downloadTask(with: makeDownloadRequest(u))
+    private func partURL(for ctx: OfflineJobContext, role: String) -> URL? {
+        if role == "secondary" { return ctx.secondaryTemp }
+        if role == "audio" { return ctx.audioTemp }
+        return ctx.primaryTemp
+    }
+
+    private func setRoleBytes(ctx: OfflineJobContext, role: String, received: Int64, expected: Int64? = nil) {
+        if role == "primary" {
+            ctx.primaryBytes = received
+            if let expected = expected { ctx.primaryTotal = max(0, expected) }
+        } else if role == "secondary" {
+            ctx.secondaryBytes = received
+            if let expected = expected { ctx.secondaryTotal = max(0, expected) }
         } else {
+            ctx.audioBytes = received
+            if let expected = expected { ctx.audioTotal = max(0, expected) }
+        }
+    }
+
+    private func setRoleDone(ctx: OfflineJobContext, role: String, done: Bool) {
+        if role == "primary" { ctx.primaryDone = done }
+        else if role == "secondary" { ctx.secondaryDone = done }
+        else if role == "audio" { ctx.audioDone = done }
+    }
+
+    private func enqueueTaskLocked(ctx: OfflineJobContext, role: String, urlStr: String?) -> URLSessionDataTask? {
+        guard let s = urlStr,
+              let u = URL(string: s),
+              Self.isAllowedNuaaURL(u),
+              let part = partURL(for: ctx, role: role) else {
             return nil
         }
+        let existingOffset = Self.validPartialBytes(at: part)
+        setRoleBytes(ctx: ctx, role: role, received: existingOffset)
+        let req = makeDownloadRequest(u, rangeStart: existingOffset)
+        let task = downloadSession.dataTask(with: req)
         activeTasks[task.taskIdentifier] = OfflineJob(courId: ctx.courId, role: role, generation: ctx.generation)
         taskMap[task.taskIdentifier] = task
+        taskStates[task.taskIdentifier] = StreamTaskState(
+            courId: ctx.courId,
+            role: role,
+            generation: ctx.generation,
+            partURL: part,
+            existingOffset: existingOffset
+        )
         return task
     }
 
@@ -3186,8 +3355,8 @@ final class StorageManager: NSObject, URLSessionDownloadDelegate {
             audioURL = aURL
         }
 
-        var toCancel: [URLSessionDownloadTask] = []
-        var toStart: [URLSessionDownloadTask] = []
+        var toCancel: [(task: URLSessionDataTask, state: StreamTaskState?)] = []
+        var toStart: [URLSessionDataTask] = []
 
         ioLock.lock()
         if let errRes = checkAccountLock(expUid, expectedSessionId, actionLabel: "开始下载") {
@@ -3203,7 +3372,12 @@ final class StorageManager: NSObject, URLSessionDownloadDelegate {
         let oldIds = activeTasks.compactMap { id, job in job.courId == courId ? id : nil }
         for id in oldIds {
             activeTasks.removeValue(forKey: id)
-            if let oldTask = taskMap.removeValue(forKey: id) { toCancel.append(oldTask) }
+            let state = taskStates.removeValue(forKey: id)
+            if let oldTask = taskMap.removeValue(forKey: id) {
+                toCancel.append((oldTask, state))
+            } else {
+                state?.closeFile()
+            }
         }
         if let oldCtx = jobContexts.removeValue(forKey: courId) {
             oldCtx.isCancelled = true
@@ -3275,16 +3449,16 @@ final class StorageManager: NSObject, URLSessionDownloadDelegate {
 
         let isPrimaryHls = primaryURL.path.lowercased().hasSuffix(".m3u8")
         if !isPrimaryHls {
-            if let t = enqueueTaskLocked(ctx: ctx, role: "primary", urlStr: ctx.primaryUrlStr, savedResume: [:]) {
+            if let t = enqueueTaskLocked(ctx: ctx, role: "primary", urlStr: ctx.primaryUrlStr) {
                 toStart.append(t)
             }
             if ctx.needSecondary, let sUrl = ctx.secondaryUrlStr, !sUrl.lowercased().contains(".m3u8") {
-                if let t = enqueueTaskLocked(ctx: ctx, role: "secondary", urlStr: sUrl, savedResume: [:]) {
+                if let t = enqueueTaskLocked(ctx: ctx, role: "secondary", urlStr: sUrl) {
                     toStart.append(t)
                 }
             }
             if ctx.needAudio, let aUrl = ctx.audioUrlStr, !aUrl.lowercased().contains(".m3u8") {
-                if let t = enqueueTaskLocked(ctx: ctx, role: "audio", urlStr: aUrl, savedResume: [:]) {
+                if let t = enqueueTaskLocked(ctx: ctx, role: "audio", urlStr: aUrl) {
                     toStart.append(t)
                 }
             }
@@ -3292,7 +3466,10 @@ final class StorageManager: NSObject, URLSessionDownloadDelegate {
         saveOfflineIndexLocked(for: uid)
         ioLock.unlock()
 
-        for t in toCancel { t.cancel() }
+        for item in toCancel {
+            item.task.cancel()
+            item.state?.closeFile()
+        }
         if isPrimaryHls {
             processQueue.async { [weak self] in
                 self?.runHlsDownloadAndFinalize(ctx)
@@ -3308,7 +3485,7 @@ final class StorageManager: NSObject, URLSessionDownloadDelegate {
     }
 
     func pauseOffline(courId: String, expectedUserId: String? = nil, expectedSessionId: String? = nil) -> StorageApiResult {
-        var tasksToCancel: [(role: String, task: URLSessionDownloadTask, resumeURL: URL, generation: UInt64)] = []
+        var tasksToCancel: [(task: URLSessionDataTask, state: StreamTaskState?)] = []
         var updatedRecord: OfflineRecordModel?
 
         ioLock.lock()
@@ -3331,59 +3508,102 @@ final class StorageManager: NSObject, URLSessionDownloadDelegate {
 
         let matchingIds = activeTasks.compactMap { id, job in job.courId == courId ? id : nil }
         for id in matchingIds {
-            if let job = activeTasks.removeValue(forKey: id),
-               let task = taskMap.removeValue(forKey: id) {
-                let rURL = ctx?.resumeURL(for: job.role)
-                    ?? offlineDirs(for: uid).tmp.appendingPathComponent("\(Self.sanitizeToken(courId))_\(job.role).resume")
-                pendingResumeWrites[rURL] = job.generation
-                tasksToCancel.append((job.role, task, rURL, job.generation))
+            activeTasks.removeValue(forKey: id)
+            let state = taskStates.removeValue(forKey: id)
+            if let task = taskMap.removeValue(forKey: id) {
+                tasksToCancel.append((task, state))
+            } else {
+                state?.closeFile()
             }
         }
         saveOfflineIndexLocked(for: uid)
         ioLock.unlock()
 
         for item in tasksToCancel {
-            item.task.cancel { [weak self] data in
-                self?.saveResumeData(data, to: item.resumeURL, generation: item.generation, userId: uid, courId: courId, role: item.role)
-            }
+            item.task.cancel()
+            item.state?.closeFile()
         }
         let recObj = updatedRecord.flatMap { try? JSONSerialization.jsonObject(with: JSONEncoder().encode($0)) } ?? [:]
         return StorageApiResult(ok: true, statusCode: 200, errorCode: nil, errorMessage: nil, body: ["record": recObj])
     }
 
-    func resumeOffline(courId: String, expectedUserId: String? = nil, expectedSessionId: String? = nil) -> StorageApiResult {
-        var tasksToStart: [URLSessionDownloadTask] = []
+    private func resumeOrRetry(
+        courId: String,
+        allowedStatuses: Set<String>,
+        primaryUrl: String?,
+        secondaryUrl: String?,
+        audioUrl: String?,
+        expectedUserId: String?,
+        expectedSessionId: String?,
+        actionLabel: String
+    ) -> StorageApiResult {
+        var tasksToStart: [URLSessionDataTask] = []
         var updatedRecord: OfflineRecordModel?
         var runHls = false
         var shouldFinalizeNow = false
         var activeCtx: OfflineJobContext?
 
         ioLock.lock()
-        if let errRes = checkAccountLock(expectedUserId, expectedSessionId, actionLabel: "恢复下载") {
+        if let errRes = checkAccountLock(expectedUserId, expectedSessionId, actionLabel: actionLabel) {
             ioLock.unlock()
             return errRes
         }
         let uid = activeUserId!
-        guard var rec = offlineRecords[courId], rec.status == "paused" else {
+        guard var rec = offlineRecords[courId], allowedStatuses.contains(rec.status) else {
             ioLock.unlock()
-            return StorageApiResult(ok: false, statusCode: 404, errorCode: "not_paused", errorMessage: "没有可恢复的暂停任务", body: [:])
+            if allowedStatuses == ["paused"] {
+                return StorageApiResult(ok: false, statusCode: 404, errorCode: "not_paused", errorMessage: "没有可恢复的暂停任务", body: [:])
+            }
+            return StorageApiResult(ok: false, statusCode: 404, errorCode: "not_found", errorMessage: "未找到可重试的离线任务", body: [:])
         }
 
-        // Changing paused -> downloading under ioLock admits only one resume.
+        // Apply optional refreshed signed URLs when valid
+        let applyOverride: (String?, String?) -> String? = { overrideStr, existing in
+            if let s = overrideStr?.trimmingCharacters(in: .whitespacesAndNewlines),
+               !s.isEmpty,
+               let u = URL(string: s),
+               Self.isAllowedNuaaURL(u) {
+                return u.absoluteString
+            }
+            return existing
+        }
+        let cleanCorruptParts = (rec.stage == "缓存异常")
+        if cleanCorruptParts {
+            let odirs = offlineDirs(for: uid)
+            let tok = Self.sanitizeToken(courId)
+            for name in [
+                rec.primaryPartName ?? "\(tok)_primary.part",
+                rec.secondaryPartName ?? "\(tok)_secondary.part",
+                rec.audioPartName ?? "\(tok)_audio.part",
+            ] {
+                try? FileManager.default.removeItem(at: odirs.tmp.appendingPathComponent(name))
+            }
+            rec.primaryDone = false
+            rec.secondaryDone = false
+            rec.audioDone = false
+            rec.receivedBytes = 0
+            rec.progress = 0
+            jobContexts.removeValue(forKey: courId)
+        }
+        rec.primaryUrl = applyOverride(primaryUrl, rec.primaryUrl)
+        rec.secondaryUrl = applyOverride(secondaryUrl, rec.secondaryUrl)
+        rec.audioUrl = applyOverride(audioUrl, rec.audioUrl)
+
         invalidateResumeWritesLocked(userId: uid, courId: courId)
+        resumeDataMap.removeValue(forKey: courId)
         jobGenerationCounter += 1
         let gen = jobGenerationCounter
         let ctx: OfflineJobContext
-        if let existing = jobContexts[courId], !existing.isCancelled {
+        if let existing = jobContexts[courId], !existing.isCancelled, !cleanCorruptParts {
             ctx = OfflineJobContext(
                 courId: existing.courId,
                 ownerUserId: uid,
                 generation: gen,
                 viewMode: existing.viewMode,
                 quality: existing.quality,
-                primaryUrlStr: existing.primaryUrlStr,
-                secondaryUrlStr: existing.secondaryUrlStr,
-                audioUrlStr: existing.audioUrlStr,
+                primaryUrlStr: rec.primaryUrl ?? existing.primaryUrlStr,
+                secondaryUrlStr: rec.secondaryUrl ?? existing.secondaryUrlStr,
+                audioUrlStr: rec.audioUrl ?? existing.audioUrlStr,
                 primaryTemp: existing.primaryTemp,
                 primaryDest: existing.primaryDest,
                 secondaryDest: existing.secondaryDest,
@@ -3422,9 +3642,7 @@ final class StorageManager: NSObject, URLSessionDownloadDelegate {
         ctx.smoothedSpeed = 0
         jobContexts[courId] = ctx
 
-        let savedResume = resumeDataMap.removeValue(forKey: courId) ?? [:]
         if ctx.allDownloadsFinished {
-            // Complete parts bypass URLSession and proceed directly to validation.
             shouldFinalizeNow = true
             activeCtx = ctx
             rec.status = "downloading"
@@ -3445,21 +3663,21 @@ final class StorageManager: NSObject, URLSessionDownloadDelegate {
         } else {
             var missingEnqueue = false
             if ctx.needPrimary && !ctx.primaryDone {
-                if let t = enqueueTaskLocked(ctx: ctx, role: "primary", urlStr: ctx.primaryUrlStr, savedResume: savedResume) {
+                if let t = enqueueTaskLocked(ctx: ctx, role: "primary", urlStr: ctx.primaryUrlStr) {
                     tasksToStart.append(t)
                 } else {
                     missingEnqueue = true
                 }
             }
             if !missingEnqueue && ctx.needSecondary && !ctx.secondaryDone {
-                if let t = enqueueTaskLocked(ctx: ctx, role: "secondary", urlStr: ctx.secondaryUrlStr, savedResume: savedResume) {
+                if let t = enqueueTaskLocked(ctx: ctx, role: "secondary", urlStr: ctx.secondaryUrlStr) {
                     tasksToStart.append(t)
                 } else {
                     missingEnqueue = true
                 }
             }
             if !missingEnqueue && ctx.needAudio && !ctx.audioDone {
-                if let t = enqueueTaskLocked(ctx: ctx, role: "audio", urlStr: ctx.audioUrlStr, savedResume: savedResume) {
+                if let t = enqueueTaskLocked(ctx: ctx, role: "audio", urlStr: ctx.audioUrlStr) {
                     tasksToStart.append(t)
                 } else {
                     missingEnqueue = true
@@ -3469,6 +3687,7 @@ final class StorageManager: NSObject, URLSessionDownloadDelegate {
                 for t in tasksToStart {
                     activeTasks.removeValue(forKey: t.taskIdentifier)
                     taskMap.removeValue(forKey: t.taskIdentifier)
+                    taskStates.removeValue(forKey: t.taskIdentifier)?.closeFile()
                     t.cancel()
                 }
                 jobContexts.removeValue(forKey: courId)
@@ -3481,6 +3700,7 @@ final class StorageManager: NSObject, URLSessionDownloadDelegate {
                 ioLock.unlock()
                 return StorageApiResult(ok: false, statusCode: 409, errorCode: "cannot_resume", errorMessage: rec.error, body: [:])
             }
+            rec.receivedBytes = max(rec.receivedBytes, ctx.totalReceived)
             rec.status = "downloading"
             rec.stage = "下载中"
             rec.speedBytesPerSec = 0
@@ -3506,7 +3726,34 @@ final class StorageManager: NSObject, URLSessionDownloadDelegate {
         return StorageApiResult(ok: true, statusCode: 200, errorCode: nil, errorMessage: nil, body: ["record": recObj])
     }
 
-    func retryOffline(courId: String, expectedUserId: String? = nil, expectedSessionId: String? = nil) -> StorageApiResult {
+    func resumeOffline(
+        courId: String,
+        primaryUrl: String? = nil,
+        secondaryUrl: String? = nil,
+        audioUrl: String? = nil,
+        expectedUserId: String? = nil,
+        expectedSessionId: String? = nil
+    ) -> StorageApiResult {
+        return resumeOrRetry(
+            courId: courId,
+            allowedStatuses: ["paused"],
+            primaryUrl: primaryUrl,
+            secondaryUrl: secondaryUrl,
+            audioUrl: audioUrl,
+            expectedUserId: expectedUserId,
+            expectedSessionId: expectedSessionId,
+            actionLabel: "恢复下载"
+        )
+    }
+
+    func retryOffline(
+        courId: String,
+        primaryUrl: String? = nil,
+        secondaryUrl: String? = nil,
+        audioUrl: String? = nil,
+        expectedUserId: String? = nil,
+        expectedSessionId: String? = nil
+    ) -> StorageApiResult {
         ioLock.lock()
         if let errRes = checkAccountLock(expectedUserId, expectedSessionId, actionLabel: "重试下载") {
             ioLock.unlock()
@@ -3517,7 +3764,9 @@ final class StorageManager: NSObject, URLSessionDownloadDelegate {
             ioLock.unlock()
             return StorageApiResult(ok: false, statusCode: 404, errorCode: "not_found", errorMessage: "未找到该离线任务", body: [:])
         }
-        guard let pUrl = rec.primaryUrl, !pUrl.isEmpty else {
+        let status = rec.status
+        let effPrimary = (primaryUrl?.isEmpty == false ? primaryUrl : nil) ?? rec.primaryUrl
+        guard let pUrl = effPrimary, !pUrl.isEmpty else {
             ioLock.unlock()
             return StorageApiResult(ok: false, statusCode: 409, errorCode: "missing_url", errorMessage: "缺少原始下载地址，请从课程页面重新下载", body: [:])
         }
@@ -3531,16 +3780,33 @@ final class StorageManager: NSObject, URLSessionDownloadDelegate {
             "viewMode": rec.viewMode ?? "ppt",
             "quality": rec.quality ?? "original",
         ]
-        if let s = rec.secondaryUrl, !s.isEmpty { payload["secondaryUrl"] = s }
-        if let a = rec.audioUrl, !a.isEmpty { payload["teacherAudioUrl"] = a }
+        if let s = (secondaryUrl?.isEmpty == false ? secondaryUrl : nil) ?? rec.secondaryUrl, !s.isEmpty {
+            payload["secondaryUrl"] = s
+        }
+        if let a = (audioUrl?.isEmpty == false ? audioUrl : nil) ?? rec.audioUrl, !a.isEmpty {
+            payload["teacherAudioUrl"] = a
+        }
         if let b = rec.courBeginTime, !b.isEmpty { payload["courBeginTime"] = b }
         if let d = rec.durationSec { payload["durationSec"] = d }
         ioLock.unlock()
+
+        if status == "error" || status == "paused" {
+            return resumeOrRetry(
+                courId: courId,
+                allowedStatuses: ["error", "paused"],
+                primaryUrl: primaryUrl,
+                secondaryUrl: secondaryUrl,
+                audioUrl: audioUrl,
+                expectedUserId: uid,
+                expectedSessionId: expectedSessionId,
+                actionLabel: "重试下载"
+            )
+        }
         return startOfflineDownload(payload: payload, expectedUserId: uid, expectedSessionId: expectedSessionId)
     }
 
     func deleteOffline(courId: String, expectedUserId: String? = nil, expectedSessionId: String? = nil) -> StorageApiResult {
-        var toCancel: [URLSessionDownloadTask] = []
+        var toCancel: [(task: URLSessionDataTask, state: StreamTaskState?)] = []
         var tempFiles: [URL] = []
 
         ioLock.lock()
@@ -3555,8 +3821,11 @@ final class StorageManager: NSObject, URLSessionDownloadDelegate {
         let matchingIds = activeTasks.compactMap { id, job in job.courId == courId ? id : nil }
         for id in matchingIds {
             activeTasks.removeValue(forKey: id)
+            let state = taskStates.removeValue(forKey: id)
             if let task = taskMap.removeValue(forKey: id) {
-                toCancel.append(task)
+                toCancel.append((task, state))
+            } else {
+                state?.closeFile()
             }
         }
         resumeDataMap.removeValue(forKey: courId)
@@ -3606,7 +3875,10 @@ final class StorageManager: NSObject, URLSessionDownloadDelegate {
         for u in Set(tempFiles) { try? FileManager.default.removeItem(at: u) }
         ioLock.unlock()
 
-        for t in toCancel { t.cancel() }
+        for item in toCancel {
+            item.task.cancel()
+            item.state?.closeFile()
+        }
         return StorageApiResult(ok: true, statusCode: 200, errorCode: nil, errorMessage: nil, body: ["ok": true])
     }
 
@@ -3753,36 +4025,172 @@ final class StorageManager: NSObject, URLSessionDownloadDelegate {
         return VideoValidationResult(valid: true, durationSec: durationSec, resolution: "\(w)×\(h)", label: label, hasAudio: hasAudio, error: nil)
     }
 
-    // URLSessionDownloadDelegate
-    func urlSession(_ session: URLSession, downloadTask: URLSessionDownloadTask, didWriteData bytesWritten: Int64, totalBytesWritten: Int64, totalBytesExpectedToWrite: Int64) {
-        ioLock.lock()
-        guard let job = activeTasks[downloadTask.taskIdentifier],
-              let ctx = jobContexts[job.courId],
-              ctx.generation == job.generation,
-              !ctx.isPaused && !ctx.isCancelled,
-              var rec = offlineRecords[job.courId] else {
-            ioLock.unlock()
+    // URLSessionDataDelegate (True HTTP Range .part streaming for breakpoint resume)
+    func urlSession(_ session: URLSession, task: URLSessionTask, willPerformHTTPRedirection response: HTTPURLResponse, newRequest request: URLRequest, completionHandler: @escaping (URLRequest?) -> Void) {
+        guard let redirectURL = request.url else {
+            completionHandler(nil)
             return
         }
-        if let httpErr = Self.validateDownloadHTTPResponse(downloadTask.response) {
+        let lower = redirectURL.absoluteString.lowercased()
+        if lower.contains("authserver") || lower.contains("/login") || !Self.isAllowedNuaaURL(redirectURL) {
+            completionHandler(nil)
+            return
+        }
+        var mutable = request
+        mutable.setValue("https://ft.nuaa.edu.cn/", forHTTPHeaderField: "Referer")
+        if let origRange = task.originalRequest?.value(forHTTPHeaderField: "Range") {
+            mutable.setValue(origRange, forHTTPHeaderField: "Range")
+        }
+        if let cookie = CookieStore.shared.header(for: redirectURL) {
+            mutable.setValue(cookie, forHTTPHeaderField: "Cookie")
+        }
+        completionHandler(mutable)
+    }
+
+    func urlSession(_ session: URLSession, dataTask: URLSessionDataTask, didReceive response: URLResponse, completionHandler: @escaping (URLSession.ResponseDisposition) -> Void) {
+        ioLock.lock()
+        guard let job = activeTasks[dataTask.taskIdentifier],
+              let state = taskStates[dataTask.taskIdentifier],
+              let ctx = jobContexts[job.courId],
+              ctx.generation == job.generation,
+              isCurrentJobLocked(ctx),
+              var rec = offlineRecords[job.courId] else {
+            ioLock.unlock()
+            completionHandler(.cancel)
+            return
+        }
+        guard let http = response as? HTTPURLResponse else {
+            ioLock.unlock()
+            completionHandler(.cancel)
+            failJob(ctx, message: "未收到有效的 HTTP 响应")
+            return
+        }
+        if http.statusCode == 416 {
+            let contentRange = http.value(forHTTPHeaderField: "Content-Range")
+            if Self.is416Satisfied(contentRange: contentRange, existingBytes: state.existingOffset),
+               Self.validateDownloadedRawFile(state.partURL, expectedBytes: -1) == nil {
+                state.alreadyCompleteFrom416 = true
+                setRoleBytes(ctx: ctx, role: job.role, received: state.existingOffset, expected: state.existingOffset)
+                setRoleDone(ctx: ctx, role: job.role, done: true)
+                rec.receivedBytes = ctx.totalReceived
+                rec.totalBytes = max(rec.totalBytes, ctx.totalExpected)
+                rec.primaryDone = ctx.primaryDone
+                rec.secondaryDone = ctx.secondaryDone
+                rec.audioDone = ctx.audioDone
+                offlineRecords[job.courId] = rec
+                saveOfflineIndexLocked(for: ctx.ownerUserId)
+                let ready = ctx.allDownloadsFinished
+                ioLock.unlock()
+                completionHandler(.cancel)
+                if ready {
+                    processQueue.async { [weak self] in
+                        self?.finalizeOfflineJob(ctx)
+                    }
+                }
+                return
+            }
+            try? FileManager.default.removeItem(at: state.partURL)
+            ioLock.unlock()
+            completionHandler(.cancel)
+            failJob(ctx, message: "现有临时缓存无效，请重试")
+            return
+        }
+        if let httpErr = Self.validateDownloadHTTPResponse(response) {
             ctx.hadInvalidResponseError = httpErr
             ioLock.unlock()
+            completionHandler(.cancel)
             failJob(ctx, message: httpErr)
             return
         }
 
-        if job.role == "primary" {
-            ctx.primaryBytes = totalBytesWritten
-            ctx.primaryTotal = max(0, totalBytesExpectedToWrite)
-        } else if job.role == "secondary" {
-            ctx.secondaryBytes = totalBytesWritten
-            ctx.secondaryTotal = max(0, totalBytesExpectedToWrite)
-        } else {
-            ctx.audioBytes = totalBytesWritten
-            ctx.audioTotal = max(0, totalBytesExpectedToWrite)
+        let fm = FileManager.default
+        if http.statusCode == 206 {
+            let contentRange = http.value(forHTTPHeaderField: "Content-Range")
+            let contentLen = max(0, http.expectedContentLength)
+            guard state.existingOffset > 0,
+                  let totalLen = Self.parseContentRange(contentRange, expectedStart: state.existingOffset, contentLength: contentLen) else {
+                ioLock.unlock()
+                completionHandler(.cancel)
+                failJob(ctx, message: "续传范围与本地缓存不一致，请重试")
+                return
+            }
+            do {
+                let actualSize = ((try? fm.attributesOfItem(atPath: state.partURL.path)[.size]) as? Int64) ?? -1
+                if actualSize < state.existingOffset {
+                    throw NSError(domain: "FeitianOffline", code: 206, userInfo: [NSLocalizedDescriptionKey: "本地断点文件已被外部修改"])
+                }
+                let fh = try FileHandle(forUpdating: state.partURL)
+                if actualSize > state.existingOffset {
+                    try fh.truncate(atOffset: UInt64(state.existingOffset))
+                }
+                try fh.seekToEnd()
+                state.fileHandle = fh
+                state.writtenBytes = state.existingOffset
+                state.expectedTotalBytes = totalLen
+                setRoleBytes(ctx: ctx, role: job.role, received: state.existingOffset, expected: totalLen)
+                rec.receivedBytes = ctx.totalReceived
+                rec.totalBytes = ctx.totalExpected
+                rec.stage = "下载中"
+                offlineRecords[job.courId] = rec
+                ioLock.unlock()
+                completionHandler(.allow)
+                return
+            } catch {
+                ioLock.unlock()
+                completionHandler(.cancel)
+                failJob(ctx, message: "打开续传缓存文件失败：\(error.localizedDescription)")
+                return
+            }
         }
+
+        // HTTP 200: start fresh from byte 0
+        try? fm.createDirectory(at: state.partURL.deletingLastPathComponent(), withIntermediateDirectories: true)
+        fm.createFile(atPath: state.partURL.path, contents: nil)
+        do {
+            let fh = try FileHandle(forWritingTo: state.partURL)
+            state.existingOffset = 0
+            state.writtenBytes = 0
+            state.expectedTotalBytes = max(0, http.expectedContentLength)
+            state.fileHandle = fh
+            setRoleBytes(ctx: ctx, role: job.role, received: 0, expected: state.expectedTotalBytes)
+            rec.receivedBytes = ctx.totalReceived
+            rec.totalBytes = ctx.totalExpected
+            rec.stage = "下载中"
+            offlineRecords[job.courId] = rec
+            ioLock.unlock()
+            completionHandler(.allow)
+        } catch {
+            ioLock.unlock()
+            completionHandler(.cancel)
+            failJob(ctx, message: "创建临时缓存文件失败：\(error.localizedDescription)")
+        }
+    }
+
+    func urlSession(_ session: URLSession, dataTask: URLSessionDataTask, didReceive data: Data) {
+        ioLock.lock()
+        guard let job = activeTasks[dataTask.taskIdentifier],
+              let state = taskStates[dataTask.taskIdentifier],
+              let ctx = jobContexts[job.courId],
+              ctx.generation == job.generation,
+              isCurrentJobLocked(ctx),
+              var rec = offlineRecords[job.courId],
+              let fh = state.fileHandle else {
+            ioLock.unlock()
+            return
+        }
+        do {
+            try fh.write(contentsOf: data)
+        } catch {
+            state.closeFile()
+            ioLock.unlock()
+            dataTask.cancel()
+            failJob(ctx, message: "写入缓存文件失败：\(error.localizedDescription)")
+            return
+        }
+        state.writtenBytes += Int64(data.count)
+        setRoleBytes(ctx: ctx, role: job.role, received: state.writtenBytes)
         rec.receivedBytes = ctx.totalReceived
-        rec.totalBytes = ctx.totalExpected
+        rec.totalBytes = max(rec.totalBytes, ctx.totalExpected)
         rec.stage = "下载中"
         let now = CFAbsoluteTimeGetCurrent()
         let dt = now - ctx.lastSpeedSampleTime
@@ -3798,62 +4206,80 @@ final class StorageManager: NSObject, URLSessionDownloadDelegate {
         let scaled = ctx.quality == "original" ? rawProg * 0.90 : rawProg * 0.65
         rec.progress = max(rec.progress, min(0.99, scaled))
         offlineRecords[job.courId] = rec
+        if now - state.lastPersistTime >= 2.0 {
+            state.lastPersistTime = now
+            saveOfflineIndexLocked(for: ctx.ownerUserId)
+        }
         ioLock.unlock()
     }
 
-    func urlSession(_ session: URLSession, downloadTask: URLSessionDownloadTask, didFinishDownloadingTo location: URL) {
+    func urlSession(_ session: URLSession, task: URLSessionTask, didCompleteWithError error: Error?) {
         ioLock.lock()
-        taskMap.removeValue(forKey: downloadTask.taskIdentifier)
-        guard let job = activeTasks.removeValue(forKey: downloadTask.taskIdentifier),
+        taskMap.removeValue(forKey: task.taskIdentifier)
+        let state = taskStates.removeValue(forKey: task.taskIdentifier)
+        let job = activeTasks.removeValue(forKey: task.taskIdentifier)
+        state?.closeFile()
+
+        guard let job = job,
+              let state = state,
               let ctx = jobContexts[job.courId],
-              ctx.generation == job.generation,
-              !ctx.isPaused && !ctx.isCancelled else {
+              ctx.generation == job.generation else {
             ioLock.unlock()
             return
         }
-        let tempDest: URL
-        let expectedLen: Int64
-        if job.role == "primary" {
-            tempDest = ctx.primaryTemp
-            expectedLen = ctx.primaryTotal
-        } else if job.role == "secondary", let st = ctx.secondaryTemp {
-            tempDest = st
-            expectedLen = ctx.secondaryTotal
-        } else if job.role == "audio", let at = ctx.audioTemp {
-            tempDest = at
-            expectedLen = ctx.audioTotal
-        } else {
+        if state.alreadyCompleteFrom416 {
             ioLock.unlock()
             return
         }
-        // Validate URLSession's temporary file first. Publish a .part only while
-        // this generation is still current, even after A -> B -> A.
+        if let error = error {
+            let isCancelled = (error as NSError).code == NSURLErrorCancelled
+            if isCancelled || ctx.isPaused || ctx.isCancelled {
+                ioLock.unlock()
+                return
+            }
+            if activeUserId == ctx.ownerUserId, var rec = offlineRecords[ctx.courId] {
+                rec.receivedBytes = max(rec.receivedBytes, ctx.totalReceived)
+                rec.totalBytes = max(rec.totalBytes, ctx.totalExpected)
+                offlineRecords[ctx.courId] = rec
+                saveOfflineIndexLocked(for: ctx.ownerUserId)
+            }
+            ioLock.unlock()
+            failJob(ctx, message: error.localizedDescription)
+            return
+        }
+        guard isCurrentJobLocked(ctx) else {
+            ioLock.unlock()
+            return
+        }
         ioLock.unlock()
-        if let error = Self.validateDownloadHTTPResponse(downloadTask.response)
-            ?? Self.validateDownloadedRawFile(location, expectedBytes: expectedLen) {
-            failJob(ctx, message: error)
+
+        if let validationErr = Self.validateDownloadedRawFile(state.partURL, expectedBytes: state.expectedTotalBytes) {
+            if let handle = try? FileHandle(forReadingFrom: state.partURL) {
+                let head = (try? handle.read(upToCount: 512)) ?? Data()
+                try? handle.close()
+                if StoragePathHelper.isTextOrHtmlHeader(head) {
+                    try? FileManager.default.removeItem(at: state.partURL)
+                }
+            }
+            failJob(ctx, message: validationErr)
             return
         }
 
         ioLock.lock()
-        guard isCurrentJobLocked(ctx) else { ioLock.unlock(); return }
-        guard moveReplace(from: location, to: tempDest) else {
+        guard isCurrentJobLocked(ctx) else {
             ioLock.unlock()
-            failJob(ctx, message: "保存临时视频失败")
             return
         }
-        if job.role == "primary" { ctx.primaryDone = true }
-        else if job.role == "secondary" { ctx.secondaryDone = true }
-        else if job.role == "audio" { ctx.audioDone = true }
-
+        setRoleDone(ctx: ctx, role: job.role, done: true)
         if activeUserId == ctx.ownerUserId, var rec = offlineRecords[ctx.courId] {
             rec.primaryDone = ctx.primaryDone
             rec.secondaryDone = ctx.secondaryDone
             rec.audioDone = ctx.audioDone
+            rec.receivedBytes = max(rec.receivedBytes, ctx.totalReceived)
+            rec.totalBytes = max(rec.totalBytes, ctx.totalExpected)
             offlineRecords[ctx.courId] = rec
             saveOfflineIndexLocked(for: ctx.ownerUserId)
         }
-
         let ready = ctx.allDownloadsFinished
         ioLock.unlock()
 
@@ -3862,20 +4288,6 @@ final class StorageManager: NSObject, URLSessionDownloadDelegate {
                 self?.finalizeOfflineJob(ctx)
             }
         }
-    }
-
-    func urlSession(_ session: URLSession, task: URLSessionTask, didCompleteWithError error: Error?) {
-        guard let error = error else { return }
-        let isCancelled = (error as NSError).code == NSURLErrorCancelled
-        ioLock.lock()
-        taskMap.removeValue(forKey: task.taskIdentifier)
-        guard let job = activeTasks.removeValue(forKey: task.taskIdentifier), !isCancelled,
-              let ctx = jobContexts[job.courId], ctx.generation == job.generation else {
-            ioLock.unlock()
-            return
-        }
-        ioLock.unlock()
-        failJob(ctx, message: error.localizedDescription)
     }
 
     private func isCurrentJobLocked(_ ctx: OfflineJobContext) -> Bool {
@@ -3890,7 +4302,7 @@ final class StorageManager: NSObject, URLSessionDownloadDelegate {
     }
 
     private func failJob(_ ctx: OfflineJobContext, message: String) {
-        var toCancel: [URLSessionDownloadTask] = []
+        var toCancel: [(task: URLSessionDataTask, state: StreamTaskState?)] = []
         ioLock.lock()
         guard isCurrentJobLocked(ctx), var rec = offlineRecords[ctx.courId] else {
             ioLock.unlock()
@@ -3900,9 +4312,16 @@ final class StorageManager: NSObject, URLSessionDownloadDelegate {
         let matchingIds = activeTasks.compactMap { id, job in job.courId == ctx.courId && job.generation == ctx.generation ? id : nil }
         for id in matchingIds {
             activeTasks.removeValue(forKey: id)
-            if let t = taskMap.removeValue(forKey: id) { toCancel.append(t) }
+            let state = taskStates.removeValue(forKey: id)
+            if let t = taskMap.removeValue(forKey: id) {
+                toCancel.append((t, state))
+            } else {
+                state?.closeFile()
+            }
         }
         jobContexts.removeValue(forKey: ctx.courId)
+        rec.receivedBytes = max(rec.receivedBytes, ctx.totalReceived)
+        rec.totalBytes = max(rec.totalBytes, ctx.totalExpected)
         rec.status = "error"
         rec.error = message
         rec.stage = "失败"
@@ -3910,7 +4329,10 @@ final class StorageManager: NSObject, URLSessionDownloadDelegate {
         offlineRecords[ctx.courId] = rec
         saveOfflineIndexLocked(for: ctx.ownerUserId)
         ioLock.unlock()
-        for t in toCancel { t.cancel() }
+        for item in toCancel {
+            item.task.cancel()
+            item.state?.closeFile()
+        }
         let failedStage = rec.stage ?? "失败"
         appendDiagnosticLog(level: "ERROR", category: "offline-download", message: "failed courId=\(ctx.courId) stage=\(failedStage) reason=\(message)")
     }
@@ -4325,18 +4747,19 @@ final class StorageManager: NSObject, URLSessionDownloadDelegate {
         }
 
         group.enter()
+        var videoDidLeave = false
         videoInput.requestMediaDataWhenReady(on: videoQueue) { [weak self] in
             while videoInput.isReadyForMoreMediaData {
                 if isCancelled() || writer.status == .failed || reader.status == .failed {
                     videoInput.markAsFinished()
-                    group.leave()
+                    if !videoDidLeave { videoDidLeave = true; group.leave() }
                     return
                 }
                 if let sample = videoOutput.copyNextSampleBuffer() {
                     if !videoInput.append(sample) {
                         markCancelled()
                         videoInput.markAsFinished()
-                        group.leave()
+                        if !videoDidLeave { videoDidLeave = true; group.leave() }
                         return
                     }
                     let now = CFAbsoluteTimeGetCurrent()
@@ -4353,7 +4776,7 @@ final class StorageManager: NSObject, URLSessionDownloadDelegate {
                     }
                 } else {
                     videoInput.markAsFinished()
-                    group.leave()
+                    if !videoDidLeave { videoDidLeave = true; group.leave() }
                     return
                 }
             }
@@ -4361,24 +4784,25 @@ final class StorageManager: NSObject, URLSessionDownloadDelegate {
 
         if let aOut = audioOutput, let aIn = audioInput {
             let audioQueue = DispatchQueue(label: "edu.nuaa.feitian.transcode.audio")
+            var audioDidLeave = false
             group.enter()
             aIn.requestMediaDataWhenReady(on: audioQueue) {
                 while aIn.isReadyForMoreMediaData {
                     if isCancelled() || writer.status == .failed || reader.status == .failed {
                         aIn.markAsFinished()
-                        group.leave()
+                        if !audioDidLeave { audioDidLeave = true; group.leave() }
                         return
                     }
                     if let sample = aOut.copyNextSampleBuffer() {
                         if !aIn.append(sample) {
                             markCancelled()
                             aIn.markAsFinished()
-                            group.leave()
+                            if !audioDidLeave { audioDidLeave = true; group.leave() }
                             return
                         }
                     } else {
                         aIn.markAsFinished()
-                        group.leave()
+                        if !audioDidLeave { audioDidLeave = true; group.leave() }
                         return
                     }
                 }

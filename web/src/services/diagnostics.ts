@@ -1,3 +1,5 @@
+import { APP_VERSION } from '../version.ts';
+
 export type DiagLevel = 'info' | 'warn' | 'error';
 
 interface DiagEntry {
@@ -15,7 +17,13 @@ let globalHandlersInstalled = false;
 function readLocalToken(): string {
   if (typeof window === 'undefined') return '';
   const tok = (window as unknown as { __feitianLocalToken?: unknown }).__feitianLocalToken;
-  return typeof tok === 'string' ? tok.trim() : '';
+  if (typeof tok === 'string' && tok.trim()) return tok.trim();
+  try {
+    const nativeToken = window.AndroidNative?.getLocalAuthToken?.();
+    return typeof nativeToken === 'string' ? nativeToken.trim() : '';
+  } catch {
+    return '';
+  }
 }
 
 function escapeRegExp(s: string): string {
@@ -137,7 +145,7 @@ export function buildClientDiagnosticsPayload(extraMeta?: {
   isDemo?: boolean;
   offlineCount?: number;
 }): { clientSummary: string; clientLogs: string } {
-  const lines: string[] = ['前端版本: 1.1'];
+  const lines: string[] = [`前端版本: ${APP_VERSION}`];
   if (typeof navigator !== 'undefined') {
     if (navigator.platform) lines.push(`平台标识: ${navigator.platform}`);
     if (navigator.userAgent) lines.push(`UA: ${redactDiagnosticText(navigator.userAgent)}`);

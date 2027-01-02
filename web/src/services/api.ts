@@ -26,21 +26,34 @@ import { classifyStreamRole, formatLectureTitle, getTermLabel, hashString } from
 
 let cachedMediaHost = 'https://vodserver.nuaa.edu.cn';
 let mediaHostFetched = false;
+let mediaHostPromise: Promise<string> | null = null;
 
 async function ensureMediaHost(): Promise<string> {
   if (mediaHostFetched) return cachedMediaHost;
-  mediaHostFetched = true;
-  try {
-    const raw = await fetchJson<unknown>('/api/v1/config/vodNmediaConfigInfo?keyList[]=TyVodNmedia');
-    const d = unwrapPayload<Record<string, unknown>>(raw);
-    const val = d?.TyVodNmedia ?? (Array.isArray(d) ? (d[0] as Record<string, unknown>)?.value : undefined);
-    if (typeof val === 'string' && val.trim().startsWith('http')) {
-      cachedMediaHost = val.trim().replace(/\/+$/, '');
+  if (mediaHostPromise) return mediaHostPromise;
+  mediaHostPromise = (async () => {
+    let fetchedOk = false;
+    try {
+      const raw = await fetchJson<unknown>('/api/v1/config/vodNmediaConfigInfo?keyList[]=TyVodNmedia');
+      const d = unwrapPayload<Record<string, unknown>>(raw);
+      const val = d?.TyVodNmedia ?? (Array.isArray(d) ? (d[0] as Record<string, unknown>)?.value : undefined);
+      if (typeof val === 'string' && val.trim().startsWith('http')) {
+        cachedMediaHost = val.trim().replace(/\/+$/, '');
+      }
+      fetchedOk = true;
+    } catch {
+      // Keep default https://vodserver.nuaa.edu.cn and retry next time
+    } finally {
+      if (fetchedOk) mediaHostFetched = true;
+      mediaHostPromise = null;
     }
-  } catch {
-    // Keep default https://vodserver.nuaa.edu.cn
-  }
-  return cachedMediaHost;
+    return cachedMediaHost;
+  })();
+  return mediaHostPromise;
+}
+
+export function warmMediaHost(): Promise<string> {
+  return ensureMediaHost();
 }
 
 function resolveCoverUrl(rawCover: unknown, mediaHost: string): string | undefined {
@@ -105,13 +118,15 @@ export const DEFAULT_PREFS: AppPrefs = {
   favorites: [],
   favoriteLectures: [],
   courseRemarks: {},
-  defaultSpeed: 1.5,
+  defaultSpeed: 1.0,
   subtitleEnabled: true,
   sidebarOpen: true,
   layoutMode: 'pip',
   videoFit: 'contain',
   enhanceLevel: 'off',
   audioEnhance: false,
+  autoCheckUpdate: true,
+  videoPreload: true,
   onboardingCompleted: false,
   watchProgress: {},
 };
@@ -126,7 +141,13 @@ const CACHE_TTL_MS = 10 * 60 * 1000;
 export function getLocalAuthToken(): string {
   if (typeof window === 'undefined') return '';
   const tok = (window as unknown as { __feitianLocalToken?: unknown }).__feitianLocalToken;
-  return typeof tok === 'string' ? tok.trim() : '';
+  if (typeof tok === 'string' && tok.trim()) return tok.trim();
+  try {
+    const nativeToken = window.AndroidNative?.getLocalAuthToken?.();
+    return typeof nativeToken === 'string' ? nativeToken.trim() : '';
+  } catch {
+    return '';
+  }
 }
 
 export function decorateLocalMediaUrl(rawUrl: string): string {
@@ -357,7 +378,6 @@ export async function getCourseList(
   acteId: string,
   progressMap: Record<string, WatchProgressEntry>
 ): Promise<CourseItem[]> {
-  const mediaHost = await ensureMediaHost();
   const params = new URLSearchParams({
     acteId,
     'page.pageIndex': '1',
@@ -366,7 +386,10 @@ export async function getCourseList(
     'page.orders[0].field': 'courBeginTime',
     preferredEducationalLevel: '1',
   });
-  const raw = await fetchJson<unknown>(`/api/v1/group_subject_vod_list/t-1?${params.toString()}`);
+  const [mediaHost, raw] = await Promise.all([
+    ensureMediaHost(),
+    fetchJson<unknown>(`/api/v1/group_subject_vod_list/t-1?${params.toString()}`),
+  ]);
   const page = unwrapPayload<{ records?: Array<Record<string, unknown>> }>(raw);
   const records = Array.isArray(page?.records) ? page.records : [];
 
@@ -1204,7 +1227,7 @@ export async function dismissLegacyData(): Promise<boolean> {
 }
 
 const sharedPrefKeys = ['theme', 'defaultSpeed', 'subtitleEnabled', 'sidebarOpen', 'layoutMode',
-  'videoFit', 'enhanceLevel', 'audioEnhance', 'onboardingCompleted'] as const;
+  'videoFit', 'enhanceLevel', 'audioEnhance', 'autoCheckUpdate', 'videoPreload', 'onboardingCompleted'] as const;
 
 function sharedPreferences(prefs: Partial<AppPrefs>): Partial<AppPrefs> {
   return Object.fromEntries(sharedPrefKeys.filter(key => prefs[key] !== undefined).map(key => [key, prefs[key]]));
@@ -1712,10 +1735,24 @@ export async function startOfflineDownload(
   return res.record;
 }
 
-export async function retryOfflineDownload(courId: string): Promise<OfflineRecord | null> {
+export interface OfflineResumeUrls {
+  primaryUrl?: string;
+  secondaryUrl?: string;
+  teacherAudioUrl?: string;
+}
+
+function buildOfflineResumeBody(courId: string, urls?: OfflineResumeUrls): Record<string, string> {
+  const body: Record<string, string> = { courId };
+  if (urls?.primaryUrl?.trim()) body.primaryUrl = urls.primaryUrl.trim();
+  if (urls?.secondaryUrl?.trim()) body.secondaryUrl = urls.secondaryUrl.trim();
+  if (urls?.teacherAudioUrl?.trim()) body.teacherAudioUrl = urls.teacherAudioUrl.trim();
+  return body;
+}
+
+export async function retryOfflineDownload(courId: string, urls?: OfflineResumeUrls): Promise<OfflineRecord | null> {
   const res = await fetchJson<{ record: OfflineRecord }>('/local/offline/retry', {
     method: 'POST',
-    body: JSON.stringify({ courId }),
+    body: JSON.stringify(buildOfflineResumeBody(courId, urls)),
   });
   return res.record;
 }
@@ -1728,12 +1765,52 @@ export async function pauseOfflineDownload(courId: string): Promise<OfflineRecor
   return res.record;
 }
 
-export async function resumeOfflineDownload(courId: string): Promise<OfflineRecord | null> {
+export async function resumeOfflineDownload(courId: string, urls?: OfflineResumeUrls): Promise<OfflineRecord | null> {
   const res = await fetchJson<{ record: OfflineRecord }>('/local/offline/resume', {
     method: 'POST',
-    body: JSON.stringify({ courId }),
+    body: JSON.stringify(buildOfflineResumeBody(courId, urls)),
   });
   return res.record;
+}
+
+export interface MediaPreloadStatus {
+  totalBytes: number;
+  contiguousEndBytes: number;
+  cachedBytes: number;
+  active: boolean;
+}
+
+export async function configureMediaPreload(urls: string[], enabled: boolean): Promise<void> {
+  if (!isNativeHost()) return;
+  try {
+    await localFetch('/local/media/preload', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ urls, enabled }),
+    });
+  } catch {
+    // Best-effort read-ahead cache hint
+  }
+}
+
+export async function getMediaPreloadStatus(rawUrl: string): Promise<MediaPreloadStatus | null> {
+  if (!isNativeHost() || !rawUrl) return null;
+  try {
+    const res = await localFetch(
+      `/local/media/preload-status?url=${encodeURIComponent(rawUrl)}`,
+      { method: 'GET' }
+    );
+    if (!res.ok) return null;
+    const data = (await res.json()) as Partial<MediaPreloadStatus>;
+    return {
+      totalBytes: Number(data.totalBytes || 0),
+      contiguousEndBytes: Number(data.contiguousEndBytes || 0),
+      cachedBytes: Number(data.cachedBytes || 0),
+      active: Boolean(data.active),
+    };
+  } catch {
+    return null;
+  }
 }
 
 export async function removeOfflineRecord(courId: string): Promise<void> {

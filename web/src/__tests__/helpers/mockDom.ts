@@ -160,9 +160,10 @@ export class MockElement {
     return { left: 0, top: 0, right: 800, bottom: 450, width: 800, height: 450 };
   }
   closest(sel: string): MockElement | null {
+    const parts = sel.split(',').map((s) => s.trim()).filter(Boolean);
     let cur: MockElement | null = this;
     while (cur) {
-      if (matchesSimpleSelector(cur, sel)) return cur;
+      if (parts.some((p) => matchesSimpleSelector(cur!, p))) return cur;
       cur = cur.parentElement;
     }
     return null;

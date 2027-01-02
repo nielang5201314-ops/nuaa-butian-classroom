@@ -177,7 +177,8 @@ final class LoginWindowController: NSWindowController, WKNavigationDelegate, NSW
                    let d = data,
                    let json = try? JSONSerialization.jsonObject(with: d) as? [String: Any],
                    let userData = json["data"] as? [String: Any],
-                   userData["id"] != nil {
+                   let rawId = userData["id"],
+                   !(rawId is NSNull) {
                     ok = true
                 }
                 DispatchQueue.main.async {

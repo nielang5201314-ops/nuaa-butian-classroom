@@ -79,12 +79,15 @@ export interface HomeViewProps {
 }
 
 let activeTermAbort: AbortController | null = null;
+type HomePropsContainer = HTMLElement & { __ftHomeProps?: HomeViewProps };
 
 /**
  * Renders HomeView with a dedicated 28px macOS titlebar drag strip ABOVE the
  * interactive header bar so NSTitlebarContainerView never intercepts search clicks!
  */
-export function renderHomeView(container: HTMLElement, props: HomeViewProps): void {
+export function renderHomeView(container: HTMLElement, props: HomeViewProps, animateCards = true): void {
+  const propsContainer = container as HomePropsContainer;
+  propsContainer.__ftHomeProps = props;
   activeTermAbort?.abort();
   activeTermAbort = new AbortController();
   const { signal } = activeTermAbort;
@@ -100,27 +103,27 @@ export function renderHomeView(container: HTMLElement, props: HomeViewProps): vo
             ? '我的笔记'
             : '离线缓存';
 
-  const showTermSelector = props.nav === 'courses' || props.nav === 'favorites';
+  const showTermSelector = true;
   const showSearch = props.nav !== 'offline';
   const activeTerm = props.terms.find((t) => t.id === props.selectedTermId) ?? props.terms[0];
   const activeTermLabel = activeTerm?.label ?? '全部学期';
 
   container.innerHTML = `
-    <div class="flex-1 min-w-0 h-full flex flex-col bg-bg overflow-hidden">
+    <div class="ft-app-shell flex-1 min-w-0 h-full flex flex-col bg-bg overflow-hidden">
       <!-- Dedicated 28px macOS window drag strip (keeps controls below completely clickable!) -->
       <div class="ft-mac-drag-strip h-[26px] shrink-0 mac-drag"></div>
 
       <!-- Interactive Top Bar (A1 single-row frameless header on Windows) -->
-      <header class="ft-home-header ft-glass-toolbar ${isWindowsPlatform() ? 'h-[48px] pl-6 pr-0' : 'h-[52px] px-6'} shrink-0 flex items-center justify-between gap-4 relative z-20 win-drag">
-        <div class="flex items-center gap-2.5 shrink-0">
+      <header class="ft-home-header ft-home-header-grid ft-floating-toolbar ${showSearch ? '' : 'ft-home-header-offline'} ft-glass-toolbar ${isWindowsPlatform() ? 'h-[48px] pl-6 pr-0' : 'h-[52px] px-6'} shrink-0 flex items-center justify-between gap-4 relative z-20 win-drag">
+        <div class="ft-home-header-leading flex items-center gap-2.5 shrink-0">
           <h1 class="text-[16px] font-semibold text-fg whitespace-nowrap">${sectionTitle}</h1>
           ${
             props.isDemo
-              ? `<button id="homeDemoLoginBtn" type="button" class="win-no-drag inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-[12px] font-medium bg-surface-container text-primary hover:bg-surface-high transition-colors whitespace-nowrap">
+              ? `<button id="homeDemoLoginBtn" type="button" class="mac-no-drag win-no-drag inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-[12px] font-medium bg-surface-container text-primary hover:bg-surface-high transition-colors whitespace-nowrap">
                   演示 · 登录
                 </button>`
               : props.isOfflineMode
-                ? `<button id="homeDemoLoginBtn" type="button" class="win-no-drag inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-[12px] font-medium bg-surface-container text-warning hover:bg-surface-high transition-colors whitespace-nowrap">
+                ? `<button id="homeDemoLoginBtn" type="button" class="mac-no-drag win-no-drag inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-[12px] font-medium bg-surface-container text-warning hover:bg-surface-high transition-colors whitespace-nowrap">
                     离线模式 · 重连校园网
                   </button>`
                 : ''
@@ -130,30 +133,30 @@ export function renderHomeView(container: HTMLElement, props: HomeViewProps): vo
         ${
           showSearch
             ? `
-          <div class="ft-home-search win-no-drag relative flex-1 max-w-[440px]">
+          <div class="ft-home-search ft-glass-capsule mac-no-drag win-no-drag relative flex-1 max-w-[440px] h-10 rounded-full">
             <span class="absolute left-3.5 top-1/2 -translate-y-1/2 text-fg-subtle pointer-events-none">${icons.search(16)}</span>
             <input
               id="homeSearchInput"
               type="text"
               value="${escapeHtml(props.searchQuery)}"
               placeholder="${props.nav === 'history' ? '搜索观看历史...' : props.nav === 'favorites' ? '搜索收藏的课次、备注...' : props.nav === 'notes' ? '搜索笔记内容、课程或节次...' : '搜索课程、老师或知识点（如：一致收敛）...'}"
-              class="ft-field ft-glass-control w-full h-9 pl-10 pr-4 rounded-full text-[13px] text-fg placeholder:text-fg-subtle focus:bg-surface-high"
+              class="ft-field ft-glass-control w-full h-full pl-10 pr-4 rounded-full text-[13px] text-fg placeholder:text-fg-subtle focus:bg-transparent"
             />
           </div>`
-            : `<div class="flex-1"></div>`
+            : `<div class="ft-home-spacer flex-1" aria-hidden="true"></div>`
         }
 
-        <div class="flex items-center gap-2 shrink-0 h-full">
+        <div class="ft-home-header-trailing flex items-center gap-2 shrink-0 h-full">
         ${
           showTermSelector
             ? `
-          <div class="win-no-drag relative shrink-0" id="homeTermWrap">
+          <div class="mac-no-drag win-no-drag relative shrink-0" id="homeTermWrap">
             <button
               id="homeTermBtn"
               type="button"
               aria-haspopup="listbox"
               aria-expanded="false"
-              class="ft-glass-control inline-flex items-center gap-2 h-9 px-3.5 rounded-full hover:bg-surface-high transition-colors text-[12px] font-medium text-fg whitespace-nowrap"
+              class="ft-glass-control ft-glass-capsule inline-flex items-center justify-center gap-2 h-10 min-w-[180px] px-3.5 rounded-full hover:bg-surface-high transition-colors text-[12px] font-medium text-fg whitespace-nowrap"
             >
               ${icons.calendar(14)}
               <span id="homeTermLabel">${escapeHtml(activeTermLabel)}</span>
@@ -162,7 +165,7 @@ export function renderHomeView(container: HTMLElement, props: HomeViewProps): vo
             <div
               id="homeTermMenu"
               role="listbox"
-              class="hidden ft-popover absolute right-0 top-11 min-w-[200px] max-h-[320px] overflow-y-auto ft-scroll rounded-2xl bg-surface-high border border-hairline shadow-xl p-1.5 z-50 space-y-0.5"
+              class="hidden ft-popover absolute right-0 top-11 min-w-[200px] max-h-[320px] overflow-y-auto ft-scroll rounded-2xl border border-hairline shadow-xl p-1.5 z-50 space-y-0.5"
             >
               ${props.terms
                 .map((t) => {
@@ -178,8 +181,8 @@ export function renderHomeView(container: HTMLElement, props: HomeViewProps): vo
                         : 'text-fg-muted hover:text-fg hover:bg-surface-highest'
                     }"
                   >
-                    <span>${escapeHtml(t.label)}</span>
-                    ${selected ? icons.check(13) : ''}
+                    <span data-term-label>${escapeHtml(t.label)}</span>
+                    ${selected ? `<span data-term-check>${icons.check(13)}</span>` : '<span data-term-check aria-hidden="true"></span>'}
                   </button>`;
                 })
                 .join('')}
@@ -197,21 +200,39 @@ export function renderHomeView(container: HTMLElement, props: HomeViewProps): vo
   `;
 
   // Wire persistent header events
+  const headerEl = container.querySelector<HTMLElement>('.ft-home-header');
+  const searchWrap = container.querySelector<HTMLElement>('.ft-home-search');
   const searchInput = container.querySelector<HTMLInputElement>('#homeSearchInput');
   let isComposing = false;
+  if (searchWrap && searchInput) {
+    searchWrap.addEventListener('click', (e) => {
+      if (e.target !== searchInput) {
+        searchInput.focus();
+      }
+    });
+  }
+  if (headerEl && searchWrap && searchInput) {
+    headerEl.addEventListener('click', (e) => {
+      if (e.target === headerEl && !searchWrap.classList.contains('hidden')) {
+        searchInput.focus();
+      }
+    });
+  }
   if (searchInput) {
     searchInput.addEventListener('compositionstart', () => {
       isComposing = true;
     });
     searchInput.addEventListener('compositionend', () => {
       isComposing = false;
-      props.onSearchChange(searchInput.value);
-      updateHomeMain(container, { ...props, searchQuery: searchInput.value }, false);
+      const currentProps = propsContainer.__ftHomeProps ?? props;
+      currentProps.onSearchChange(searchInput.value);
+      updateHomeMain(container, { ...currentProps, searchQuery: searchInput.value }, false);
     });
     searchInput.addEventListener('input', () => {
       if (isComposing) return;
-      props.onSearchChange(searchInput.value);
-      updateHomeMain(container, { ...props, searchQuery: searchInput.value }, false);
+      const currentProps = propsContainer.__ftHomeProps ?? props;
+      currentProps.onSearchChange(searchInput.value);
+      updateHomeMain(container, { ...currentProps, searchQuery: searchInput.value }, false);
     });
   }
 
@@ -219,26 +240,57 @@ export function renderHomeView(container: HTMLElement, props: HomeViewProps): vo
   const termBtn = container.querySelector<HTMLButtonElement>('#homeTermBtn');
   const termMenu = container.querySelector<HTMLElement>('#homeTermMenu');
   if (termBtn && termMenu) {
+    const termMenuParent = termMenu.parentElement;
+    const termMenuAnchor = termMenu.nextSibling;
+    let termMenuDetached = false;
+    const restoreMenuParent = () => {
+      if (!termMenuDetached || !termMenuParent) return;
+      termMenuParent.insertBefore(termMenu, termMenuAnchor && termMenuAnchor.parentNode === termMenuParent ? termMenuAnchor : null);
+      termMenuDetached = false;
+      termMenu.style.removeProperty('position');
+      termMenu.style.removeProperty('top');
+      termMenu.style.removeProperty('right');
+      termMenu.style.removeProperty('left');
+      termMenu.style.removeProperty('min-width');
+      termMenu.style.removeProperty('z-index');
+    };
     const closeMenu = () => {
       termMenu.classList.add('hidden');
       termBtn.setAttribute('aria-expanded', 'false');
+      restoreMenuParent();
     };
     termBtn.addEventListener('click', (e) => {
       e.stopPropagation();
       const willOpen = termMenu.classList.contains('hidden');
-      termMenu.classList.toggle('hidden', !willOpen);
-      termBtn.setAttribute('aria-expanded', String(willOpen));
+      if (!willOpen) {
+        closeMenu();
+        return;
+      }
+      const rect = termBtn.getBoundingClientRect();
+      document.body.appendChild(termMenu);
+      termMenuDetached = true;
+      termMenu.classList.remove('hidden');
+      termMenu.style.position = 'fixed';
+      termMenu.style.left = 'auto';
+      termMenu.style.right = `${Math.max(12, window.innerWidth - rect.right)}px`;
+      termMenu.style.minWidth = `${Math.max(rect.width, 200)}px`;
+      termMenu.style.zIndex = '9999';
+      const menuHeight = termMenu.getBoundingClientRect().height;
+      termMenu.style.top = `${Math.min(rect.bottom + 8, Math.max(12, window.innerHeight - menuHeight - 12))}px`;
+      termBtn.setAttribute('aria-expanded', 'true');
     });
     termMenu.querySelectorAll<HTMLButtonElement>('[data-term-opt]').forEach((opt) => {
       opt.addEventListener('click', () => {
         const nextId = opt.dataset.termOpt || '';
         closeMenu();
-        if (nextId && nextId !== props.selectedTermId) {
-          props.onSelectTerm(nextId);
+        const currentProps = propsContainer.__ftHomeProps ?? props;
+        if (nextId && nextId !== currentProps.selectedTermId) {
+          currentProps.onSelectTerm(nextId);
         }
       });
     });
     document.addEventListener('click', closeMenu, { signal });
+    signal.addEventListener('abort', closeMenu, { once: true });
     window.addEventListener(
       'keydown',
       (e) => {
@@ -250,12 +302,30 @@ export function renderHomeView(container: HTMLElement, props: HomeViewProps): vo
 
   container.querySelector('#homeDemoLoginBtn')?.addEventListener('click', props.onOpenLogin);
 
-  updateHomeMain(container, props, true);
+  const mainEl = container.querySelector<HTMLElement>('#homeMain');
+  const scrollHeaderEl = container.querySelector<HTMLElement>('.ft-home-header');
+  if (mainEl && scrollHeaderEl) {
+    const syncHeaderScroll = () => {
+      const scrolled = mainEl.scrollTop > 6;
+      scrollHeaderEl.classList.toggle('is-scrolled', scrolled);
+      mainEl.classList.toggle('ft-scroll-edge-top', scrolled);
+    };
+    syncHeaderScroll();
+    mainEl.addEventListener('scroll', syncHeaderScroll, { passive: true, signal });
+  }
+
+  updateHomeMain(container, props, animateCards);
 }
 
 export function updateHomeMain(container: HTMLElement, props: HomeViewProps, animateCards = true): void {
+  // Keep header callbacks aligned with the latest app state when only the
+  // course feed is refreshed during search or term loading.
+  (container as HomePropsContainer).__ftHomeProps = props;
   const mainEl = container.querySelector<HTMLElement>('#homeMain');
   if (!mainEl) return;
+  const prevProps = (container as HomePropsContainer).__ftHomeProps;
+  const sameNav = prevProps?.nav === props.nav;
+  const prevScrollTop = sameNav ? mainEl.scrollTop : 0;
 
   const offlineDoneCourses = new Map<string, Set<string>>();
   for (const r of props.offlineRecords) {
@@ -328,16 +398,21 @@ export function updateHomeMain(container: HTMLElement, props: HomeViewProps, ani
         </div>`
       : '';
 
+  const termLoadingPlaceholder =
+    props.loading && props.selectedTermId && props.selectedTermId !== 'ALL'
+      ? `<div class="min-h-[220px] flex flex-col items-center justify-center px-6 py-10 text-center rounded-2xl bg-surface-container space-y-2 text-[13px] text-fg-muted">正在加载所选学期课程…</div>`
+      : null;
+
   mainEl.innerHTML =
     legacyBanner +
     (props.nav === 'offline'
-      ? renderOfflineSection(props.offlineRecords)
+      ? termLoadingPlaceholder ?? renderOfflineSection(props.offlineRecords, props.courses, props.selectedTermId)
       : props.nav === 'notes'
-        ? renderNotesSection(props)
+        ? termLoadingPlaceholder ?? renderNotesSection(props)
         : props.nav === 'history'
-        ? renderHistorySection(props.history, props.courses, props.searchQuery, props.resolvedTheme)
+        ? termLoadingPlaceholder ?? renderHistorySection(props.history, props.courses, props.searchQuery, props.resolvedTheme, props.selectedTermId)
         : props.nav === 'favorites'
-          ? renderFavoritesSection(props, filtered, offlineDoneCountByCourse)
+          ? termLoadingPlaceholder ?? renderFavoritesSection(props, filtered, offlineDoneCountByCourse)
           : `
             ${
               resumeCourse && !q
@@ -382,6 +457,15 @@ export function updateHomeMain(container: HTMLElement, props: HomeViewProps, ani
                   `
             }
           `);
+  if (sameNav && prevScrollTop > 0) {
+    mainEl.scrollTop = prevScrollTop;
+  }
+  const scrollHeaderEl = container.querySelector<HTMLElement>('.ft-home-header');
+  if (scrollHeaderEl) {
+    const scrolled = mainEl.scrollTop > 6;
+    scrollHeaderEl.classList.toggle('is-scrolled', scrolled);
+    mainEl.classList.toggle('ft-scroll-edge-top', scrolled);
+  }
 
   // Wire legacy data migration banner
   mainEl.querySelector('[data-legacy-claim]')?.addEventListener('click', () => {
@@ -657,13 +741,30 @@ function renderFavLectureRow(f: FavoriteLectureEntry, showCourseName: boolean): 
   `;
 }
 
+function buildTermMatcher(
+  selectedTermId: string,
+  courses: CourseItem[]
+): ((teclId?: string, courseName?: string) => boolean) | null {
+  if (!selectedTermId || selectedTermId === 'ALL') return null;
+  const termCourseIds = new Set(courses.map((c) => c.teclId).filter(Boolean));
+  const termCourseNames = new Set(courses.map((c) => c.subjName).filter(Boolean));
+  return (teclId?: string, courseName?: string) => {
+    if (teclId) return termCourseIds.has(teclId);
+    if (courseName) return termCourseNames.has(courseName);
+    return false;
+  };
+}
+
 function renderFavoritesSection(
   props: HomeViewProps,
   pinnedCourses: CourseItem[],
   offlineDoneCountByCourse: Map<string, number>
 ): string {
   const q = props.searchQuery.trim().toLowerCase();
+  const filterByTerm = Boolean(props.selectedTermId && props.selectedTermId !== 'ALL');
+  const termMatcher = buildTermMatcher(props.selectedTermId, props.courses);
   const baseFavLectures = props.favoriteLectures.filter((f) => {
+    if (termMatcher && !termMatcher(f.teclId, f.courseName)) return false;
     if (!q) return true;
     return (
       f.courseName.toLowerCase().includes(q) ||
@@ -694,8 +795,8 @@ function renderFavoritesSection(
         <div class="inline-flex items-center justify-center w-12 h-12 rounded-full bg-surface-high text-fg-muted mx-auto mb-1">
           ${icons.star(22, false)}
         </div>
-        <div class="text-[14px] font-medium text-fg">${q ? `未找到包含「${escapeHtml(q)}」的收藏` : '还没有收藏的课次'}</div>
-        <p class="text-[12px] text-fg-muted">在播放页点击「收藏」可单独收藏某一节课并写备注；在「我的课程」点星标可置顶整门课。</p>
+        <div class="text-[14px] font-medium text-fg">${q ? `未找到包含「${escapeHtml(q)}」的收藏` : filterByTerm && props.favoriteLectures.length > 0 ? '当前学期暂无收藏的课次或课程' : '还没有收藏的课次'}</div>
+        <p class="text-[12px] text-fg-muted">${filterByTerm && !q && props.favoriteLectures.length > 0 ? '可点击右上角学期筛选切换为「全部学期」查看所有收藏。' : '在播放页点击「收藏」可单独收藏某一节课并写备注；在「我的课程」点星标可置顶整门课。'}</p>
       </div>
     `;
   }
@@ -973,7 +1074,7 @@ function renderResumeBanner(
   const heading = lecTitle && lecTitle !== course.subjName ? `${course.subjName} · ${lecTitle}` : course.subjName;
 
   return `
-    <section class="ft-glass-surface rounded-2xl px-4 py-3.5 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+    <section class="ft-content-card rounded-2xl px-4 py-3.5 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
       <div class="flex items-center gap-4 min-w-0">
         <div class="w-[152px] aspect-video rounded-xl overflow-hidden shrink-0 relative bg-surface-high border border-hairline">
           ${renderCourseCover(course.coverSeed, theme, course.subjName, '', true)}
@@ -1082,26 +1183,32 @@ function renderHistorySection(
   history: WatchProgressEntry[],
   courses: CourseItem[],
   searchQuery: string,
-  theme: ResolvedTheme
+  theme: ResolvedTheme,
+  selectedTermId = 'ALL'
 ): string {
   const q = searchQuery.trim().toLowerCase();
+  const termMatcher = buildTermMatcher(selectedTermId, courses);
+  const termFiltered = termMatcher
+    ? history.filter((h) => termMatcher(h.teclId, h.courseName))
+    : history;
   const list = q
-    ? history.filter(
+    ? termFiltered.filter(
         (h) =>
           h.courseName.toLowerCase().includes(q) ||
           h.lectureTitle.toLowerCase().includes(q) ||
           h.teacherName.toLowerCase().includes(q)
       )
-    : history;
+    : termFiltered;
 
   if (!list.length) {
+    const emptyByTerm = Boolean(termMatcher) && !q && history.length > 0;
     return `
       <div class="min-h-[264px] flex flex-col items-center justify-center px-6 py-10 text-center rounded-2xl bg-surface-container space-y-2">
         <div class="inline-flex items-center justify-center w-12 h-12 rounded-full bg-surface-high text-fg-muted mx-auto mb-1">
           ${icons.clock(22)}
         </div>
-        <div class="text-[14px] font-medium text-fg">${q ? `未找到包含「${escapeHtml(q)}」的记录` : '还没有观看历史'}</div>
-        <p class="text-[12px] text-fg-muted">打开任意课程回放后，会自动记录你的观看进度。</p>
+        <div class="text-[14px] font-medium text-fg">${q ? `未找到包含「${escapeHtml(q)}」的记录` : emptyByTerm ? '当前学期暂无观看历史' : '还没有观看历史'}</div>
+        <p class="text-[12px] text-fg-muted">${emptyByTerm ? '可点击右上角学期筛选切换为「全部学期」查看所有记录。' : '打开任意课程回放后，会自动记录你的观看进度。'}</p>
       </div>
     `;
   }
@@ -1205,7 +1312,11 @@ function renderNotesRow(n: LectureNote, showCourse: boolean): string {
 
 function renderNotesSection(props: HomeViewProps): string {
   const q = props.searchQuery.trim().toLowerCase();
-  const baseList = props.allNotes.filter((n) => {
+  const termMatcher = buildTermMatcher(props.selectedTermId, props.courses);
+  const termFiltered = termMatcher
+    ? props.allNotes.filter((n) => termMatcher(n.teclId, n.courseName))
+    : props.allNotes;
+  const baseList = termFiltered.filter((n) => {
     if (!q) return true;
     return (
       (n.text || '').toLowerCase().includes(q) ||
@@ -1216,13 +1327,14 @@ function renderNotesSection(props: HomeViewProps): string {
   });
 
   if (!baseList.length) {
+    const emptyByTerm = Boolean(termMatcher) && !q && props.allNotes.length > 0;
     return `
       <div class="min-h-[264px] flex flex-col items-center justify-center px-6 py-10 text-center rounded-2xl bg-surface-container space-y-2">
         <div class="inline-flex items-center justify-center w-12 h-12 rounded-full bg-surface-high text-fg-muted mx-auto mb-1">
           ${icons.fileText(22)}
         </div>
-        <div class="text-[14px] font-medium text-fg">${q ? `未找到包含「${escapeHtml(q)}」的笔记` : '还没有保存任何课堂笔记'}</div>
-        <p class="text-[12px] text-fg-muted">在播放页点击「截图」或${isAndroidPlatform() ? '在笔记面板' : '在右侧'}记一条笔记，这里会自动汇总全部课程的笔记方便复习整理。</p>
+        <div class="text-[14px] font-medium text-fg">${q ? `未找到包含「${escapeHtml(q)}」的笔记` : emptyByTerm ? '当前学期暂无课堂笔记' : '还没有保存任何课堂笔记'}</div>
+        <p class="text-[12px] text-fg-muted">${emptyByTerm ? '可点击右上角学期筛选切换为「全部学期」查看所有笔记。' : `在播放页点击「截图」或${isAndroidPlatform() ? '在笔记面板' : '在右侧'}记一条笔记，这里会自动汇总全部课程的笔记方便复习整理。`}</p>
       </div>
     `;
   }
@@ -1330,19 +1442,28 @@ function renderNotesSection(props: HomeViewProps): string {
   `;
 }
 
-function renderOfflineSection(records: OfflineRecord[]): string {
+function renderOfflineSection(
+  allRecords: OfflineRecord[],
+  courses: CourseItem[] = [],
+  selectedTermId = 'ALL'
+): string {
   const isAndroid = isAndroidPlatform();
+  const termMatcher = buildTermMatcher(selectedTermId, courses);
+  const records = termMatcher
+    ? allRecords.filter((r) => termMatcher(r.teclId, r.courseName))
+    : allRecords;
   const offlineHelp = isAndroid
     ? '在任意课程播放页的「课次目录」中点按「下载」，可选择 PPT、教师画面或双路视频与清晰度。'
     : '在任意课程播放页右侧「课次目录」点击「下载」，可选「仅 PPT / 教师 / 双屏」与清晰度（原画 / 720P / 540P / 480P）。';
   if (!records.length) {
+    const emptyByTerm = Boolean(termMatcher) && allRecords.length > 0;
     return `
       <div class="min-h-[264px] flex flex-col items-center justify-center px-6 py-10 text-center rounded-2xl bg-surface-container space-y-2">
         <div class="inline-flex items-center justify-center w-12 h-12 rounded-full bg-surface-high text-fg-muted mx-auto mb-1">
           ${icons.download(22)}
         </div>
-        <div class="text-[14px] font-medium text-fg">还没有离线缓存的回放</div>
-        <p class="text-[12px] text-fg-muted">${offlineHelp}</p>
+        <div class="text-[14px] font-medium text-fg">${emptyByTerm ? '当前学期暂无离线缓存' : '还没有离线缓存的回放'}</div>
+        <p class="text-[12px] text-fg-muted">${emptyByTerm ? '可点击右上角学期筛选切换为「全部学期」查看所有已缓存视频。' : offlineHelp}</p>
         ${!isAndroid ? `<div class="pt-1.5">
           <button type="button" data-offline-open-dir class="ft-press inline-flex items-center gap-1.5 px-4 py-1.5 rounded-full text-[12px] font-medium bg-surface-high text-fg hover:bg-surface-highest">
             ${icons.folder(14)}
@@ -1377,20 +1498,20 @@ function renderOfflineSection(records: OfflineRecord[]): string {
                     ${r.qualityLabel ? `<span class="px-2 py-0.5 rounded-full text-[12px] bg-secondary-container text-primary">${escapeHtml(r.qualityLabel)}${r.actualResolution ? ` · ${escapeHtml(r.actualResolution)}` : ''}</span>` : ''}
                   </div>
                   <div class="text-[12px] text-fg-muted truncate">${escapeHtml(r.lectureTitle)}${r.teacherName ? ` · ${escapeHtml(r.teacherName)}` : ''}</div>
-                  <div class="flex items-center gap-2.5 text-[12px] text-fg-subtle tabular-nums">
+                  <div class="flex items-center gap-2.5 flex-wrap text-[12px] text-fg-subtle tabular-nums">
                     ${
                       r.status === 'done'
                         ? `<span class="text-success font-medium">已缓存</span><span>${formatBytes(r.totalBytes || r.receivedBytes)}</span>`
                         : r.status === 'paused'
                           ? `<span class="text-fg-muted font-medium">已暂停 ${pct}%</span>${r.totalBytes > 0 ? `<span>${formatBytes(r.receivedBytes)} / ${formatBytes(r.totalBytes)}</span>` : ''}`
                           : r.status === 'error'
-                            ? `<span class="text-danger">失败：${escapeHtml(r.error || '未知错误')}</span>`
+                            ? `<span class="text-danger">失败：${escapeHtml(r.error || '未知错误')}</span>${r.receivedBytes > 0 ? `<span class="text-fg-muted">已缓存 ${pct}%（${r.totalBytes > 0 ? `${formatBytes(r.receivedBytes)} / ${formatBytes(r.totalBytes)}` : formatBytes(r.receivedBytes)} · 支持断点续传）</span>` : ''}`
                             : `<span class="text-primary font-medium">${escapeHtml(stageText)} ${pct}%</span>${speedText ? `<span class="text-fg font-medium">${speedText}</span>` : ''}${r.totalBytes > 0 ? `<span>${formatBytes(r.receivedBytes)} / ${formatBytes(r.totalBytes)}</span>` : ''}`
                     }
                   </div>
                   ${
-                    r.status === 'downloading' || r.status === 'paused'
-                      ? `<div class="w-full max-w-[360px] h-[4px] rounded-full overflow-hidden bg-surface-highest"><div class="h-full transition-all ${r.status === 'paused' ? 'bg-fg-subtle' : 'bg-primary'}" style="width:${pct}%;"></div></div>`
+                    r.status === 'downloading' || r.status === 'paused' || (r.status === 'error' && r.receivedBytes > 0)
+                      ? `<div class="w-full max-w-[360px] h-[4px] rounded-full overflow-hidden bg-surface-highest"><div class="h-full transition-all ${r.status === 'paused' ? 'bg-fg-subtle' : r.status === 'error' ? 'bg-amber-400/80' : 'bg-primary'}" style="width:${pct}%;"></div></div>`
                       : ''
                   }
                 </div>
@@ -1398,13 +1519,13 @@ function renderOfflineSection(records: OfflineRecord[]): string {
                   ${
                     r.status === 'done'
                       ? `<button type="button" data-offline-play="${escapeHtml(r.courId)}" class="ft-press px-4 py-1.5 rounded-full bg-primary text-primary-fg text-[12px] font-medium hover:opacity-90">播放</button>
-                         <button type="button" data-offline-reveal="${escapeHtml(r.fileName)}" class="p-2 rounded-full text-fg-muted hover:text-fg hover:bg-surface-high transition-colors" title="${isAndroid ? '分享视频文件' : '在访达中显示视频文件'}">${icons.folder(15)}</button>`
+                         ${!isAndroid ? `<button type="button" data-offline-reveal="${escapeHtml(r.fileName)}" class="p-2 rounded-full text-fg-muted hover:text-fg hover:bg-surface-high transition-colors" title="在访达中显示视频文件">${icons.folder(15)}</button>` : ''}`
                       : r.status === 'downloading' && (!r.stage || r.stage === '下载中')
                         ? `<button type="button" data-offline-pause="${escapeHtml(r.courId)}" class="ft-press inline-flex items-center gap-1 px-3 py-1.5 rounded-full bg-surface-high text-fg text-[12px] font-medium hover:bg-surface-highest">${icons.pause(12)}<span>暂停</span></button>`
                         : r.status === 'paused'
                           ? `<button type="button" data-offline-resume="${escapeHtml(r.courId)}" class="ft-press inline-flex items-center gap-1 px-3 py-1.5 rounded-full bg-primary text-primary-fg text-[12px] font-medium hover:opacity-90">${icons.play(12)}<span>继续</span></button>`
                           : r.status === 'error'
-                            ? `<button type="button" data-offline-retry="${escapeHtml(r.courId)}" class="ft-press inline-flex items-center gap-1 px-3 py-1.5 rounded-full bg-primary text-primary-fg text-[12px] font-medium hover:opacity-90">${icons.refresh(12)}<span>重试</span></button>`
+                            ? `<button type="button" data-offline-retry="${escapeHtml(r.courId)}" class="ft-press inline-flex items-center gap-1 px-3 py-1.5 rounded-full bg-primary text-primary-fg text-[12px] font-medium hover:opacity-90">${icons.refresh(12)}<span>${r.receivedBytes > 0 ? '断点续传' : '重试'}</span></button>`
                             : ''
                   }
                   <button type="button" data-offline-del="${escapeHtml(r.courId)}" class="p-2 rounded-full text-fg-muted hover:text-danger hover:bg-surface-high transition-colors" title="删除缓存">

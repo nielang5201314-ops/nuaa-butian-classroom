@@ -2,7 +2,7 @@
 Unicode true
 
 !define APP_NAME "补天云课堂"
-!define APP_VERSION "1.2"
+!define APP_VERSION "1.3dev"
 !define APP_PUBLISHER "补天云课堂"
 !define APP_EXE "补天云课堂.exe"
 !define UNINSTALL_KEY "Software\Microsoft\Windows\CurrentVersion\Uninstall\ButianCloudClassroom"
@@ -36,7 +36,7 @@ SetCompressorDictSize 32
 
 !insertmacro MUI_LANGUAGE "SimpChinese"
 
-VIProductVersion "1.2.0.0"
+VIProductVersion "1.3.0.0"
 VIAddVersionKey /LANG=${LANG_SIMPCHINESE} "ProductName" "${APP_NAME}"
 VIAddVersionKey /LANG=${LANG_SIMPCHINESE} "CompanyName" "${APP_PUBLISHER}"
 VIAddVersionKey /LANG=${LANG_SIMPCHINESE} "FileDescription" "${APP_NAME} Windows 安装程序"

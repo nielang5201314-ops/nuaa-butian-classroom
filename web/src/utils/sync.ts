@@ -56,15 +56,21 @@ export function findActiveTranscriptIndex(lines: TranscriptLine[], currentTimeSe
 }
 
 export function filterTranscript(lines: TranscriptLine[], query: string): TranscriptLine[] {
-  const q = query.trim().toLowerCase();
-  if (!q) return lines;
-  return lines.filter((line) => line.text.toLowerCase().includes(q));
+  const terms = query.trim().toLowerCase().split(/\s+/).filter(Boolean);
+  if (!terms.length) return lines;
+  return lines.filter((line) => {
+    const text = line.text.toLowerCase();
+    return terms.every((term) => text.includes(term));
+  });
 }
 
 export function countTranscriptMatches(lines: TranscriptLine[], query: string): number {
-  const q = query.trim().toLowerCase();
-  if (!q) return 0;
-  return lines.reduce((acc, l) => acc + (l.text.toLowerCase().includes(q) ? 1 : 0), 0);
+  const terms = query.trim().toLowerCase().split(/\s+/).filter(Boolean);
+  if (!terms.length) return 0;
+  return lines.reduce((acc, line) => {
+    const text = line.text.toLowerCase();
+    return acc + (terms.every((term) => text.includes(term)) ? 1 : 0);
+  }, 0);
 }
 
 export function shouldResyncSlave(masterTime: number, slaveTime: number, threshold = 0.35): boolean {

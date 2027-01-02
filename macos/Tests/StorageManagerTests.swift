@@ -630,5 +630,93 @@ check(!fm.fileExists(atPath: delPart.path) && !fm.fileExists(atPath: delResume.p
 check(fm.fileExists(atPath: userBSameTaskPart.path),
       "Issue 5 deleteOffline does NOT touch userB's same-courId .part file")
 
+// Breakpoint resume helpers: Content-Range + 416 + retryOffline .part preservation
+check(StorageManager.parseContentRange("bytes 1024-2047/4096", expectedStart: 1024, contentLength: 1024) == 4096,
+      "Range parse accepts valid 206 Content-Range")
+check(StorageManager.parseContentRange("bytes 512-2047/4096", expectedStart: 1024, contentLength: 1536) == nil,
+      "Range parse rejects mismatched start offset")
+check(StorageManager.parseContentRange("bytes 1024-2047/4096", expectedStart: 1024, contentLength: 500) == nil,
+      "Range parse rejects mismatched Content-Length")
+check(StorageManager.parseContentRange("invalid", expectedStart: 0, contentLength: 0) == nil,
+      "Range parse rejects malformed header")
+check(StorageManager.is416Satisfied(contentRange: "bytes */2048", existingBytes: 2048),
+      "416 check accepts exact satisfied bytes */N")
+check(!StorageManager.is416Satisfied(contentRange: "bytes */4096", existingBytes: 2048),
+      "416 check rejects mismatched total")
+check(!StorageManager.is416Satisfied(contentRange: "bytes */512", existingBytes: 512),
+      "416 check rejects tiny partial file")
+
+let retryErrPart = userAOffTmp.appendingPathComponent("retry-err_primary.part")
+try! Data(repeating: 0x11, count: 4096).write(to: retryErrPart)
+let corruptCachePart = userAOffTmp.appendingPathComponent("corrupt-cache_primary.part")
+try! Data(repeating: 0x22, count: 4096).write(to: corruptCachePart)
+let resumeIdx: [[String: Any]] = [
+    [
+        "courId": "retry-err",
+        "teclId": "t1",
+        "courseName": "断点测试",
+        "lectureTitle": "第1节",
+        "teacherName": "李野",
+        "fileName": "retry-err_ppt_original.mp4",
+        "localUrl": "/local/offline-video/retry-err_ppt_original.mp4",
+        "viewMode": "ppt",
+        "quality": "original",
+        "stage": "失败",
+        "progress": 0.4,
+        "status": "error",
+        "totalBytes": 10240,
+        "receivedBytes": 4096,
+        "error": "登录已失效或无权限访问，请重新登录后重试",
+        "createdAt": 2001,
+        "primaryUrl": "https://vodserver.nuaa.edu.cn/old.mp4",
+        "primaryPartName": "retry-err_primary.part",
+        "primaryDone": false,
+    ],
+    [
+        "courId": "corrupt-cache",
+        "teclId": "t2",
+        "courseName": "异常缓存测试",
+        "lectureTitle": "第2节",
+        "teacherName": "李野",
+        "fileName": "corrupt-cache_ppt_original.mp4",
+        "localUrl": "/local/offline-video/corrupt-cache_ppt_original.mp4",
+        "viewMode": "ppt",
+        "quality": "original",
+        "stage": "缓存异常",
+        "progress": 1.0,
+        "status": "error",
+        "totalBytes": 4096,
+        "receivedBytes": 4096,
+        "error": "缓存文件无效或已损坏",
+        "createdAt": 2000,
+        "primaryUrl": "https://vodserver.nuaa.edu.cn/old2.mp4",
+        "primaryPartName": "corrupt-cache_primary.part",
+        "primaryDone": false,
+    ],
+]
+_ = login("userB", "Bob", persist: false)
+try! JSONSerialization.data(withJSONObject: resumeIdx, options: [.prettyPrinted]).write(to: userAOffIndex)
+let resumeSessionA = login("userA", "Alice", persist: false)
+let retryErrRes = sm.retryOffline(
+    courId: "retry-err",
+    primaryUrl: "https://vodserver.nuaa.edu.cn/fresh.mp4",
+    expectedUserId: "userA",
+    expectedSessionId: resumeSessionA
+)
+let retryErrRec = sm.listOffline().first(where: { $0.courId == "retry-err" })
+check(retryErrRes.ok && fm.fileExists(atPath: retryErrPart.path) && retryErrRec?.primaryUrl == "https://vodserver.nuaa.edu.cn/fresh.mp4" && (retryErrRec?.receivedBytes ?? 0) >= 4096,
+      "retryOffline on error preserves valid .part bytes and applies refreshed NUAA URL (ok=\(retryErrRes.ok) err=\(retryErrRes.errorMessage ?? "") url=\(retryErrRec?.primaryUrl ?? "nil") recv=\(retryErrRec?.receivedBytes ?? -1))")
+_ = sm.pauseOffline(courId: "retry-err", expectedUserId: "userA", expectedSessionId: resumeSessionA)
+
+let corruptRetryRes = sm.retryOffline(
+    courId: "corrupt-cache",
+    primaryUrl: "https://vodserver.nuaa.edu.cn/fresh2.mp4",
+    expectedUserId: "userA",
+    expectedSessionId: resumeSessionA
+)
+check(corruptRetryRes.ok && !fm.fileExists(atPath: corruptCachePart.path),
+      "retryOffline on 缓存异常 cleans stale .part before re-downloading (ok=\(corruptRetryRes.ok) err=\(corruptRetryRes.errorMessage ?? "") exists=\(fm.fileExists(atPath: corruptCachePart.path)))")
+_ = sm.pauseOffline(courId: "corrupt-cache", expectedUserId: "userA", expectedSessionId: resumeSessionA)
+
 print("\nSUMMARY: passed=\(passed) failed=\(failed) nativeH264=\(nativeEncoderUnavailable ? "unavailable" : "attempted")")
 exit(failed == 0 ? 0 : 1)

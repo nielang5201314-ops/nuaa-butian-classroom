@@ -228,6 +228,14 @@ export interface FavoriteLectureEntry {
   savedAt: number;
 }
 
+export interface AppUpdateState {
+  status: 'idle' | 'checking' | 'up_to_date' | 'available' | 'downloading' | 'downloaded' | 'error';
+  currentVersion: string;
+  latestVersion?: string;
+  releaseNotes?: string;
+  message?: string;
+}
+
 export interface AppPrefs {
   theme: ThemeMode;
   favorites: string[]; // teclId[] pinned whole courses
@@ -240,6 +248,8 @@ export interface AppPrefs {
   videoFit: VideoFitMode;
   enhanceLevel: EnhanceLevel;
   audioEnhance: boolean;
+  autoCheckUpdate?: boolean;
+  videoPreload?: boolean;
   onboardingCompleted?: boolean;
   watchProgress: Record<string, WatchProgressEntry>; // keyed by courId
 }

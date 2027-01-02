@@ -42,13 +42,32 @@ html.light {
   --heat-stroke: rgba(81, 93, 140, 0.72);
   --track-bg: rgba(49, 50, 59, 0.14);
   --overlay-bg: rgba(255, 255, 255, 0.86);
-  --glass-bg: rgba(244, 242, 251, 0.82);
-  --glass-surface: rgba(255, 255, 255, 0.64);
+  --glass-bg: rgba(247, 245, 253, 0.72);
+  --glass-surface: rgba(255, 255, 255, 0.56);
   --glass-surface-strong: rgba(255, 255, 255, 0.78);
-  --glass-border: rgba(255, 255, 255, 0.72);
-  --glass-highlight: rgba(255, 255, 255, 0.88);
-  --glass-shadow: 0 12px 34px rgba(49, 50, 59, 0.10);
-  --glass-blur: 18px;
+  --glass-border: rgba(56, 62, 96, 0.11);
+  --glass-highlight: rgba(255, 255, 255, 0.92);
+  --glass-shadow: 0 10px 30px -4px rgba(38, 43, 74, 0.10), 0 2px 6px rgba(38, 43, 74, 0.05);
+  --glass-blur: 22px;
+  --glass-saturate: 175%;
+  --liquid-rim: rgba(255, 255, 255, 0.92);
+  --liquid-edge: rgba(68, 76, 114, 0.10);
+  --liquid-glow: rgba(255, 255, 255, 0.56);
+  --glass-control-bg: rgba(49, 50, 59, 0.048);
+  --glass-control-hover: rgba(49, 50, 59, 0.085);
+  --glass-control-border: rgba(49, 50, 59, 0.09);
+  --glass-active-bg: rgba(81, 93, 140, 0.14);
+  --glass-active-border: rgba(81, 93, 140, 0.24);
+  --glass-active-fg: #343F6D;
+  --content-card-bg: rgba(255, 255, 255, 0.74);
+  --content-card-border: rgba(56, 62, 96, 0.09);
+  --content-card-shadow: 0 6px 20px rgba(42, 46, 74, 0.06);
+  --ambient-canvas:
+    radial-gradient(880px 460px at 88% -8%, rgba(164, 178, 246, 0.28), transparent 64%),
+    radial-gradient(760px 440px at 8% 92%, rgba(206, 212, 248, 0.34), transparent 62%),
+    radial-gradient(640px 360px at 52% 24%, rgba(255, 255, 255, 0.65), transparent 70%),
+    var(--bg);
+  --ft-chrome-top: 36px;
   --shadow-soft: 0 8px 28px rgba(49, 50, 59, 0.08);
   --shadow-pip: 0 12px 32px rgba(13, 14, 18, 0.28);
   --highlight-bg: rgba(81, 93, 140, 0.16);
@@ -62,28 +81,28 @@ html.light {
 }
 
 html.dark {
-  --bg: #0D0E12;
-  --surface: #0D0E12;
-  --surface-low: #121318;
-  --surface-container: #181920;
-  --surface-high: #1E1F26;
-  --surface-highest: #24252E;
-  --surface-lowest: #000000;
+  --bg: #0B0D12;
+  --surface: #0B0D12;
+  --surface-low: #11141C;
+  --surface-container: #161A24;
+  --surface-high: #1E2330;
+  --surface-highest: #272D3D;
+  --surface-lowest: #090B10;
 
-  --fg: #E5E4F0;
-  --fg-muted: #AAAAB5;
-  --fg-subtle: #74757F;
+  --fg: #F1F3FA;
+  --fg-muted: #A4ABC0;
+  --fg-subtle: #767E96;
 
-  --primary: #BDC5EE;
-  --on-primary: #252B46;
-  --primary-container: #485174;
-  --on-primary-container: #DDE2FF;
+  --primary: #7B8EFF;
+  --on-primary: #FFFFFF;
+  --primary-container: rgba(123, 142, 255, 0.22);
+  --on-primary-container: #E4E9FF;
 
-  --secondary-container: #373A4D;
-  --on-secondary-container: #BBBED5;
+  --secondary-container: rgba(123, 142, 255, 0.16);
+  --on-secondary-container: #CFD8FF;
 
-  --outline: #74757F;
-  --outline-variant: rgba(170, 170, 181, 0.12);
+  --outline: #767E96;
+  --outline-variant: rgba(255, 255, 255, 0.085);
 
   --star: #F59E0B;
   --success: #22C55E;
@@ -91,21 +110,38 @@ html.dark {
   --danger: #F97386;
 
   --stage-bg: #08090C;
-  --heat-fill: rgba(189, 197, 238, 0.20);
-  --heat-stroke: rgba(189, 197, 238, 0.68);
+  --heat-fill: rgba(123, 142, 255, 0.22);
+  --heat-stroke: rgba(123, 142, 255, 0.72);
   --track-bg: rgba(229, 228, 240, 0.16);
-  --overlay-bg: rgba(18, 19, 24, 0.84);
-  --glass-bg: rgba(24, 25, 32, 0.78);
-  --glass-surface: rgba(24, 25, 32, 0.70);
-  --glass-surface-strong: rgba(30, 31, 38, 0.84);
-  --glass-border: rgba(255, 255, 255, 0.14);
-  --glass-highlight: rgba(255, 255, 255, 0.22);
-  --glass-shadow: 0 14px 38px rgba(0, 0, 0, 0.28);
-  --glass-blur: 18px;
-  --shadow-soft: 0 12px 36px rgba(0, 0, 0, 0.36);
+  --overlay-bg: rgba(11, 13, 18, 0.86);
+  --glass-bg: rgba(17, 20, 29, 0.78);
+  --glass-surface: rgba(20, 24, 35, 0.74);
+  --glass-surface-strong: rgba(22, 26, 38, 0.92);
+  --glass-border: rgba(255, 255, 255, 0.085);
+  --glass-highlight: rgba(255, 255, 255, 0.06);
+  --glass-shadow: 0 16px 40px -6px rgba(0, 0, 0, 0.52), 0 2px 8px rgba(0, 0, 0, 0.30);
+  --glass-blur: 22px;
+  --glass-saturate: 160%;
+  --liquid-rim: rgba(255, 255, 255, 0.09);
+  --liquid-edge: rgba(0, 0, 0, 0.45);
+  --liquid-glow: rgba(123, 142, 255, 0.10);
+  --glass-control-bg: rgba(255, 255, 255, 0.055);
+  --glass-control-hover: rgba(255, 255, 255, 0.10);
+  --glass-control-border: rgba(255, 255, 255, 0.095);
+  --glass-active-bg: rgba(123, 142, 255, 0.22);
+  --glass-active-border: rgba(123, 142, 255, 0.44);
+  --glass-active-fg: #EEF1FF;
+  --content-card-bg: rgba(22, 26, 37, 0.88);
+  --content-card-border: rgba(255, 255, 255, 0.085);
+  --content-card-shadow: 0 10px 28px rgba(0, 0, 0, 0.38);
+  --ambient-canvas:
+    radial-gradient(880px 460px at 90% -10%, rgba(92, 114, 214, 0.14), transparent 64%),
+    radial-gradient(760px 440px at 6% 90%, rgba(62, 78, 152, 0.10), transparent 62%),
+    var(--bg);
+  --shadow-soft: 0 12px 36px rgba(0, 0, 0, 0.42);
   --shadow-pip: 0 16px 40px rgba(0, 0, 0, 0.56);
-  --highlight-bg: rgba(189, 197, 238, 0.22);
-  --highlight-fg: #E5E4F0;
+  --highlight-bg: rgba(123, 142, 255, 0.24);
+  --highlight-fg: #EEF1FF;
   color-scheme: dark;
 }
 
@@ -185,35 +221,312 @@ html.dark {
   border-color: var(--outline-variant);
 }
 
-/* 1.2 restrained glass surfaces. Keep the material limited to chrome and
-   supporting panels so course text and video remain easy to read. */
-.ft-glass-surface {
-  background: var(--glass-surface);
-  border: 1px solid var(--glass-border);
-  box-shadow: var(--glass-shadow);
-  -webkit-backdrop-filter: blur(var(--glass-blur)) saturate(115%);
-  backdrop-filter: blur(var(--glass-blur)) saturate(115%);
+/* Liquid Glass control-layer materials (Apple HIG: thin tint, boosted
+   saturation, static 1px specular rim, and no nested glass-over-glass). */
+:where(.ft-glass-surface, .ft-glass-toolbar) {
+  position: relative;
 }
+.ft-glass-surface,
 .ft-glass-toolbar {
-  background: color-mix(in srgb, var(--glass-surface) 72%, transparent);
-  border-bottom: 1px solid color-mix(in srgb, var(--glass-border) 72%, transparent);
-  -webkit-backdrop-filter: blur(var(--glass-blur)) saturate(115%);
-  backdrop-filter: blur(var(--glass-blur)) saturate(115%);
+  background: linear-gradient(
+    180deg,
+    color-mix(in srgb, var(--glass-highlight) 18%, var(--glass-surface)),
+    var(--glass-surface)
+  );
+  border: 1px solid var(--glass-border);
+  box-shadow:
+    inset 0 1px 0 var(--liquid-rim),
+    inset 0 -1px 0 var(--liquid-edge),
+    var(--glass-shadow);
+  -webkit-backdrop-filter: blur(var(--glass-blur)) saturate(var(--glass-saturate)) brightness(1.02);
+  backdrop-filter: blur(var(--glass-blur)) saturate(var(--glass-saturate)) brightness(1.02);
+}
+html.dark .ft-glass-surface,
+html.dark .ft-glass-toolbar {
+  background: linear-gradient(
+    180deg,
+    rgba(255, 255, 255, 0.03),
+    transparent
+  ), var(--glass-surface);
+  -webkit-backdrop-filter: blur(var(--glass-blur)) saturate(160%);
+  backdrop-filter: blur(var(--glass-blur)) saturate(160%);
+}
+.ft-glass-surface::before,
+.ft-glass-toolbar::before {
+  content: "";
+  position: absolute;
+  top: 0;
+  left: 18px;
+  right: 18px;
+  height: 1px;
+  pointer-events: none;
+  z-index: 2;
+  background: linear-gradient(90deg, transparent, var(--liquid-rim), transparent);
+}
+html.dark .ft-glass-surface::before,
+html.dark .ft-glass-toolbar::before {
+  opacity: 0.45;
 }
 .ft-glass-control {
-  background: var(--glass-surface);
-  border: 1px solid color-mix(in srgb, var(--glass-border) 82%, transparent);
-  -webkit-backdrop-filter: blur(14px) saturate(112%);
-  backdrop-filter: blur(14px) saturate(112%);
-  transition: background-color 160ms var(--ease-out-expo), border-color 160ms var(--ease-out-expo), box-shadow 160ms var(--ease-out-expo), transform 160ms var(--ease-out-expo);
+  background: var(--glass-control-bg);
+  border: 1px solid var(--glass-control-border);
+  box-shadow: inset 0 1px 0 color-mix(in srgb, var(--liquid-rim) 55%, transparent);
+  -webkit-backdrop-filter: none;
+  backdrop-filter: none;
+  transition: background-color 150ms var(--ease-out-expo), border-color 150ms var(--ease-out-expo), box-shadow 150ms var(--ease-out-expo), transform 140ms var(--ease-out-expo);
 }
 .ft-glass-control:hover {
+  background: var(--glass-control-hover);
+  border-color: color-mix(in srgb, var(--primary) 28%, var(--glass-control-border));
+}
+.ft-glass-control:focus-visible {
+  box-shadow: 0 0 0 3px var(--highlight-bg);
+}
+.ft-glass-control:active {
+  transform: scale(0.985);
+}
+
+/* Elevated scrolling content surface (intentionally NO backdrop-filter). */
+.ft-content-card {
+  background: var(--content-card-bg);
+  border: 1px solid var(--content-card-border);
+  box-shadow:
+    inset 0 1px 0 color-mix(in srgb, var(--liquid-rim) 55%, transparent),
+    var(--content-card-shadow);
+}
+
+/* Desktop floating Liquid Glass composition: content glides underneath the
+   floating control layer instead of being boxed beneath a flat bar. */
+html:not(.platform-android) .ft-home-shell,
+html:not(.platform-android) .ft-player-shell,
+html:not(.platform-android) .ft-login-gate {
+  background: var(--ambient-canvas);
+}
+html:not(.platform-android) .ft-app-shell,
+html:not(.platform-android) .ft-settings-view {
+  position: relative;
+  background: transparent;
+}
+html:not(.platform-android) .ft-mac-drag-strip {
+  position: relative;
+  height: 22px;
+  flex-shrink: 0;
+  z-index: 30;
+  background: transparent;
+}
+.ft-rail-floating {
+  height: calc(100% - var(--ft-chrome-top) - 14px);
+  margin: var(--ft-chrome-top) 0 14px 14px;
+  border-radius: 24px;
+}
+.ft-floating-toolbar {
+  margin: 10px 12px 0;
+  border: 1px solid var(--glass-border);
+  border-radius: 20px;
+  overflow: visible;
+}
+html:not(.platform-android) .ft-player-header.ft-floating-toolbar {
+  margin: 8px 12px 0;
+  border-radius: 16px;
+}
+html:not(.platform-win):not(.platform-android) .ft-player-header.ft-floating-toolbar {
+  height: 46px;
+  margin: 2px 16px 8px;
+  padding-inline: 10px 10px;
+  border-radius: 9999px;
+}
+html.platform-win .ft-player-header.ft-floating-toolbar {
+  height: 44px;
+  margin: 8px 12px 6px;
+  border-radius: 16px;
+}
+.ft-player-tool-group,
+.ft-player-seg {
+  background: var(--glass-control-bg);
+  border: 1px solid var(--glass-control-border);
+  box-shadow: inset 0 1px 0 color-mix(in srgb, var(--liquid-rim) 45%, transparent);
+}
+.ft-tool-pill:not(.ft-tool-pill-active):not(:disabled):hover {
+  background: var(--glass-control-hover);
+}
+.ft-tool-pill-active {
+  background: var(--glass-active-bg);
+  border: 1px solid var(--glass-active-border);
+  color: var(--glass-active-fg);
+  box-shadow: inset 0 1px 0 color-mix(in srgb, var(--liquid-rim) 65%, transparent);
+}
+.ft-tool-pill-pending {
+  opacity: 0.56;
+  cursor: default;
+}
+.ft-player-seg-active {
+  background: rgba(255, 255, 255, 0.82);
+  color: var(--fg);
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.95),
+    0 2px 8px rgba(38, 43, 74, 0.08);
+}
+html.dark .ft-player-seg-active {
+  background: rgba(123, 142, 255, 0.28);
+  color: #FFFFFF;
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.16),
+    0 2px 8px rgba(0, 0, 0, 0.32);
+}
+html:not(.platform-android) .ft-home-header.ft-floating-toolbar,
+html:not(.platform-android) .ft-settings-header.ft-floating-toolbar {
+  position: relative;
+  top: auto;
+  left: auto;
+  right: auto;
+  margin: 0;
+  z-index: 25;
+  overflow: visible;
+  flex-shrink: 0;
+  border-radius: 0;
+  border: 0;
+  border-bottom: 1px solid transparent;
+  background: transparent;
+  box-shadow: none;
+  -webkit-backdrop-filter: none;
+  backdrop-filter: none;
+  transition:
+    background-color 180ms ease,
+    border-color 180ms ease,
+    box-shadow 180ms ease;
+}
+html:not(.platform-android) .ft-home-header.ft-floating-toolbar.is-scrolled,
+html:not(.platform-android) .ft-settings-header.ft-floating-toolbar.is-scrolled {
+  background: color-mix(in srgb, var(--bg) 76%, transparent);
+  -webkit-backdrop-filter: blur(20px) saturate(175%);
+  backdrop-filter: blur(20px) saturate(175%);
+  border-bottom-color: var(--glass-border);
+  box-shadow: 0 6px 20px -10px color-mix(in srgb, var(--fg) 14%, transparent);
+}
+html.dark:not(.platform-android) .ft-home-header.ft-floating-toolbar.is-scrolled,
+html.dark:not(.platform-android) .ft-settings-header.ft-floating-toolbar.is-scrolled {
+  background: rgba(11, 13, 18, 0.84);
+  border-bottom-color: rgba(255, 255, 255, 0.08);
+  box-shadow: 0 8px 24px -10px rgba(0, 0, 0, 0.58);
+}
+html:not(.platform-win):not(.platform-android) .ft-home-header.ft-floating-toolbar,
+html:not(.platform-win):not(.platform-android) .ft-settings-header.ft-floating-toolbar {
+  height: 52px;
+  padding-inline: 24px;
+}
+html.platform-win .ft-home-header.ft-floating-toolbar,
+html.platform-win .ft-settings-header.ft-floating-toolbar {
+  height: 48px;
+  margin: 0;
+  border-radius: 0;
+  padding-left: 24px;
+}
+html.ft-fullscreen:not(.platform-android) .ft-home-header.ft-floating-toolbar,
+html.ft-fullscreen:not(.platform-android) .ft-settings-header.ft-floating-toolbar {
+  margin-top: 0;
+}
+html.platform-win .ft-win-btn-close {
+  border-top-right-radius: 0;
+  border-bottom-right-radius: 0;
+}
+html:not(.platform-android) .ft-app-shell > #homeMain,
+html:not(.platform-android) .ft-settings-view > .ft-settings-main {
+  background: transparent;
+  margin: 0;
+  border: 0;
+  border-radius: 0;
+  padding-top: 8px;
+  padding-left: 24px;
+  padding-right: 24px;
+  padding-bottom: 28px;
+}
+html:not(.platform-android) .ft-scroll-edge-top {
+  -webkit-mask-image: linear-gradient(to bottom, transparent 0px, #000 14px, #000 100%);
+  mask-image: linear-gradient(to bottom, transparent 0px, #000 14px, #000 100%);
+}
+html:not(.platform-android) .ft-settings-content > section {
+  background: var(--content-card-bg);
+  border-color: var(--content-card-border);
+  box-shadow:
+    inset 0 1px 0 color-mix(in srgb, var(--liquid-rim) 55%, transparent),
+    var(--content-card-shadow);
+}
+html.dark:not(.platform-android) .ft-settings-content > section {
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.05),
+    var(--content-card-shadow);
+}
+html:not(.platform-android) .ft-login-gate-emblem {
   background: var(--glass-surface-strong);
-  border-color: var(--glass-highlight);
+  border: 1px solid var(--glass-border);
+  box-shadow:
+    inset 0 1px 0 var(--liquid-rim),
+    var(--glass-shadow);
+  -webkit-backdrop-filter: blur(18px) saturate(160%);
+  backdrop-filter: blur(18px) saturate(160%);
 }
-.ft-glass-control:focus-within {
-  box-shadow: 0 0 0 3px var(--highlight-bg), 0 8px 22px rgba(49, 50, 59, 0.08);
+html:not(.platform-android) .ft-popover,
+html:not(.platform-android) .ft-modal-panel {
+  border-color: var(--glass-border);
+  box-shadow:
+    inset 0 1px 0 var(--liquid-rim),
+    inset 0 -1px 0 var(--liquid-edge),
+    var(--glass-shadow);
+  -webkit-backdrop-filter: blur(24px) saturate(180%);
+  backdrop-filter: blur(24px) saturate(180%);
+  background: var(--glass-surface-strong);
 }
+html:not(.platform-android) .ft-popover-up {
+  background: rgba(18, 20, 28, 0.92);
+  border: 1px solid rgba(255, 255, 255, 0.12);
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.08),
+    0 16px 40px rgba(0, 0, 0, 0.48),
+    0 4px 12px rgba(0, 0, 0, 0.28);
+  -webkit-backdrop-filter: blur(22px) saturate(160%);
+  backdrop-filter: blur(22px) saturate(160%);
+}
+.ft-course-card > div:first-child {
+  border-color: color-mix(in srgb, var(--glass-highlight) 58%, var(--outline-variant));
+  box-shadow: inset 0 1px 0 color-mix(in srgb, var(--glass-highlight) 48%, transparent), 0 10px 26px color-mix(in srgb, var(--fg) 8%, transparent);
+}
+html.dark .ft-course-card > div:first-child {
+  border-color: rgba(255, 255, 255, 0.09);
+  box-shadow: 0 10px 26px rgba(0, 0, 0, 0.40);
+}
+
+
+@media (max-width: 767px) {
+  .ft-rail-floating {
+    height: 100%;
+    margin: 0;
+    border-radius: 0;
+  }
+  .ft-floating-toolbar {
+    margin: 0;
+    border-radius: 0;
+    border-left: 0;
+    border-right: 0;
+  }
+  html:not(.platform-android) .ft-home-header.ft-floating-toolbar,
+  html:not(.platform-android) .ft-settings-header.ft-floating-toolbar {
+    position: relative;
+    top: auto;
+    left: auto;
+    right: auto;
+    height: auto;
+    border-radius: 0;
+    padding-inline: 12px;
+  }
+  html:not(.platform-android) .ft-app-shell > #homeMain,
+  html:not(.platform-android) .ft-settings-view > .ft-settings-main {
+    padding-top: 12px;
+    padding-left: 12px;
+    padding-right: 12px;
+    padding-bottom: 24px;
+  }
+}
+
 @supports not (color: color-mix(in srgb, white, black)) {
   .ft-glass-toolbar,
   .ft-glass-control {
@@ -249,10 +562,36 @@ html.dark {
   overflow: hidden;
   cursor: grab;
   touch-action: none;
-  z-index: 20;
+  z-index: 36;
+  isolation: isolate;
+  transform: translateZ(0);
+  backface-visibility: hidden;
+  -webkit-backface-visibility: hidden;
   box-shadow: var(--shadow-pip), 0 0 0 1px rgba(255, 255, 255, 0.14);
   background: #0d0e12;
   transition: box-shadow 120ms ease-out;
+}
+.ft-pip.is-pip-interacting,
+.ft-mini-player.is-pip-interacting {
+  animation: none !important;
+  transition: none !important;
+  will-change: transform;
+}
+.ft-pip.is-pip-resizing,
+.ft-mini-player.is-pip-resizing {
+  animation: none !important;
+  transition: none !important;
+  will-change: transform;
+}
+#pStage:has(
+  #pStageLoading:not(.hidden),
+  #pPipActiveOverlay:not(.hidden),
+  #pStageError:not(.hidden),
+  #pCropOverlay:not(.hidden),
+  #pAutoNextCard:not(.hidden),
+  #pControlsOverlay [id$="Menu"]:not(.hidden)
+) .ft-pip {
+  z-index: 20;
 }
 .ft-pip:active {
   cursor: grabbing;
@@ -260,17 +599,27 @@ html.dark {
 }
 .ft-pip-controls {
   position: absolute;
-  z-index: 5;
+  z-index: 20;
   opacity: 0;
   pointer-events: none;
   transition: opacity 160ms ease-out;
 }
-.ft-pip-controls button {
-  pointer-events: auto;
+/* Keep overlay transparent to pointer events so drag & corner resize handles stay responsive everywhere;
+   only explicit buttons capture clicks. */
+.ft-pip-controls,
+.ft-mini-controls {
+  pointer-events: none !important;
+}
+.ft-pip-controls button,
+.ft-mini-controls button {
+  position: relative;
+  z-index: 25;
+  cursor: pointer;
+  pointer-events: auto !important;
 }
 .ft-pip-resize-handle {
   position: absolute;
-  z-index: 4;
+  z-index: 15;
   touch-action: none;
   opacity: 0;
   transition: opacity 160ms ease-out;
@@ -281,25 +630,48 @@ html.dark {
   outline-offset: -2px;
 }
 .ft-pip-resize-n,
-.ft-pip-resize-s { left: 12px; right: 12px; height: 12px; }
+.ft-pip-resize-s { left: 20px; right: 20px; height: 10px; }
 .ft-pip-resize-n { top: 0; cursor: ns-resize; }
 .ft-pip-resize-s { bottom: 0; cursor: ns-resize; }
 .ft-pip-resize-e,
-.ft-pip-resize-w { top: 12px; bottom: 12px; width: 12px; }
+.ft-pip-resize-w { top: 20px; bottom: 20px; width: 10px; }
 .ft-pip-resize-e { right: 0; cursor: ew-resize; }
 .ft-pip-resize-w { left: 0; cursor: ew-resize; }
 .ft-pip-resize-ne,
 .ft-pip-resize-se,
 .ft-pip-resize-sw,
-.ft-pip-resize-nw { width: 18px; height: 18px; }
+.ft-pip-resize-nw { width: 20px; height: 20px; }
 .ft-pip-resize-ne { top: 0; right: 0; cursor: nesw-resize; }
 .ft-pip-resize-se { right: 0; bottom: 0; cursor: nwse-resize; }
 .ft-pip-resize-sw { left: 0; bottom: 0; cursor: nesw-resize; }
 .ft-pip-resize-nw { left: 0; top: 0; cursor: nwse-resize; }
-.ft-pip:hover .ft-pip-resize-handle,
+.ft-pip-resize-nw::after,
+.ft-pip-resize-ne::after,
+.ft-pip-resize-sw::after,
+.ft-pip-resize-se::after {
+  content: '';
+  position: absolute;
+  width: 12px;
+  height: 12px;
+  border-color: rgba(255, 255, 255, 0.85);
+  border-style: solid;
+  border-width: 0;
+  filter: drop-shadow(0 1px 2px rgba(0, 0, 0, 0.6));
+}
+.ft-pip-resize-nw::after { top: 4px; left: 4px; border-top-width: 2px; border-left-width: 2px; border-top-left-radius: 10px; }
+.ft-pip-resize-ne::after { top: 4px; right: 4px; border-top-width: 2px; border-right-width: 2px; border-top-right-radius: 10px; }
+.ft-pip-resize-sw::after { bottom: 4px; left: 4px; border-bottom-width: 2px; border-left-width: 2px; border-bottom-left-radius: 10px; }
+.ft-pip-resize-se::after { bottom: 4px; right: 4px; border-bottom-width: 2px; border-right-width: 2px; border-bottom-right-radius: 10px; }
 .ft-pip:focus-within .ft-pip-resize-handle,
+.ft-mini-player:focus-within .ft-pip-resize-handle,
 .ft-pip-resize-handle.is-resizing {
   opacity: 1;
+}
+@media (hover: hover) {
+  .ft-pip:hover .ft-pip-resize-handle,
+  .ft-mini-player:hover .ft-pip-resize-handle {
+    opacity: 1;
+  }
 }
 @container (max-width: 220px) {
   .ft-pip-controls {
@@ -320,10 +692,9 @@ html.dark {
     font-size: 10px !important;
     white-space: nowrap;
     position: absolute;
-    bottom: 4px;
+    bottom: 12px;
     left: 50%;
     transform: translateX(-50%);
-    z-index: 2;
     min-height: 22px;
     height: 22px;
     line-height: 1;
@@ -342,9 +713,24 @@ html.dark {
     justify-content: center;
   }
 }
-.ft-pip:hover .ft-pip-controls,
-.ft-pip:focus-within .ft-pip-controls {
+.ft-pip:focus-within .ft-pip-controls,
+.ft-pip.pip-controls-visible .ft-pip-controls {
   opacity: 1;
+}
+@media (hover: hover) {
+  .ft-pip:hover .ft-pip-controls {
+    opacity: 1;
+  }
+}
+/* Touch devices have no reliable hover state. A tap on the PiP surface toggles
+   its controls, while the resize handles remain discoverable for touch. */
+@media (hover: none) {
+  .ft-pip {
+    cursor: default;
+  }
+  .ft-pip.pip-controls-visible .ft-pip-resize-handle {
+    opacity: 1;
+  }
 }
 
 /* Split divider handle */
@@ -605,22 +991,57 @@ html.dark mark.ft-mark {
   position: fixed;
   right: 20px;
   bottom: 20px;
-  width: 320px;
+  width: 360px;
+  min-width: 260px;
   aspect-ratio: 16 / 9;
   border-radius: 16px;
   overflow: hidden;
   z-index: 40;
   background: #0d0e12;
+  cursor: grab;
+  touch-action: none;
+  container-type: inline-size;
+  isolation: isolate;
+  transform: translateZ(0);
+  backface-visibility: hidden;
+  -webkit-backface-visibility: hidden;
   box-shadow: var(--shadow-pip), 0 0 0 1px var(--outline-variant);
-  transition: opacity 180ms ease, transform 200ms cubic-bezier(0.22, 1, 0.36, 1);
+  transition: opacity 180ms ease;
+}
+.ft-mini-player:active {
+  cursor: grabbing;
+  box-shadow: var(--shadow-pip), 0 0 0 2px var(--primary);
 }
 .ft-mini-controls {
   opacity: 0;
   transition: opacity 150ms ease;
 }
 .ft-mini-player:hover .ft-mini-controls,
-.ft-mini-player:focus-within .ft-mini-controls {
+.ft-mini-player:focus-within .ft-mini-controls,
+.ft-mini-player.ft-mini-controls-visible .ft-mini-controls {
   opacity: 1;
+}
+html.platform-android .ft-mini-player #ftMiniSysPipBtn {
+  display: none !important;
+}
+html.platform-android .ft-mini-player:not(.ft-mini-controls-visible) .ft-mini-controls button {
+  pointer-events: none !important;
+}
+html.platform-android .ft-mini-player #ftMiniCloseBtn {
+  width: 30px !important;
+  height: 30px !important;
+}
+html.platform-android .ft-mini-player #ftMiniPlayBtn {
+  width: 32px !important;
+  height: 32px !important;
+}
+html.platform-android .ft-mini-player #ftMiniExpandBtn {
+  min-height: 30px !important;
+  padding: 0 10px !important;
+}
+html.platform-android .ft-mini-player #ftMiniTitle,
+html.platform-android .ft-mini-player #ftMiniSub {
+  text-shadow: 0 1px 2px rgba(0, 0, 0, 0.65);
 }
 
 /* Floating auto-hiding playback control bar */
@@ -633,6 +1054,152 @@ html.dark mark.ft-mark {
   opacity: 0;
   transform: translateY(8px);
   pointer-events: none;
+}
+
+/* Anthropomorphic brand cloud draggable progress bar (eyes follow drag direction) */
+.ft-timeline {
+  transform: translateZ(0);
+  isolation: isolate;
+}
+.ft-timeline .ft-heat-svg {
+  height: 18px;
+  opacity: 0.48;
+  transition: opacity 160ms ease;
+}
+.ft-timeline:hover .ft-heat-svg {
+  opacity: 0.92;
+}
+.ft-timeline.is-scrubbing .ft-heat-svg {
+  opacity: 1;
+  transition: none;
+}
+.ft-heat-active-area {
+  fill: rgba(56, 189, 248, 0.32);
+}
+.ft-heat-active-line {
+  stroke: rgba(186, 230, 253, 0.92);
+}
+.ft-timeline-bar-wrap {
+  position: relative;
+  display: flex;
+  align-items: flex-start;
+  width: 100%;
+  height: 6px;
+  margin-top: 0;
+}
+.ft-timeline-track {
+  position: relative;
+  height: 3px;
+  border-radius: 9999px;
+  background: rgba(255, 255, 255, 0.22);
+  overflow: hidden;
+  transition: height 150ms var(--ease-out-expo);
+}
+.ft-timeline:hover .ft-timeline-track {
+  height: 6px;
+}
+.ft-timeline.is-scrubbing .ft-timeline-track {
+  height: 6px;
+  transition: none;
+}
+.ft-timeline-buffer {
+  position: absolute;
+  inset: 0 auto 0 0;
+  background: rgba(255, 255, 255, 0.22);
+  border-radius: inherit;
+  transition: width 180ms linear;
+}
+.ft-timeline.is-scrubbing .ft-timeline-buffer {
+  transition: none;
+}
+.ft-timeline-fill {
+  position: relative;
+  z-index: 2;
+  height: 100%;
+  border-radius: inherit;
+  background: linear-gradient(90deg, #3B82F6 0%, #60A5FA 55%, #93C5FD 100%);
+  transition: box-shadow 160ms ease;
+}
+.ft-timeline.is-scrubbing .ft-timeline-fill {
+  box-shadow: 0 0 8px rgba(96, 165, 250, 0.45);
+  transition: none;
+}
+.ft-timeline-scrub-range {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  z-index: 3;
+  background: rgba(147, 197, 253, 0.38);
+  pointer-events: none;
+}
+.ft-scrub-needle {
+  position: absolute;
+  top: 10px;
+  bottom: 9px;
+  width: 1.5px;
+  transform: translateX(-50%);
+  background: linear-gradient(180deg, rgba(186, 230, 253, 0.15), rgba(255, 255, 255, 0.9) 70%, #FFFFFF);
+  z-index: 5;
+  pointer-events: none;
+}
+.ft-timeline.is-scrubbing .ft-scrub-needle {
+  display: none !important;
+}
+.ft-scrub-thumb {
+  position: absolute;
+  top: 3px;
+  z-index: 6;
+  width: 28px;
+  height: 21px;
+  transform: translate(-50%, -50%) scale(0);
+  opacity: 0;
+  transition: transform 150ms var(--ease-spring), opacity 130ms ease;
+  pointer-events: none;
+}
+.ft-cloud-eyes {
+  transition: transform 380ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+.ft-timeline:hover .ft-scrub-thumb {
+  opacity: 1;
+  transform: translate(-50%, -50%) scale(1);
+}
+.ft-timeline.is-scrubbing .ft-scrub-thumb {
+  opacity: 1;
+  transform: translate(-50%, -50%) scale(1.08);
+  transition: none;
+}
+.ft-scrub-thumb[data-scrub-dir="right"] .ft-cloud-eyes {
+  transform: translateX(2.4px);
+}
+.ft-scrub-thumb[data-scrub-dir="left"] .ft-cloud-eyes {
+  transform: translateX(-2.4px);
+}
+.ft-scrub-tip {
+  position: absolute;
+  bottom: calc(100% + 10px);
+  transform: translateX(-50%);
+  z-index: 40;
+  padding: 4px;
+  border-radius: 10px;
+  background: rgba(16, 19, 30, 0.92);
+  border: 1px solid rgba(255, 255, 255, 0.16);
+  box-shadow: 0 10px 28px rgba(0, 0, 0, 0.48);
+  white-space: nowrap;
+}
+#pHoverTipDelta.is-forward,
+#pHoverTipDelta.is-backward {
+  color: #93C5FD;
+}
+@media (prefers-reduced-motion: reduce) {
+  .ft-scrub-thumb,
+  .ft-cloud-eyes,
+  .ft-timeline .ft-heat-svg,
+  .ft-timeline-track {
+    transition: none;
+  }
+  .ft-timeline.is-scrubbing .ft-scrub-thumb {
+    transform: translate(-50%, -50%) scale(1);
+  }
 }
 
 /* Translucent range slider for floating dark glass overlay */
@@ -694,6 +1261,13 @@ html.ft-fullscreen .ft-mac-drag-strip {
 html.ft-fullscreen .ft-rail-aside {
   padding-top: 16px !important;
 }
+html.ft-fullscreen:not(.platform-win):not(.platform-android) {
+  --ft-chrome-top: 12px;
+}
+html.ft-fullscreen:not(.platform-win):not(.platform-android) .ft-rail-floating {
+  height: calc(100% - var(--ft-chrome-top) - 14px);
+  margin-top: var(--ft-chrome-top);
+}
 html.ft-fullscreen .ft-player-titlebar {
   display: none !important;
 }
@@ -715,6 +1289,13 @@ html.ft-fullscreen .ft-player-sidebar {
 /* Windows native titlebar layout adjustments (A1 unified frameless chrome) */
 html.platform-win .ft-mac-drag-strip {
   display: none !important;
+}
+html.platform-win {
+  --ft-chrome-top: 10px;
+}
+html.platform-win .ft-rail-floating {
+  height: calc(100% - var(--ft-chrome-top) - 14px);
+  margin-top: var(--ft-chrome-top);
 }
 html.platform-win .ft-player-titlebar {
   display: none !important;
@@ -875,6 +1456,17 @@ html.platform-android .ft-player-sidebar {
 html.platform-android button {
   -webkit-tap-highlight-color: transparent;
 }
+/* Center Android course search modal horizontally while keeping it clear of floating keyboards. */
+html.platform-android #pCourseSearchModal.ft-course-search-keyboard-safe {
+  justify-content: center !important;
+  padding-top: calc(var(--ft-safe-top, 0px) + 28px) !important;
+  padding-left: calc(var(--ft-safe-left, 0px) + 16px) !important;
+  padding-right: calc(var(--ft-safe-right, 0px) + 16px) !important;
+}
+html.platform-android #pCourseSearchModal.ft-course-search-keyboard-safe > .ft-modal-panel {
+  width: min(600px, calc(100vw - var(--ft-safe-left, 0px) - var(--ft-safe-right, 0px) - 32px)) !important;
+  max-height: 54vh !important;
+}
 
 /* Compact width responsive layout (< 768px: phones & narrow tablet split-screen) */
 @media (max-width: 767px) {
@@ -952,7 +1544,7 @@ html.platform-android button {
   }
   .ft-rail-nav button {
     padding: 6px 4px !important;
-    min-height: 44px;
+    min-height: 48px;
     min-width: 68px;
     flex: 0 0 68px;
   }
@@ -975,9 +1567,20 @@ html.platform-android button {
     padding: 6px 8px !important;
     min-height: 44px;
   }
+  html.platform-android .ft-rail-footer #railSettingsBtn {
+    display: flex !important;
+    width: auto !important;
+    min-width: 48px;
+    padding: 6px 8px !important;
+    min-height: 44px;
+    color: var(--fg-muted);
+  }
+  html.platform-android .ft-rail-footer #railAccountBtn {
+    display: none !important;
+  }
   .ft-rail-footer #railAccountBtn {
-    width: 34px !important;
-    height: 34px !important;
+    width: 48px !important;
+    height: 48px !important;
     margin-top: 0 !important;
   }
 
@@ -1051,6 +1654,41 @@ html.platform-android button {
     flex: 1 0 100% !important;
     width: 100%;
     max-width: none !important;
+    padding: 4px;
+  }
+
+  /* Offline has no search field. Remove its flex spacer from the portrait
+     flow so the section title stays at the leading edge. */
+  .ft-home-header-offline {
+    justify-content: flex-start !important;
+  }
+  .ft-home-header-offline > .ft-home-spacer {
+    display: none !important;
+  }
+  .ft-home-header-offline > div:first-child {
+    margin-right: auto;
+  }
+  .ft-home-header-offline > div:last-child {
+    margin-left: 0 !important;
+  }
+
+  /* Settings uses compact cards on Android so each group reads as one task
+     and the bottom navigation remains visible while scrolling. */
+  .ft-settings-main {
+    padding: 8px 12px calc(86px + env(safe-area-inset-bottom)) !important;
+  }
+  .ft-settings-content {
+    width: 100% !important;
+    max-width: none !important;
+    gap: 10px !important;
+  }
+  .ft-settings-content > section {
+    padding: 14px !important;
+    border-radius: 16px !important;
+    gap: 10px !important;
+  }
+  .ft-settings-content button:not([role="switch"]) {
+    min-height: 36px;
   }
 }
 
@@ -1065,5 +1703,1260 @@ html.platform-android button {
   .ft-rail-nav button {
     min-width: 0;
     flex: 1 1 0;
+  }
+}
+
+/* Android portrait settings follows a native preference page rhythm. Keep a
+   clear app bar, a centered readable column and stacked option groups instead
+   of spreading desktop rows across the whole tablet width. */
+@media (orientation: portrait) {
+  html.platform-android .ft-settings-view {
+    background: var(--bg) !important;
+  }
+  html.platform-android .ft-settings-header {
+    min-height: 64px !important;
+    height: auto !important;
+    padding: 10px 16px !important;
+    background: var(--surface-low) !important;
+    border-bottom: 1px solid var(--outline-variant);
+    box-shadow: 0 2px 12px rgba(49, 50, 59, 0.06);
+  }
+  html.dark.platform-android .ft-settings-header {
+    box-shadow: 0 2px 14px rgba(0, 0, 0, 0.22);
+  }
+  html.platform-android .ft-settings-header h1 {
+    font-size: 20px !important;
+    letter-spacing: -0.01em;
+  }
+  html.platform-android .ft-settings-header > div:first-child {
+    width: 100%;
+  }
+  html.platform-android .ft-settings-main {
+    padding: 14px 12px calc(92px + env(safe-area-inset-bottom)) !important;
+    background: var(--bg) !important;
+  }
+  html.platform-android .ft-settings-content {
+    width: 100% !important;
+    max-width: 720px !important;
+    margin: 0 auto !important;
+    gap: 12px !important;
+  }
+  html.platform-android .ft-settings-content > section {
+    padding: 16px !important;
+    border-radius: 18px !important;
+    box-shadow: 0 4px 18px rgba(49, 50, 59, 0.06);
+  }
+  html.dark.platform-android .ft-settings-content > section {
+    box-shadow: 0 4px 20px rgba(0, 0, 0, 0.22);
+  }
+  html.platform-android .ft-settings-content > section:first-child > div:last-child,
+  html.platform-android .ft-settings-content > section:nth-child(2) .space-y-3 > div {
+    align-items: flex-start !important;
+    flex-direction: column !important;
+    gap: 8px !important;
+  }
+  html.platform-android .ft-settings-content > section:first-child > div:last-child > div:last-child,
+  html.platform-android .ft-settings-content > section:nth-child(2) .space-y-3 > div > div:last-child {
+    width: 100%;
+    justify-content: flex-start !important;
+    overflow-x: auto;
+    padding-bottom: 2px;
+    scrollbar-width: none;
+  }
+  html.platform-android .ft-settings-content > section:first-child > div:last-child > div:last-child::-webkit-scrollbar,
+  html.platform-android .ft-settings-content > section:nth-child(2) .space-y-3 > div > div:last-child::-webkit-scrollbar {
+    display: none;
+  }
+  html.platform-android .ft-settings-content > section:nth-child(4) .grid {
+    grid-template-columns: 1fr !important;
+  }
+  html.platform-android .ft-settings-content button:not([role="switch"]) {
+    min-height: 36px;
+  }
+}
+
+/* Keep the Android portrait search and course feed in one continuous surface. */
+@media (max-width: 767px) and (orientation: portrait) {
+  html.platform-android .ft-home-header:not(.ft-home-header-offline) {
+    background: color-mix(in srgb, var(--surface-low) 42%, transparent) !important;
+    border: 0 !important;
+    border-bottom-color: transparent !important;
+    box-shadow: none !important;
+  }
+  html.platform-android .ft-app-shell > #homeMain {
+    /* The header and the first course surface share one material layer so the
+       title/search/term row does not read like a detached toolbar. */
+    background: color-mix(in srgb, var(--surface-low) 42%, transparent) !important;
+    border: 0 !important;
+    border-radius: 0 !important;
+    margin-top: 0 !important;
+    padding-top: 4px !important;
+  }
+}
+
+/* Single-layer recessed search capsule & tactile tinted glass selection. */
+.ft-home-header .ft-home-search {
+  padding: 0;
+  cursor: text;
+  z-index: 2;
+  border: 1px solid var(--glass-control-border);
+  border-radius: 9999px;
+  background: var(--glass-control-bg);
+  box-shadow: inset 0 1px 2px rgba(0, 0, 0, 0.04);
+  -webkit-backdrop-filter: none;
+  backdrop-filter: none;
+  transition: border-color 160ms var(--ease-out-expo), box-shadow 160ms var(--ease-out-expo), background-color 160ms var(--ease-out-expo);
+}
+.ft-home-header .ft-home-search:focus-within {
+  border-color: color-mix(in srgb, var(--primary) 55%, var(--glass-control-border));
+  background: color-mix(in srgb, var(--surface-lowest) 65%, transparent);
+  box-shadow: 0 0 0 3px var(--highlight-bg);
+}
+html.dark .ft-home-header .ft-home-search:focus-within {
+  background: rgba(26, 31, 44, 0.92);
+  border-color: rgba(123, 142, 255, 0.65);
+}
+.ft-home-header .ft-home-search .ft-field {
+  height: 100%;
+  cursor: text;
+  border: 0 !important;
+  border-radius: 9999px !important;
+  background: transparent !important;
+  box-shadow: none !important;
+}
+/* Keep the term list outside the rounded toolbar clipping layer. */
+.ft-home-header {
+  overflow: visible !important;
+}
+.ft-settings-pill {
+  transition: transform 120ms var(--ease-out-expo), background-color 140ms ease, border-color 140ms ease, color 140ms ease, box-shadow 140ms ease;
+}
+html:not(.platform-android) .ft-settings-pill[aria-pressed='true'] {
+  font-weight: 600;
+  background: var(--primary) !important;
+  border-color: var(--primary) !important;
+  color: var(--on-primary) !important;
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.22),
+    0 3px 10px color-mix(in srgb, var(--primary) 34%, transparent);
+}
+html.dark:not(.platform-android) .ft-settings-pill[aria-pressed='true'] {
+  border-color: rgba(255, 255, 255, 0.18) !important;
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.24),
+    0 4px 14px rgba(123, 142, 255, 0.38);
+}
+html:not(.platform-android) .ft-settings-pill[aria-pressed='false'] {
+  background: var(--surface-low);
+  color: var(--fg-muted);
+  border-color: var(--outline-variant);
+}
+.ft-settings-pill[aria-pressed='false']:hover {
+  border-color: color-mix(in srgb, var(--primary) 36%, var(--outline-variant));
+}
+.ft-settings-pill:active {
+  transform: scale(0.97);
+}
+.ft-settings-pill:focus-visible {
+  outline: 2px solid var(--primary);
+  outline-offset: 2px;
+}
+.ft-nav-item {
+  transition: transform 120ms var(--ease-out-expo), background-color 150ms ease, color 150ms ease, box-shadow 150ms ease, border-color 150ms ease;
+}
+html:not(.platform-android) .ft-nav-item {
+  border: 1px solid transparent;
+}
+html:not(.platform-android) .ft-nav-item-active {
+  font-weight: 600;
+  background: var(--glass-active-bg) !important;
+  border-color: var(--glass-active-border) !important;
+  color: var(--glass-active-fg) !important;
+  box-shadow:
+    inset 0 1px 0 color-mix(in srgb, var(--liquid-rim) 70%, transparent),
+    0 3px 10px color-mix(in srgb, var(--primary) 12%, transparent);
+}
+html.dark:not(.platform-android) .ft-nav-item-active {
+  background: rgba(123, 142, 255, 0.22) !important;
+  border-color: rgba(123, 142, 255, 0.34) !important;
+  color: #EEF1FF !important;
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.12),
+    0 4px 12px rgba(0, 0, 0, 0.28);
+}
+.ft-nav-item:active {
+  transform: scale(0.96);
+}
+.ft-nav-item:focus-visible {
+  outline: 2px solid var(--primary);
+  outline-offset: 2px;
+}
+@media (max-width: 767px) {
+  html.platform-android .ft-rail-footer #railSettingsBtn.ft-nav-item-active {
+    min-width: 68px;
+    padding-inline: 12px !important;
+    color: var(--on-primary-container) !important;
+  }
+}
+
+/* 1.3dev liquid-glass interaction details. Header sides share the same
+   flexible track so the search capsule stays optically centered. */
+.ft-home-header-grid {
+  display: grid !important;
+  grid-template-columns: minmax(140px, 1fr) minmax(240px, 440px) minmax(200px, 1fr);
+  align-items: center;
+}
+.ft-home-header-grid .ft-home-header-leading {
+  grid-column: 1;
+  min-width: 0;
+  justify-self: start;
+}
+.ft-home-header-grid .ft-home-search {
+  grid-column: 2;
+  width: 100%;
+  max-width: none;
+  justify-self: center;
+}
+.ft-home-header-grid .ft-home-header-trailing {
+  grid-column: 3;
+  min-width: 0;
+  justify-self: end;
+  justify-content: flex-end;
+}
+.ft-home-header-grid .ft-home-spacer {
+  grid-column: 2;
+  width: 100%;
+}
+.ft-glass-capsule {
+  position: relative;
+}
+.ft-glass-capsule:active {
+  transform: scale(0.985);
+}
+.ft-home-search .ft-field {
+  position: relative;
+  z-index: 1;
+  display: block;
+  line-height: 1.25;
+  padding-top: 0 !important;
+  padding-bottom: 0 !important;
+}
+/* Searching is a text-entry task. Keep the field visually steady while it is
+   focused and strictly single-layer with no nested glass border or shadow. */
+.ft-home-search.ft-glass-capsule:hover,
+.ft-home-search.ft-glass-capsule:active,
+.ft-home-search.ft-glass-capsule:focus-within {
+  transform: none !important;
+}
+.ft-home-search .ft-glass-control,
+.ft-home-search .ft-glass-control:hover,
+.ft-home-search .ft-glass-control:active,
+.ft-home-search .ft-glass-control:focus,
+.ft-home-search .ft-glass-control:focus-visible,
+.ft-home-search .ft-glass-control:focus-within {
+  outline: none !important;
+  transform: none !important;
+  border: 0 !important;
+  background: transparent !important;
+  box-shadow: none !important;
+  -webkit-backdrop-filter: none !important;
+  backdrop-filter: none !important;
+  transition: none !important;
+}
+.ft-home-search .ft-glass-control::before,
+.ft-home-search .ft-glass-control::after {
+  display: none !important;
+}
+@media (prefers-reduced-transparency: reduce) {
+  .ft-glass-surface,
+  .ft-glass-toolbar,
+  .ft-glass-control,
+  .ft-popover,
+  .ft-popover-up,
+  .ft-modal-panel,
+  .ft-login-gate-emblem,
+  .ft-home-header .ft-home-search {
+    -webkit-backdrop-filter: none !important;
+    backdrop-filter: none !important;
+  }
+  .ft-glass-surface,
+  .ft-glass-toolbar,
+  .ft-popover,
+  .ft-modal-panel,
+  .ft-login-gate-emblem {
+    background: var(--surface-low) !important;
+  }
+  .ft-glass-control,
+  .ft-player-tool-group,
+  .ft-player-seg,
+  .ft-content-card,
+  .ft-home-header .ft-home-search {
+    background: var(--surface-container) !important;
+  }
+}
+@media (forced-colors: active) {
+  .ft-glass-surface,
+  .ft-glass-toolbar,
+  .ft-glass-control,
+  .ft-content-card,
+  .ft-popover,
+  .ft-modal-panel {
+    border: 1px solid CanvasText !important;
+  }
+}
+@media (max-width: 767px) {
+  .ft-home-header-grid {
+    display: flex !important;
+  }
+  .ft-home-header-grid .ft-home-search {
+    width: auto;
+    max-width: none;
+  }
+  .ft-home-header-grid .ft-home-header-trailing {
+    justify-self: auto;
+  }
+}
+
+/* Keep the compact Android header in two rows even while the IME is open.
+   Android may report a landscape CSS viewport after the keyboard appears,
+   while the physical device is still held in portrait. */
+@media (max-width: 767px) {
+  html.platform-android .ft-home-header:not(.ft-home-header-offline) {
+    height: auto !important;
+    min-height: 96px !important;
+    flex-wrap: wrap !important;
+    align-content: center;
+    gap: 8px !important;
+    padding: 8px 12px !important;
+  }
+  html.platform-android .ft-home-header:not(.ft-home-header-offline) > .ft-home-header-leading {
+    order: 1;
+    flex: 1 1 auto;
+    min-width: 0;
+  }
+  html.platform-android .ft-home-header:not(.ft-home-header-offline) > .ft-home-header-trailing {
+    order: 2;
+    margin-left: auto;
+    height: 36px !important;
+    flex: 0 0 auto;
+  }
+  html.platform-android .ft-home-header:not(.ft-home-header-offline) > .ft-home-search {
+    order: 3;
+    flex: 1 0 100% !important;
+    width: 100% !important;
+    max-width: none !important;
+  }
+}
+
+/* The 1.3 desktop capsule motion stays out of the Android layout. */
+html.platform-android .ft-glass-capsule {
+  animation: none !important;
+  transform: none !important;
+}
+html.platform-android .ft-glass-capsule::after {
+  display: none;
+}
+html.platform-android .ft-home-header-grid {
+  display: flex !important;
+  grid-template-columns: none;
+}
+html.platform-android .ft-home-header-grid .ft-home-search {
+  width: auto;
+  max-width: none;
+}
+
+/* Android landscape keeps the top actions in one tactile capsule. The
+   account identity stays in Settings so the rail remains focused on course
+   navigation. */
+html.platform-android .ft-rail-footer #railAccountBtn {
+  display: none !important;
+}
+@media (min-width: 768px) and (orientation: landscape) {
+  /* The Android WebView has no desktop drag strip, so the vertical rail and
+     horizontal toolbar share the same top and bottom edges. */
+  html.platform-android .ft-rail-floating {
+    height: calc(100% - 24px) !important;
+    margin-top: 12px !important;
+  }
+  html.platform-android .ft-home-header:not(.ft-home-header-offline) {
+    height: 64px !important;
+    min-height: 64px !important;
+    margin: 12px 16px 0 !important;
+    padding: 8px 18px !important;
+    border-radius: 9999px !important;
+    border: 1px solid color-mix(in srgb, var(--glass-border) 90%, var(--outline-variant)) !important;
+    background: color-mix(in srgb, var(--surface-low) 72%, transparent) !important;
+    box-shadow: inset 0 1px 0 color-mix(in srgb, var(--glass-highlight) 76%, transparent), 0 8px 22px color-mix(in srgb, var(--fg) 7%, transparent) !important;
+  }
+  html.platform-android .ft-home-header:not(.ft-home-header-offline) .ft-home-search {
+    flex: 1 1 auto !important;
+    min-width: 280px;
+  }
+}
+
+/* Android portrait keeps the title and term selector on one stable row, with
+   the search field on its own row. This prevents IME resize and focus changes
+   from making the search field merge into the title bar or cover the term
+   selector. */
+@media (max-width: 767px) and (orientation: portrait) {
+  html.platform-android .ft-home-header-grid:not(.ft-home-header-offline) {
+    display: grid !important;
+    grid-template-columns: minmax(0, 1fr) auto;
+    grid-template-rows: minmax(40px, auto) auto;
+    align-items: center;
+    column-gap: 10px !important;
+    row-gap: 8px !important;
+    min-height: 96px !important;
+    height: auto !important;
+    padding: 8px 12px !important;
+    overflow: visible !important;
+  }
+  html.platform-android .ft-home-header-grid:not(.ft-home-header-offline) .ft-home-header-leading {
+    grid-column: 1;
+    grid-row: 1;
+    min-width: 0;
+  }
+  html.platform-android .ft-home-header-grid:not(.ft-home-header-offline) .ft-home-header-trailing {
+    grid-column: 2;
+    grid-row: 1;
+    min-width: 0;
+    height: 40px !important;
+    margin-left: 0 !important;
+  }
+  html.platform-android .ft-home-header-grid:not(.ft-home-header-offline) .ft-home-search {
+    grid-column: 1 / -1;
+    grid-row: 2;
+    width: 100% !important;
+    min-width: 0 !important;
+    max-width: none !important;
+    flex: none !important;
+  }
+  html.platform-android .ft-home-header-grid:not(.ft-home-header-offline) .ft-home-header-trailing #homeTermBtn {
+    min-width: 0 !important;
+    max-width: min(48vw, 260px);
+  }
+
+  /* The search field is an input surface, so pressing or focusing it should
+     not apply the generic glass-control scale or inset press animation. */
+  html.platform-android .ft-home-search,
+  html.platform-android .ft-home-search .ft-field,
+  html.platform-android .ft-home-search .ft-glass-control {
+    transform: none !important;
+  }
+  html.platform-android .ft-home-search .ft-field:active,
+  html.platform-android .ft-home-search .ft-field:focus,
+  html.platform-android .ft-home-search .ft-glass-control:active,
+  html.platform-android .ft-home-search .ft-glass-control:focus {
+    transform: none !important;
+    box-shadow: none !important;
+  }
+}
+
+/* A portrait tablet has enough width for five evenly sized destinations.
+   Give the settings destination its own fixed track so selecting it cannot
+   squeeze the course destinations or change their widths. */
+@media (min-width: 521px) and (max-width: 767px) and (orientation: portrait) {
+  html.platform-android .ft-rail-aside {
+    display: grid !important;
+    grid-template-columns: repeat(6, minmax(0, 1fr)) !important;
+    gap: 0 !important;
+    padding-inline: 8px !important;
+  }
+  html.platform-android .ft-rail-top,
+  html.platform-android .ft-rail-nav,
+  html.platform-android .ft-rail-footer {
+    display: contents !important;
+  }
+  html.platform-android .ft-rail-nav {
+    min-width: 0 !important;
+    gap: 0 !important;
+    overflow: visible !important;
+  }
+  html.platform-android .ft-rail-nav button {
+    flex: none !important;
+    width: auto !important;
+    min-width: 0 !important;
+    padding-inline: 4px !important;
+  }
+  html.platform-android .ft-rail-footer {
+    width: auto !important;
+    min-width: 0 !important;
+  }
+  html.platform-android .ft-rail-footer #railSettingsBtn {
+    flex: none !important;
+    width: auto !important;
+    min-width: 0 !important;
+    padding-inline: 6px !important;
+  }
+}
+
+/* Android portrait uses touch-sized capsule destinations. Keep the selected
+   background around the label instead of stretching it across a grid track,
+   and avoid the desktop press scale that makes the settings item jump. */
+@media (max-width: 767px) and (orientation: portrait) {
+  html.platform-android .ft-rail-nav button,
+  html.platform-android .ft-rail-footer #railSettingsBtn {
+    justify-self: center;
+    width: 68px !important;
+    min-width: 68px !important;
+    height: 48px !important;
+    min-height: 48px !important;
+    padding: 5px 8px !important;
+    border-radius: 9999px !important;
+    transform: none !important;
+  }
+  html.platform-android .ft-settings-pill,
+  html.platform-android .ft-settings-pill:active,
+  html.platform-android .ft-nav-item:active {
+    transform: none !important;
+  }
+}
+
+/* Android touch controls should settle after a tap. Keep the semester
+   selector at its resting glass surface when closed and use a clear tint only
+   while its menu is open. */
+@media (hover: none) {
+  html.platform-android .ft-home-header #homeTermBtn {
+    background: radial-gradient(130% 180% at 10% -38%, color-mix(in srgb, var(--liquid-glow) 72%, transparent), transparent 44%), linear-gradient(180deg, color-mix(in srgb, var(--glass-highlight) 62%, transparent), color-mix(in srgb, var(--glass-surface) 70%, transparent)) !important;
+    border-color: color-mix(in srgb, var(--glass-border) 88%, var(--liquid-edge)) !important;
+    box-shadow: inset 0 1px 0 var(--liquid-rim), inset 0 -1px 0 color-mix(in srgb, var(--liquid-edge) 48%, transparent), 0 4px 14px color-mix(in srgb, var(--fg) 6%, transparent) !important;
+    transform: none !important;
+  }
+  html.platform-android .ft-home-header #homeTermBtn:hover,
+  html.platform-android .ft-home-header #homeTermBtn:focus,
+  html.platform-android .ft-home-header #homeTermBtn:active {
+    transform: none !important;
+  }
+  html.platform-android .ft-home-header #homeTermBtn::before {
+    opacity: 0.32 !important;
+    transform: none !important;
+  }
+  html.platform-android .ft-home-header #homeTermBtn::after {
+    opacity: 0 !important;
+    animation: none !important;
+  }
+  html.platform-android .ft-home-header #homeTermBtn[aria-expanded='true'] {
+    background: var(--secondary-container) !important;
+    border-color: color-mix(in srgb, var(--primary) 46%, var(--outline-variant)) !important;
+    color: var(--on-secondary-container) !important;
+    box-shadow: 0 3px 12px color-mix(in srgb, var(--primary) 18%, transparent), inset 0 1px 0 color-mix(in srgb, var(--glass-highlight) 74%, transparent) !important;
+  }
+}
+
+/* =========================================================================
+   Android Liquid Glass UI (strictly scoped to html.platform-android)
+   - Edge-to-edge safe-area insets bridged from MainActivity.kt
+   - Floating glass dock & headers so course cards visibly glide underneath
+   - Blur limited strictly to fixed chrome & overlays for smooth scrolling
+   - rgba() fallback for older Android System WebViews (< Chromium 111)
+   ========================================================================= */
+
+html.platform-android {
+  --ft-safe-top: 0px;
+  --ft-safe-right: 0px;
+  --ft-safe-bottom: 0px;
+  --ft-safe-left: 0px;
+  --glass-blur: 14px;
+  --android-glass-blur: 14px;
+  --android-glass-bg: linear-gradient(
+    180deg,
+    rgba(255, 255, 255, 0.72) 0%,
+    rgba(244, 242, 252, 0.62) 100%
+  );
+  --android-glass-bg-strong: linear-gradient(
+    180deg,
+    rgba(255, 255, 255, 0.84) 0%,
+    rgba(242, 240, 252, 0.76) 100%
+  );
+  --android-dock-bg: linear-gradient(
+    180deg,
+    rgba(255, 255, 255, 0.78) 0%,
+    rgba(240, 241, 252, 0.68) 100%
+  );
+  --android-glass-border: rgba(255, 255, 255, 0.78);
+  --android-glass-rim: rgba(255, 255, 255, 0.92);
+  --android-glass-inner-bottom: rgba(81, 93, 140, 0.08);
+  --android-glass-shadow: 0 10px 28px rgba(36, 40, 68, 0.14), 0 2px 6px rgba(36, 40, 68, 0.06);
+  --android-card-bg: rgba(255, 255, 255, 0.78);
+  --android-card-border: rgba(255, 255, 255, 0.82);
+  --android-card-shadow: 0 6px 20px rgba(49, 50, 59, 0.07);
+  --android-active-pill-bg: rgba(188, 199, 253, 0.76);
+  --android-active-pill-border: rgba(255, 255, 255, 0.68);
+  --android-ambient-bg:
+    radial-gradient(120% 55% at 8% 0%, rgba(188, 199, 253, 0.42), transparent 58%),
+    radial-gradient(95% 50% at 96% 12%, rgba(222, 225, 249, 0.56), transparent 54%),
+    radial-gradient(110% 60% at 50% 100%, rgba(196, 206, 250, 0.30), transparent 62%),
+    var(--bg);
+}
+
+html.dark.platform-android {
+  --android-glass-bg: linear-gradient(
+    180deg,
+    rgba(34, 37, 49, 0.74) 0%,
+    rgba(20, 22, 30, 0.66) 100%
+  );
+  --android-glass-bg-strong: linear-gradient(
+    180deg,
+    rgba(40, 43, 58, 0.86) 0%,
+    rgba(24, 26, 35, 0.80) 100%
+  );
+  --android-dock-bg: linear-gradient(
+    180deg,
+    rgba(36, 39, 52, 0.78) 0%,
+    rgba(19, 21, 28, 0.70) 100%
+  );
+  --android-glass-border: rgba(255, 255, 255, 0.16);
+  --android-glass-rim: rgba(255, 255, 255, 0.28);
+  --android-glass-inner-bottom: rgba(0, 0, 0, 0.26);
+  --android-glass-shadow: 0 14px 36px rgba(0, 0, 0, 0.46), 0 2px 8px rgba(0, 0, 0, 0.28);
+  --android-card-bg: rgba(24, 26, 35, 0.76);
+  --android-card-border: rgba(255, 255, 255, 0.10);
+  --android-card-shadow: 0 8px 24px rgba(0, 0, 0, 0.30);
+  --android-active-pill-bg: rgba(96, 110, 168, 0.48);
+  --android-active-pill-border: rgba(221, 226, 255, 0.28);
+  --android-ambient-bg:
+    radial-gradient(120% 55% at 6% 0%, rgba(81, 93, 140, 0.34), transparent 58%),
+    radial-gradient(95% 50% at 96% 12%, rgba(64, 76, 128, 0.26), transparent 54%),
+    radial-gradient(110% 60% at 50% 100%, rgba(72, 81, 116, 0.24), transparent 62%),
+    var(--bg);
+}
+
+/* Subtle static ambient canvas so floating glass visibly refracts color depth */
+html.platform-android .ft-home-shell,
+html.platform-android .ft-settings-view,
+html.platform-android .ft-login-gate {
+  background: var(--android-ambient-bg) !important;
+}
+html.platform-android .ft-app-shell,
+html.platform-android .ft-settings-view {
+  position: relative !important;
+  background: transparent !important;
+}
+
+/* Slightly stronger top edge fade so status bar icons stay crisp over scrolled covers */
+html.platform-android .ft-app-shell::before {
+  content: '';
+  position: absolute;
+  top: 0;
+  left: 0;
+  right: 0;
+  height: calc(var(--ft-safe-top, 0px) + 28px);
+  z-index: 20;
+  pointer-events: none;
+  background: linear-gradient(to bottom, rgba(246, 245, 253, 0.94) 0%, rgba(246, 245, 253, 0) 100%);
+}
+html.dark.platform-android .ft-app-shell::before {
+  background: linear-gradient(to bottom, rgba(13, 14, 18, 0.90) 0%, rgba(13, 14, 18, 0) 100%);
+}
+
+/* Lock Android settings toggle switches so min-height rules never deform them */
+html.platform-android .ft-settings-content button[role="switch"] {
+  width: 44px !important;
+  height: 26px !important;
+  min-width: 44px !important;
+  min-height: 26px !important;
+  max-height: 26px !important;
+  padding: 0 !important;
+  border-radius: 9999px !important;
+}
+html.platform-android .ft-settings-content button[role="switch"] > span {
+  top: 3px !important;
+  left: 3px !important;
+  width: 20px !important;
+  height: 20px !important;
+}
+html.platform-android .ft-settings-content button[role="switch"][aria-checked="true"] > span {
+  transform: translateX(18px) !important;
+}
+html.platform-android .ft-settings-content button[role="switch"][aria-checked="false"] > span {
+  transform: translateX(0) !important;
+}
+
+/* Elevated list cards with harmonious concentric radii (NO backdrop-filter for 60/120fps) */
+html.platform-android .ft-course-card,
+html.platform-android .ft-content-card,
+html.platform-android .ft-settings-content > section {
+  background: var(--android-card-bg) !important;
+  border: 1px solid var(--android-card-border) !important;
+  border-radius: 22px !important;
+  box-shadow: inset 0 1px 0 var(--android-glass-rim), var(--android-card-shadow) !important;
+}
+html.platform-android .ft-course-card {
+  padding: 8px 8px 10px !important;
+  overflow: hidden;
+}
+html.platform-android .ft-course-card > div:first-child {
+  border-radius: 15px !important;
+}
+html.platform-android .ft-course-card > div:first-child > div.rounded-md {
+  border-radius: 9999px !important;
+  padding: 2px 9px !important;
+}
+html.platform-android .ft-course-card [data-remark-btn] {
+  border-radius: 9999px !important;
+}
+html.platform-android .ft-content-card .rounded-xl,
+html.platform-android .ft-settings-content > section .rounded-xl {
+  border-radius: 14px !important;
+}
+
+/* Floating popovers and modal panels use Liquid Glass */
+html.platform-android .ft-popover,
+html.platform-android .ft-popover-up,
+html.platform-android .ft-modal-panel {
+  background: var(--android-glass-bg-strong) !important;
+  border: 1px solid var(--android-glass-border) !important;
+  border-radius: 22px !important;
+  box-shadow:
+    inset 0 1px 0 var(--android-glass-rim),
+    inset 0 -1px 0 var(--android-glass-inner-bottom),
+    var(--android-glass-shadow) !important;
+  -webkit-backdrop-filter: blur(16px) saturate(155%) brightness(1.03) !important;
+  backdrop-filter: blur(16px) saturate(155%) brightness(1.03) !important;
+}
+
+/* Touch-friendly active highlight without sticky hover or bounce jumps */
+html.platform-android .ft-nav-item:active,
+html.platform-android .ft-settings-pill:active {
+  opacity: 0.86;
+}
+html.platform-android .ft-nav-item-active {
+  background: var(--android-active-pill-bg) !important;
+  border: 1px solid var(--android-active-pill-border) !important;
+  box-shadow:
+    inset 0 1px 0 var(--android-glass-rim),
+    0 4px 14px rgba(52, 63, 109, 0.18) !important;
+}
+html.dark.platform-android .ft-nav-item-active {
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.24),
+    0 4px 16px rgba(0, 0, 0, 0.34) !important;
+}
+
+/* Hide 6px desktop scrollbar gutter on Android so floating bars & cards align symmetrically */
+html.platform-android .ft-scroll {
+  scrollbar-width: none;
+}
+html.platform-android .ft-scroll::-webkit-scrollbar {
+  width: 0 !important;
+  height: 0 !important;
+  display: none !important;
+}
+
+/* Slim integrated search & term pills (avoids heavy box-inside-box framing) */
+html.platform-android .ft-home-header .ft-home-search {
+  height: 40px !important;
+  padding: 0 !important;
+  display: flex !important;
+  align-items: center !important;
+  position: relative !important;
+  z-index: 4 !important;
+  cursor: text !important;
+  touch-action: manipulation;
+  border-radius: 9999px !important;
+  background: rgba(81, 93, 140, 0.065) !important;
+  border: 1px solid rgba(81, 93, 140, 0.09) !important;
+  box-shadow: inset 0 1px 2px rgba(49, 50, 59, 0.04) !important;
+  -webkit-backdrop-filter: none !important;
+  backdrop-filter: none !important;
+}
+html.dark.platform-android .ft-home-header .ft-home-search {
+  background: rgba(255, 255, 255, 0.075) !important;
+  border: 1px solid rgba(255, 255, 255, 0.10) !important;
+  box-shadow: inset 0 1px 2px rgba(0, 0, 0, 0.22) !important;
+}
+html.platform-android .ft-home-header .ft-home-search > span,
+html.platform-android .ft-home-header .ft-home-search > span * {
+  pointer-events: none !important;
+}
+html.platform-android .ft-home-header .ft-home-search > span {
+  left: 13px !important;
+  z-index: 3 !important;
+}
+html.platform-android .ft-home-header .ft-home-search .ft-field {
+  position: absolute !important;
+  inset: 0 !important;
+  width: 100% !important;
+  height: 100% !important;
+  margin: 0 !important;
+  padding: 0 14px 0 36px !important;
+  box-sizing: border-box !important;
+  display: block !important;
+  z-index: 2 !important;
+  pointer-events: auto !important;
+  touch-action: manipulation;
+  -webkit-user-select: text !important;
+  user-select: text !important;
+  font-size: 13px !important;
+}
+html.platform-android .ft-home-search .ft-glass-control {
+  background: transparent !important;
+  border-color: transparent !important;
+  box-shadow: none !important;
+  -webkit-backdrop-filter: none !important;
+  backdrop-filter: none !important;
+}
+html.platform-android .ft-home-header #homeTermBtn,
+html.platform-android .ft-home-header #homeTermBtn:hover,
+html.platform-android .ft-home-header #homeTermBtn:focus,
+html.platform-android .ft-home-header #homeTermBtn:active {
+  height: 40px !important;
+  min-width: 0 !important;
+  padding: 0 12px !important;
+  gap: 6px !important;
+  font-size: 12px !important;
+  background: rgba(81, 93, 140, 0.075) !important;
+  border: 1px solid rgba(81, 93, 140, 0.10) !important;
+  box-shadow: none !important;
+  transform: none !important;
+}
+html.dark.platform-android .ft-home-header #homeTermBtn,
+html.dark.platform-android .ft-home-header #homeTermBtn:hover,
+html.dark.platform-android .ft-home-header #homeTermBtn:focus,
+html.dark.platform-android .ft-home-header #homeTermBtn:active {
+  background: rgba(255, 255, 255, 0.085) !important;
+  border: 1px solid rgba(255, 255, 255, 0.12) !important;
+  box-shadow: none !important;
+}
+html.platform-android .ft-home-header #homeTermBtn[aria-expanded='true'] {
+  background: var(--secondary-container) !important;
+  border-color: rgba(81, 93, 140, 0.36) !important;
+  color: var(--on-secondary-container) !important;
+}
+
+/* LoginGate edge-to-edge safe area + liquid glass emblem */
+html.platform-android .ft-login-gate-header {
+  height: auto !important;
+  padding-top: calc(var(--ft-safe-top, 0px) + 10px) !important;
+  padding-right: calc(var(--ft-safe-right, 0px) + 16px) !important;
+  padding-left: calc(var(--ft-safe-left, 0px) + 16px) !important;
+}
+html.platform-android .ft-login-gate-emblem {
+  background: var(--android-glass-bg-strong) !important;
+  border: 1px solid var(--android-glass-border) !important;
+  box-shadow:
+    inset 0 1px 0 var(--android-glass-rim),
+    var(--android-glass-shadow) !important;
+  -webkit-backdrop-filter: blur(var(--android-glass-blur)) saturate(150%) !important;
+  backdrop-filter: blur(var(--android-glass-blur)) saturate(150%) !important;
+}
+
+/* Player chrome edge-to-edge safe area */
+html.platform-android:not(.ft-fullscreen) .ft-player-header {
+  height: auto !important;
+  min-height: calc(44px + var(--ft-safe-top, 0px)) !important;
+  padding-top: calc(var(--ft-safe-top, 0px) + 4px) !important;
+  padding-bottom: 4px !important;
+  padding-left: calc(var(--ft-safe-left, 0px) + 12px) !important;
+  padding-right: calc(var(--ft-safe-right, 0px) + 12px) !important;
+  background: var(--android-glass-bg) !important;
+  border-bottom: 1px solid var(--android-glass-border) !important;
+  box-shadow: inset 0 -1px 0 var(--android-glass-inner-bottom), 0 4px 16px rgba(0, 0, 0, 0.08) !important;
+  -webkit-backdrop-filter: blur(var(--android-glass-blur)) saturate(145%) !important;
+  backdrop-filter: blur(var(--android-glass-blur)) saturate(145%) !important;
+}
+html.platform-android:not(.ft-fullscreen) .ft-player-body {
+  padding-left: var(--ft-safe-left, 0px);
+  padding-right: var(--ft-safe-right, 0px);
+  padding-bottom: var(--ft-safe-bottom, 0px);
+}
+
+/* Compact / Portrait Android: floating glass bottom dock & floating glass top bars */
+@media (max-width: 767px) {
+  html.platform-android #railSlot {
+    position: fixed !important;
+    left: calc(var(--ft-safe-left, 0px) + 14px);
+    right: calc(var(--ft-safe-right, 0px) + 14px);
+    bottom: calc(var(--ft-safe-bottom, 0px) + 10px);
+    width: auto !important;
+    height: auto !important;
+    z-index: 35;
+    pointer-events: none;
+  }
+  html.platform-android #railSlot .ft-rail-aside {
+    pointer-events: auto;
+    margin: 0 !important;
+    height: 62px !important;
+    min-height: 62px !important;
+    border-radius: 9999px !important;
+    padding: 6px 8px !important;
+    align-items: center !important;
+    background: var(--android-dock-bg) !important;
+    border: 1px solid var(--android-glass-border) !important;
+    box-shadow:
+      inset 0 1px 0 var(--android-glass-rim),
+      inset 0 -1px 0 var(--android-glass-inner-bottom),
+      var(--android-glass-shadow) !important;
+    -webkit-backdrop-filter: blur(var(--android-glass-blur)) saturate(155%) brightness(1.04) !important;
+    backdrop-filter: blur(var(--android-glass-blur)) saturate(155%) brightness(1.04) !important;
+  }
+  html.platform-android #railSlot .ft-rail-nav button,
+  html.platform-android #railSlot .ft-rail-footer #railSettingsBtn {
+    height: 48px !important;
+    min-height: 48px !important;
+    padding: 4px 6px !important;
+    gap: 3px !important;
+    display: flex !important;
+    flex-direction: column !important;
+    align-items: center !important;
+    justify-content: center !important;
+    border-radius: 9999px !important;
+  }
+  html.platform-android #railSlot .ft-rail-nav button svg,
+  html.platform-android #railSlot .ft-rail-footer #railSettingsBtn svg {
+    width: 20px !important;
+    height: 20px !important;
+    flex-shrink: 0;
+  }
+  html.platform-android #railSlot .ft-rail-nav button span:not(.absolute),
+  html.platform-android #railSlot .ft-rail-footer #railSettingsBtn span:not(.absolute) {
+    font-size: 11px !important;
+    line-height: 1.15 !important;
+    font-weight: 500;
+    white-space: nowrap;
+  }
+
+  html.platform-android .ft-home-header {
+    position: absolute !important;
+    top: calc(var(--ft-safe-top, 0px) + 8px);
+    left: calc(var(--ft-safe-left, 0px) + 14px);
+    right: calc(var(--ft-safe-right, 0px) + 14px);
+    margin: 0 !important;
+    z-index: 25;
+    border-radius: 24px !important;
+    background: var(--android-glass-bg) !important;
+    border: 1px solid var(--android-glass-border) !important;
+    box-shadow:
+      inset 0 1px 0 var(--android-glass-rim),
+      inset 0 -1px 0 var(--android-glass-inner-bottom),
+      var(--android-glass-shadow) !important;
+    -webkit-backdrop-filter: blur(var(--android-glass-blur)) saturate(150%) brightness(1.03) !important;
+    backdrop-filter: blur(var(--android-glass-blur)) saturate(150%) brightness(1.03) !important;
+  }
+  html.platform-android .ft-home-header:not(.ft-home-header-offline) {
+    background: var(--android-glass-bg) !important;
+    border: 1px solid var(--android-glass-border) !important;
+    box-shadow:
+      inset 0 1px 0 var(--android-glass-rim),
+      inset 0 -1px 0 var(--android-glass-inner-bottom),
+      var(--android-glass-shadow) !important;
+  }
+  html.platform-android .ft-home-header.ft-home-header-offline {
+    height: auto !important;
+    min-height: 56px !important;
+    padding: 8px 16px !important;
+    border-radius: 9999px !important;
+  }
+
+  html.platform-android .ft-app-shell > #homeMain {
+    background: transparent !important;
+    padding-top: calc(var(--ft-safe-top, 0px) + 126px) !important;
+    padding-left: calc(var(--ft-safe-left, 0px) + 14px) !important;
+    padding-right: calc(var(--ft-safe-right, 0px) + 14px) !important;
+    padding-bottom: calc(96px + var(--ft-safe-bottom, 0px)) !important;
+  }
+  html.platform-android .ft-home-header.ft-home-header-offline + #homeMain {
+    padding-top: calc(var(--ft-safe-top, 0px) + 76px) !important;
+  }
+
+  html.platform-android .ft-settings-header {
+    position: absolute !important;
+    top: calc(var(--ft-safe-top, 0px) + 8px);
+    left: calc(var(--ft-safe-left, 0px) + 14px);
+    right: calc(var(--ft-safe-right, 0px) + 14px);
+    margin: 0 !important;
+    z-index: 25;
+    min-height: 56px !important;
+    height: auto !important;
+    padding: 8px 16px !important;
+    border-radius: 9999px !important;
+    background: var(--android-glass-bg) !important;
+    border: 1px solid var(--android-glass-border) !important;
+    box-shadow:
+      inset 0 1px 0 var(--android-glass-rim),
+      inset 0 -1px 0 var(--android-glass-inner-bottom),
+      var(--android-glass-shadow) !important;
+    -webkit-backdrop-filter: blur(var(--android-glass-blur)) saturate(150%) brightness(1.03) !important;
+    backdrop-filter: blur(var(--android-glass-blur)) saturate(150%) brightness(1.03) !important;
+  }
+  html.platform-android .ft-settings-header + .ft-settings-main {
+    background: transparent !important;
+    padding-top: calc(var(--ft-safe-top, 0px) + 80px) !important;
+    padding-left: calc(var(--ft-safe-left, 0px) + 14px) !important;
+    padding-right: calc(var(--ft-safe-right, 0px) + 14px) !important;
+    padding-bottom: calc(96px + var(--ft-safe-bottom, 0px)) !important;
+  }
+
+  html.platform-android:not(.ft-fullscreen) .ft-player-header {
+    margin: 0 !important;
+    border-radius: 0 !important;
+    justify-content: space-between !important;
+    gap: 10px !important;
+    min-height: calc(50px + var(--ft-safe-top, 0px)) !important;
+    padding-top: calc(var(--ft-safe-top, 0px) + 6px) !important;
+    padding-bottom: 6px !important;
+    padding-left: calc(var(--ft-safe-left, 0px) + 12px) !important;
+    padding-right: calc(var(--ft-safe-right, 0px) + 12px) !important;
+  }
+  html.platform-android:not(.ft-fullscreen) .ft-player-header > div:first-child {
+    flex: 1 1 auto !important;
+    min-width: 0 !important;
+  }
+  html.platform-android:not(.ft-fullscreen) .ft-player-header > div:last-child {
+    margin-left: auto !important;
+    flex: 0 0 auto !important;
+    gap: 6px !important;
+  }
+  html.platform-android:not(.ft-fullscreen) .ft-player-header #pBackBtn {
+    height: 34px !important;
+    padding-left: 8px !important;
+    padding-right: 12px !important;
+    background: rgba(81, 93, 140, 0.08);
+  }
+  html.dark.platform-android:not(.ft-fullscreen) .ft-player-header #pBackBtn {
+    background: rgba(255, 255, 255, 0.08);
+  }
+  html.platform-android:not(.ft-fullscreen) .ft-player-header .ft-player-tool-group {
+    padding: 2px !important;
+    gap: 2px !important;
+  }
+  html.platform-android:not(.ft-fullscreen) .ft-player-header .ft-tool-pill {
+    height: 30px !important;
+    min-width: 34px !important;
+    padding-left: 9px !important;
+    padding-right: 9px !important;
+  }
+  html.platform-android:not(.ft-fullscreen) #pSidebarToggle {
+    display: none !important;
+  }
+
+  html.platform-android .ft-mini-player {
+    bottom: calc(84px + var(--ft-safe-bottom, 0px));
+    border-radius: 16px;
+  }
+}
+
+/* Portrait Tablet Android (521px..767px): single sleek 52px floating glass capsule */
+@media (min-width: 521px) and (max-width: 767px) {
+  html.platform-android:not(.ft-fullscreen) .ft-player-header:has(#pMultiStreamControls.hidden) #pFsTitleWrap {
+    display: flex !important;
+    flex: 1 1 auto !important;
+    min-width: 0 !important;
+    max-width: 240px !important;
+    font-size: 13px !important;
+    font-weight: 600 !important;
+    color: var(--fg) !important;
+  }
+  html.platform-android .ft-home-header.ft-home-header-grid,
+  html.platform-android .ft-home-header.ft-home-header-grid:not(.ft-home-header-offline) {
+    display: flex !important;
+    flex-wrap: nowrap !important;
+    align-items: center !important;
+    justify-content: space-between !important;
+    gap: 10px !important;
+    height: 52px !important;
+    min-height: 52px !important;
+    padding: 0 8px 0 16px !important;
+    border-radius: 9999px !important;
+  }
+  html.platform-android .ft-home-header.ft-home-header-grid:not(.ft-home-header-offline) > .ft-home-header-leading {
+    order: 0 !important;
+    flex: 0 0 auto !important;
+    grid-column: auto !important;
+    grid-row: auto !important;
+  }
+  html.platform-android .ft-home-header.ft-home-header-grid:not(.ft-home-header-offline) > .ft-home-header-leading h1 {
+    font-size: 15px !important;
+  }
+  html.platform-android .ft-home-header.ft-home-header-grid:not(.ft-home-header-offline) > .ft-home-search {
+    order: 0 !important;
+    flex: 1 1 0% !important;
+    width: auto !important;
+    min-width: 140px !important;
+    max-width: none !important;
+    grid-column: auto !important;
+    grid-row: auto !important;
+  }
+  html.platform-android .ft-home-header.ft-home-header-grid:not(.ft-home-header-offline) > .ft-home-header-trailing {
+    order: 0 !important;
+    flex: 0 0 auto !important;
+    height: 40px !important;
+    margin-left: 0 !important;
+    grid-column: auto !important;
+    grid-row: auto !important;
+  }
+  html.platform-android .ft-home-header.ft-home-header-offline,
+  html.platform-android .ft-settings-header {
+    height: 52px !important;
+    min-height: 52px !important;
+    padding: 0 16px !important;
+    border-radius: 9999px !important;
+  }
+  html.platform-android .ft-app-shell > #homeMain,
+  html.platform-android .ft-home-header.ft-home-header-offline + #homeMain,
+  html.platform-android .ft-settings-header + .ft-settings-main {
+    padding-top: calc(var(--ft-safe-top, 0px) + 70px) !important;
+  }
+  html.platform-android #railSlot .ft-rail-nav button,
+  html.platform-android #railSlot .ft-rail-footer #railSettingsBtn {
+    width: min(86px, 100%) !important;
+    min-width: 0 !important;
+  }
+}
+
+/* Narrow Phone Android (<= 520px): frameless floating liquid pills instead of a heavy slab */
+@media (max-width: 520px) {
+  html.platform-android .ft-home-header.ft-home-header-grid:not(.ft-home-header-offline) {
+    background: transparent !important;
+    border: 0 !important;
+    box-shadow: none !important;
+    -webkit-backdrop-filter: none !important;
+    backdrop-filter: none !important;
+    padding: 0 !important;
+    min-height: 0 !important;
+    row-gap: 8px !important;
+    border-radius: 0 !important;
+  }
+  html.platform-android .ft-home-header.ft-home-header-grid:not(.ft-home-header-offline) #homeTermBtn,
+  html.platform-android .ft-home-header.ft-home-header-grid:not(.ft-home-header-offline) #homeTermBtn:hover,
+  html.platform-android .ft-home-header.ft-home-header-grid:not(.ft-home-header-offline) #homeTermBtn:focus,
+  html.platform-android .ft-home-header.ft-home-header-grid:not(.ft-home-header-offline) #homeTermBtn:active {
+    background: var(--android-glass-bg) !important;
+    border: 1px solid var(--android-glass-border) !important;
+    box-shadow:
+      inset 0 1px 0 var(--android-glass-rim),
+      var(--android-glass-shadow) !important;
+    -webkit-backdrop-filter: blur(var(--android-glass-blur)) saturate(150%) !important;
+    backdrop-filter: blur(var(--android-glass-blur)) saturate(150%) !important;
+  }
+  html.platform-android .ft-home-header.ft-home-header-grid:not(.ft-home-header-offline) .ft-home-search {
+    height: 40px !important;
+    background: var(--android-glass-bg) !important;
+    border: 1px solid var(--android-glass-border) !important;
+    box-shadow:
+      inset 0 1px 0 var(--android-glass-rim),
+      var(--android-glass-shadow) !important;
+    -webkit-backdrop-filter: blur(var(--android-glass-blur)) saturate(150%) !important;
+    backdrop-filter: blur(var(--android-glass-blur)) saturate(150%) !important;
+  }
+  html.platform-android .ft-home-header.ft-home-header-grid:not(.ft-home-header-offline) .ft-home-search .ft-field {
+    height: 40px !important;
+  }
+  html.platform-android .ft-app-shell > #homeMain {
+    padding-top: calc(var(--ft-safe-top, 0px) + 102px) !important;
+  }
+  html.platform-android .ft-home-header.ft-home-header-offline + #homeMain {
+    padding-top: calc(var(--ft-safe-top, 0px) + 72px) !important;
+  }
+}
+
+/* Landscape / Tablet Android: floating glass vertical rail & slim floating pill header */
+@media (min-width: 768px) and (orientation: landscape) {
+  html.platform-android .ft-rail-floating {
+    height: calc(100% - var(--ft-safe-top, 0px) - var(--ft-safe-bottom, 0px) - 24px) !important;
+    margin: calc(var(--ft-safe-top, 0px) + 12px) 0 calc(var(--ft-safe-bottom, 0px) + 12px) calc(var(--ft-safe-left, 0px) + 12px) !important;
+    border-radius: 28px !important;
+    background: var(--android-dock-bg) !important;
+    border: 1px solid var(--android-glass-border) !important;
+    box-shadow:
+      inset 0 1px 0 var(--android-glass-rim),
+      inset 0 -1px 0 var(--android-glass-inner-bottom),
+      var(--android-glass-shadow) !important;
+    -webkit-backdrop-filter: blur(var(--android-glass-blur)) saturate(155%) brightness(1.04) !important;
+    backdrop-filter: blur(var(--android-glass-blur)) saturate(155%) brightness(1.04) !important;
+  }
+  html.platform-android .ft-rail-floating .ft-nav-item,
+  html.platform-android .ft-rail-floating #railDarkLightBtn {
+    border-radius: 18px !important;
+  }
+  html.platform-android .ft-rail-floating .ft-rail-footer #railSettingsBtn svg,
+  html.platform-android .ft-rail-floating .ft-rail-footer #railDarkLightBtn svg {
+    width: 19px !important;
+    height: 19px !important;
+  }
+  html.platform-android .ft-rail-floating .ft-rail-footer #railSettingsBtn span,
+  html.platform-android .ft-rail-floating .ft-rail-footer #railDarkLightBtn span {
+    font-size: 11px !important;
+  }
+
+  html.platform-android .ft-home-header,
+  html.platform-android .ft-home-header:not(.ft-home-header-offline),
+  html.platform-android .ft-settings-header {
+    position: absolute !important;
+    top: calc(var(--ft-safe-top, 0px) + 14px);
+    left: 16px;
+    right: calc(var(--ft-safe-right, 0px) + 16px);
+    margin: 0 !important;
+    height: 54px !important;
+    min-height: 54px !important;
+    padding: 0 10px 0 18px !important;
+    gap: 12px !important;
+    z-index: 25;
+    border-radius: 9999px !important;
+    background: var(--android-glass-bg) !important;
+    border: 1px solid var(--android-glass-border) !important;
+    box-shadow:
+      inset 0 1px 0 var(--android-glass-rim),
+      inset 0 -1px 0 var(--android-glass-inner-bottom),
+      var(--android-glass-shadow) !important;
+    -webkit-backdrop-filter: blur(var(--android-glass-blur)) saturate(150%) brightness(1.03) !important;
+    backdrop-filter: blur(var(--android-glass-blur)) saturate(150%) brightness(1.03) !important;
+  }
+
+  html.platform-android .ft-home-header + #homeMain,
+  html.platform-android .ft-settings-header + .ft-settings-main {
+    background: transparent !important;
+    padding-top: calc(var(--ft-safe-top, 0px) + 80px) !important;
+    padding-left: 16px !important;
+    padding-right: calc(var(--ft-safe-right, 0px) + 16px) !important;
+    padding-bottom: calc(var(--ft-safe-bottom, 0px) + 24px) !important;
+  }
+}
+
+/* Fallback for older Android System WebViews lacking color-mix() (< Chromium 111) */
+@supports not (color: color-mix(in srgb, white, black)) {
+  html.platform-android .ft-glass-surface,
+  html.platform-android .ft-glass-toolbar {
+    background: var(--android-glass-bg) !important;
+    border-color: var(--android-glass-border) !important;
+    box-shadow: inset 0 1px 0 var(--android-glass-rim), var(--android-glass-shadow) !important;
+  }
+  html.platform-android .ft-glass-control {
+    background: rgba(255, 255, 255, 0.56) !important;
+    border-color: rgba(255, 255, 255, 0.72) !important;
+    box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.85), 0 4px 12px rgba(36, 40, 68, 0.08) !important;
+  }
+  html.dark.platform-android .ft-glass-control {
+    background: rgba(34, 37, 49, 0.68) !important;
+    border-color: rgba(255, 255, 255, 0.14) !important;
+    box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.18), 0 4px 14px rgba(0, 0, 0, 0.28) !important;
+  }
+  html.platform-android .ft-home-header #homeTermBtn[aria-expanded='true'] {
+    background: var(--secondary-container) !important;
+    border-color: var(--primary) !important;
+  }
+}
+
+/* Respect accessibility reduced-transparency preference */
+@media (prefers-reduced-transparency: reduce) {
+  html.platform-android #railSlot .ft-rail-aside,
+  html.platform-android .ft-rail-floating,
+  html.platform-android .ft-home-header,
+  html.platform-android .ft-settings-header,
+  html.platform-android .ft-player-header,
+  html.platform-android .ft-popover,
+  html.platform-android .ft-popover-up,
+  html.platform-android .ft-modal-panel,
+  html.platform-android .ft-login-gate-emblem {
+    -webkit-backdrop-filter: none !important;
+    backdrop-filter: none !important;
+    background: var(--surface-low) !important;
+    border-color: var(--outline-variant) !important;
+  }
+  html.platform-android .ft-course-card,
+  html.platform-android .ft-content-card,
+  html.platform-android .ft-settings-content > section {
+    background: var(--surface-container) !important;
+    border-color: var(--outline-variant) !important;
   }
 }

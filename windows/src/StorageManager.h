@@ -157,8 +157,18 @@ public:
     StorageApiResult listOffline(const AccountSession& expected);
     StorageApiResult startOfflineDownload(const AccountSession& expected, const nlohmann::json& payload);
     StorageApiResult pauseOffline(const AccountSession& expected, const std::string& courId);
-    StorageApiResult resumeOffline(const AccountSession& expected, const std::string& courId);
-    StorageApiResult retryOffline(const AccountSession& expected, const std::string& courId);
+    StorageApiResult resumeOffline(
+        const AccountSession& expected,
+        const std::string& courId,
+        const std::string& primaryUrlOverride = "",
+        const std::string& secondaryUrlOverride = "",
+        const std::string& audioUrlOverride = "");
+    StorageApiResult retryOffline(
+        const AccountSession& expected,
+        const std::string& courId,
+        const std::string& primaryUrlOverride = "",
+        const std::string& secondaryUrlOverride = "",
+        const std::string& audioUrlOverride = "");
     StorageApiResult deleteOffline(const AccountSession& expected, const std::string& courId);
     bool offlineVideoPath(const AccountSession& expected, const std::string& fileName, std::wstring& outPath, StorageApiResult& outErr);
 

@@ -10,7 +10,7 @@ if [[ ! -f "$JSON_INCLUDE/nlohmann/json.hpp" ]]; then
   echo 'Missing nlohmann/json.hpp. Run scripts/fetch_win_deps.sh or set JSON_INCLUDE.' >&2
   exit 1
 fi
-for name in MediaTranscoderLogicTests StorageLogicTests; do
+for name in MediaTranscoderLogicTests StorageLogicTests UpdateLogicTests; do
   "$CXX" -std=c++17 -O1 -Wall -Wextra -I"$ROOT/windows/src" -I"$JSON_INCLUDE" \
     "$ROOT/windows/tests/$name.cpp" -o "$OUT/$name"
   "$OUT/$name"

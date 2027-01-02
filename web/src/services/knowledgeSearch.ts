@@ -172,9 +172,19 @@ export function highlightKnowledgeText(text: string, query: string): string {
 
   const escapedTerms = [...terms]
     .sort((a, b) => b.length - a.length)
-    .map((t) => escapeRegex(escapeHtml(t)));
+    .map((t) => escapeRegex(t));
   const re = new RegExp(`(${escapedTerms.join('|')})`, 'gi');
-  return safeText.replace(re, (m) => `<mark class="ft-mark">${m}</mark>`);
+  let lastIdx = 0;
+  let out = '';
+  let m: RegExpExecArray | null;
+  while ((m = re.exec(text)) !== null) {
+    if (!m[0]) { re.lastIndex++; continue; }
+    out += escapeHtml(text.slice(lastIdx, m.index));
+    out += `<mark class="ft-mark">${escapeHtml(m[0])}</mark>`;
+    lastIdx = m.index + m[0].length;
+  }
+  out += escapeHtml(text.slice(lastIdx));
+  return out;
 }
 
 function scoreTextMatch(
@@ -220,7 +230,7 @@ export function searchKnowledgeIndex(
   }
 ): KnowledgeMatchHit[] {
   const rawQ = query.trim();
-  if (rawQ.length < 2) return [];
+  if (rawQ.length < 1) return [];
 
   const fullQueryLower = rawQ.toLowerCase();
   const tokens = tokenizeQuery(rawQ);

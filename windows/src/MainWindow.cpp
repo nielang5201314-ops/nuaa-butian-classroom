@@ -152,7 +152,16 @@ bool MainWindow::createAndShow() {
     ShowWindow(hwnd_, SW_SHOW);
     UpdateWindow(hwnd_);
     initWebView();
-    checkForUpdates(false);
+    {
+        bool autoCheck = true;
+        json prefs = StorageManager::shared().readPrefs({}, true).body;
+        if (prefs.contains("autoCheckUpdate") && prefs["autoCheckUpdate"].is_boolean()) {
+            autoCheck = prefs["autoCheckUpdate"].get<bool>();
+        }
+        if (autoCheck) {
+            checkForUpdates(false, false);
+        }
+    }
     return true;
 }
 
@@ -185,49 +194,122 @@ void MainWindow::dispatchUi(std::function<void()> fn) {
     if (hwnd_) PostMessageW(hwnd_, WM_DISPATCH_UI, 0, 0);
 }
 
-void MainWindow::checkForUpdates(bool manual) {
+void MainWindow::sendUpdateStateEvent(
+    const std::string& status,
+    const std::string& latestVersion,
+    const std::string& releaseNotes,
+    const std::string& message
+) {
+    json payload = {
+        {"status", status},
+        {"currentVersion", kCurrentAppVersion},
+    };
+    if (!latestVersion.empty()) payload["latestVersion"] = latestVersion;
+    if (!releaseNotes.empty()) payload["releaseNotes"] = releaseNotes;
+    if (!message.empty()) payload["message"] = message;
+    json wrapper = {{"type", "updateState"}, {"payload", payload}};
+    std::string js = "window.__feitianNativeEvent && window.__feitianNativeEvent(" + wrapper.dump() + ");";
+    execScript(utf8ToWide(js));
+}
+
+void MainWindow::checkForUpdates(bool manual, bool fromWebUI) {
+    if (updateCheckInFlight_) {
+        sendUpdateStateEvent("checking");
+        return;
+    }
+    updateCheckInFlight_ = true;
+    sendUpdateStateEvent("checking");
     auto alive = alive_;
-    UpdateManager::checkAsync(kCurrentAppVersion, [this, alive, manual](UpdateCheckResult result) {
+    UpdateManager::checkAsync(kCurrentAppVersion, [this, alive, manual, fromWebUI](UpdateCheckResult result) {
         if (!alive->load()) return;
-        dispatchUi([this, alive, manual, result = std::move(result)]() mutable {
+        dispatchUi([this, alive, manual, fromWebUI, result = std::move(result)]() mutable {
             if (!alive->load()) return;
+            updateCheckInFlight_ = false;
             if (!result.ok) {
-                if (manual) {
+                sendUpdateStateEvent("error", "", "", result.error);
+                if (manual && !fromWebUI) {
                     MessageBoxW(hwnd_, utf8ToWide(result.error).c_str(), L"检查更新失败", MB_ICONWARNING | MB_OK);
                 }
                 return;
             }
             if (!result.available) {
-                if (manual) {
+                latestUpdateInfo_.reset();
+                sendUpdateStateEvent("up_to_date");
+                if (manual && !fromWebUI) {
                     MessageBoxW(hwnd_, L"当前已经是最新版本。", L"检查更新", MB_ICONINFORMATION | MB_OK);
                 }
                 return;
             }
-            offerUpdate(result.info);
+            latestUpdateInfo_ = result.info;
+            sendUpdateStateEvent("available", result.info.version, result.info.releaseNotes);
+            if (!fromWebUI) {
+                offerUpdate(result.info);
+            }
+        });
+    });
+}
+
+void MainWindow::startUpdateDownloadFromWebUI() {
+    if (updateDownloadInFlight_) {
+        sendUpdateStateEvent("downloading", latestUpdateInfo_ ? latestUpdateInfo_->version : "");
+        return;
+    }
+    if (!latestUpdateInfo_.has_value()) {
+        sendUpdateStateEvent("error", "", "", "请先检查更新");
+        return;
+    }
+    updateDownloadInFlight_ = true;
+    UpdateInfo info = *latestUpdateInfo_;
+    sendUpdateStateEvent("downloading", info.version);
+    auto alive = alive_;
+    UpdateManager::downloadAsync(info, [this, alive, ver = info.version](bool ok, std::wstring path, std::string error) {
+        if (!alive->load()) return;
+        dispatchUi([this, alive, ok, path = std::move(path), error = std::move(error), ver]() mutable {
+            if (!alive->load()) return;
+            updateDownloadInFlight_ = false;
+            if (!ok) {
+                sendUpdateStateEvent("error", ver, "", error);
+                return;
+            }
+            HINSTANCE launched = ShellExecuteW(nullptr, L"open", path.c_str(), nullptr, nullptr, SW_SHOWNORMAL);
+            if (reinterpret_cast<INT_PTR>(launched) <= 32) {
+                sendUpdateStateEvent("error", ver, "", "更新包已下载，但无法自动打开安装包");
+                return;
+            }
+            sendUpdateStateEvent("downloaded", ver);
+            PostMessageW(hwnd_, WM_CLOSE, 0, 0);
         });
     });
 }
 
 void MainWindow::offerUpdate(const UpdateInfo& info) {
+    if (updateDownloadInFlight_) return;
     std::wstring text = L"发现新版本 " + utf8ToWide(info.version) + L"。\n\n";
     text += info.releaseNotes.empty() ? L"现在下载更新包并打开安装程序吗？" : utf8ToWide(info.releaseNotes) + L"\n\n现在下载更新包并打开安装程序吗？";
     if (MessageBoxW(hwnd_, text.c_str(), L"补天云课堂更新", MB_ICONINFORMATION | MB_YESNO) != IDYES) return;
+    if (updateDownloadInFlight_) return;
+    updateDownloadInFlight_ = true;
+    sendUpdateStateEvent("downloading", info.version);
 
     MessageBoxW(hwnd_, L"更新包正在后台下载，下载完成后会自动打开安装程序。", L"正在下载更新", MB_ICONINFORMATION | MB_OK);
     auto alive = alive_;
-    UpdateManager::downloadAsync(info, [this, alive](bool ok, std::wstring path, std::string error) {
+    UpdateManager::downloadAsync(info, [this, alive, ver = info.version](bool ok, std::wstring path, std::string error) {
         if (!alive->load()) return;
-        dispatchUi([this, alive, ok, path = std::move(path), error = std::move(error)]() mutable {
+        dispatchUi([this, alive, ok, path = std::move(path), error = std::move(error), ver]() mutable {
             if (!alive->load()) return;
+            updateDownloadInFlight_ = false;
             if (!ok) {
+                sendUpdateStateEvent("error", ver, "", error);
                 MessageBoxW(hwnd_, utf8ToWide(error).c_str(), L"下载更新失败", MB_ICONWARNING | MB_OK);
                 return;
             }
             HINSTANCE launched = ShellExecuteW(nullptr, L"open", path.c_str(), nullptr, nullptr, SW_SHOWNORMAL);
             if (reinterpret_cast<INT_PTR>(launched) <= 32) {
+                sendUpdateStateEvent("error", ver, "", "更新包已下载，但无法自动打开");
                 MessageBoxW(hwnd_, L"更新包已下载，但无法自动打开。请到应用数据目录的 updates 文件夹中手动运行安装包。", L"更新包已下载", MB_ICONWARNING | MB_OK);
                 return;
             }
+            sendUpdateStateEvent("downloaded", ver);
             PostMessageW(hwnd_, WM_CLOSE, 0, 0);
         });
     });
@@ -315,10 +397,39 @@ void MainWindow::initWebView() {
                                 }
 
                                 EventRegistrationToken tok{};
+                                const std::string allowedOriginPrefix = "http://127.0.0.1:" + std::to_string(serverPort_) + "/";
+                                webView_->add_NavigationStarting(
+                                    makeCallback<ICoreWebView2NavigationStartingEventHandler, ICoreWebView2*, ICoreWebView2NavigationStartingEventArgs*>(
+                                        [allowedOriginPrefix](ICoreWebView2*, ICoreWebView2NavigationStartingEventArgs* args) -> HRESULT {
+                                            LPWSTR rawUri = nullptr;
+                                            if (SUCCEEDED(args->get_Uri(&rawUri)) && rawUri) {
+                                                std::string uri = wideToUtf8(rawUri);
+                                                CoTaskMemFree(rawUri);
+                                                if (uri == "about:blank" || uri.rfind(allowedOriginPrefix, 0) == 0) {
+                                                    return S_OK;
+                                                }
+                                                args->put_Cancel(TRUE);
+                                                if (toLowerAscii(uri).rfind("https://", 0) == 0) {
+                                                    ShellExecuteW(nullptr, L"open", utf8ToWide(uri).c_str(), nullptr, nullptr, SW_SHOWNORMAL);
+                                                }
+                                            }
+                                            return S_OK;
+                                        }
+                                    ).get(),
+                                    &tok
+                                );
                                 webView_->add_WebMessageReceived(
                                     makeCallback<ICoreWebView2WebMessageReceivedEventHandler, ICoreWebView2*, ICoreWebView2WebMessageReceivedEventArgs*>(
-                                        [this, alive](ICoreWebView2*, ICoreWebView2WebMessageReceivedEventArgs* args) -> HRESULT {
+                                        [this, alive, allowedOriginPrefix](ICoreWebView2*, ICoreWebView2WebMessageReceivedEventArgs* args) -> HRESULT {
                                             if (!alive->load()) return S_OK;
+                                            LPWSTR rawSource = nullptr;
+                                            if (SUCCEEDED(args->get_Source(&rawSource)) && rawSource) {
+                                                std::string src = wideToUtf8(rawSource);
+                                                CoTaskMemFree(rawSource);
+                                                if (src.rfind(allowedOriginPrefix, 0) != 0) {
+                                                    return S_OK;
+                                                }
+                                            }
                                             LPWSTR rawJson = nullptr;
                                             if (SUCCEEDED(args->get_WebMessageAsJson(&rawJson)) && rawJson) {
                                                 handleWebMessage(wideToUtf8(rawJson));
@@ -509,6 +620,10 @@ void MainWindow::handleWebMessage(const std::string& jsonMsg) {
                 ShellExecuteW(nullptr, L"open", utf8ToWide(url).c_str(), nullptr, nullptr, SW_SHOWNORMAL);
             }
         }
+    } else if (type == "checkUpdate") {
+        checkForUpdates(true, true);
+    } else if (type == "downloadUpdate") {
+        startUpdateDownloadFromWebUI();
     } else if (type == "winMinimize") {
         if (hwnd_) ShowWindow(hwnd_, SW_MINIMIZE);
     } else if (type == "winMaximize") {

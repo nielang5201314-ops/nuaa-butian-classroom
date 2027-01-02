@@ -1,10 +1,8 @@
 import {
-  AUTHOR_GITHUB_URL,
   COMMUNITY_QQ_GROUP,
   copyTextNative,
   isAndroidPlatform,
   isWindowsPlatform,
-  openExternalUrl,
   renderWinControlsHtml,
 } from '../services/theme.ts';
 import { escapeHtml } from '../utils/format.ts';
@@ -43,9 +41,9 @@ export function renderLoginGate(
   const showOfflineBtn = offlineCount > 0 && Boolean(cb.onEnterOffline);
 
   container.innerHTML = `
-    <div class="h-full w-full flex flex-col bg-bg text-fg ft-fade-in">
+    <div class="ft-login-gate h-full w-full flex flex-col bg-bg text-fg ft-fade-in">
       <!-- Minimal title drag bar (with A1 window controls on Windows) -->
-      <header class="h-12 shrink-0 flex items-center justify-end gap-1.5 ${isWindowsPlatform() ? 'pl-4 pr-0' : 'px-4'} mac-drag win-drag">
+      <header class="ft-login-gate-header h-12 shrink-0 flex items-center justify-end gap-1.5 ${isWindowsPlatform() ? 'pl-4 pr-0' : 'px-4'} mac-drag win-drag">
         <button id="loginDarkLightBtn" type="button" class="mac-no-drag win-no-drag ft-press inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full text-xs font-medium text-fg-muted hover:text-fg hover:bg-surface-high transition-colors">
           ${isDark ? icons.moon(14) : icons.sun(14)}
           <span>${isDark ? '暗夜' : '浅色'}</span>
@@ -56,7 +54,7 @@ export function renderLoginGate(
       <!-- Centered minimalist cardless welcome -->
       <main class="flex-1 flex flex-col items-center justify-center px-6 pb-12">
         <div class="w-full max-w-[420px] text-center space-y-6">
-          <div class="inline-flex items-center justify-center w-20 h-20 rounded-3xl bg-surface-container shadow-sm mx-auto">
+          <div class="ft-login-gate-emblem inline-flex items-center justify-center w-20 h-20 rounded-3xl bg-surface-container shadow-sm mx-auto">
             ${icons.brand(56)}
           </div>
 
@@ -100,12 +98,9 @@ export function renderLoginGate(
             本软件不读取、不保存你的学号与密码。
           </p>
 
-          <div class="grid grid-cols-1 sm:grid-cols-2 gap-2 pt-1 text-[12px]">
+          <div class="pt-1 text-[12px]">
             <button id="loginCopyQqBtn" type="button" class="ft-press inline-flex items-center justify-center gap-1.5 rounded-full bg-surface-low border border-hairline px-3 py-2 text-fg-muted hover:text-fg hover:bg-surface-high transition-colors">
               交流群 QQ：${COMMUNITY_QQ_GROUP}
-            </button>
-            <button id="loginOpenGithubBtn" type="button" class="ft-press inline-flex items-center justify-center gap-1.5 rounded-full bg-surface-low border border-hairline px-3 py-2 text-fg-muted hover:text-primary hover:bg-surface-high transition-colors">
-              作者 GitHub ${icons.externalLink(12)}
             </button>
           </div>
         </div>
@@ -124,14 +119,12 @@ export function renderLoginGate(
     let resetTimer: number | null = null;
     qqBtn.addEventListener('click', () => {
       copyTextNative(COMMUNITY_QQ_GROUP);
-      qqBtn.textContent = `已复制 QQ 群号：${COMMUNITY_QQ_GROUP}`;
+      qqBtn.textContent = `QQ群号 ${COMMUNITY_QQ_GROUP} 已复制`;
       if (resetTimer !== null) window.clearTimeout(resetTimer);
       resetTimer = window.setTimeout(() => {
+        if (!qqBtn.isConnected) return;
         qqBtn.textContent = `交流群 QQ：${COMMUNITY_QQ_GROUP}`;
       }, 1800);
     });
   }
-  container.querySelector('#loginOpenGithubBtn')?.addEventListener('click', () => {
-    openExternalUrl(AUTHOR_GITHUB_URL);
-  });
 }

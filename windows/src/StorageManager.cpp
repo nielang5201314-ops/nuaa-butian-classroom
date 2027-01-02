@@ -21,9 +21,10 @@ namespace ft {
 
 namespace {
 
-static const std::array<const char*, 9> kSharedPrefKeys = {
+static const std::array<const char*, 11> kSharedPrefKeys = {
     "theme", "defaultSpeed", "subtitleEnabled", "sidebarOpen",
-    "layoutMode", "videoFit", "enhanceLevel", "audioEnhance", "onboardingCompleted"
+    "layoutMode", "videoFit", "enhanceLevel", "audioEnhance",
+    "autoCheckUpdate", "videoPreload", "onboardingCompleted"
 };
 
 static const std::array<const char*, 4> kLearningPrefKeys = {
@@ -408,7 +409,7 @@ std::string StorageManager::buildDiagnosticsReport(const std::string& clientSumm
     report += "补天云课堂 诊断日志（已自动脱敏）\n";
     report += "========================================\n";
     report += "导出时间: " + formatCurrentDateTime() + "\n";
-    report += "应用版本: 1.1\n";
+    report += "应用版本: " FEITIAN_CURRENT_APP_VERSION "\n";
     report += "系统环境: Windows (x64)\n";
     report += std::string("缓存模式: ") + (isCustom ? "自定义目录\n" : "默认目录\n");
     report += "缓存根路径: " + redactDiagnosticText(wideToUtf8(cacheRoot), uid) + "\n";
@@ -2141,7 +2142,13 @@ StorageApiResult StorageManager::pauseOffline(const AccountSession& expected, co
     return makeOk({{"record", out.toJson()}});
 }
 
-StorageApiResult StorageManager::resumeOffline(const AccountSession& expected, const std::string& courId) {
+StorageApiResult StorageManager::resumeOffline(
+    const AccountSession& expected,
+    const std::string& courId,
+    const std::string& primaryUrlOverride,
+    const std::string& secondaryUrlOverride,
+    const std::string& audioUrlOverride
+) {
     std::shared_ptr<JobContext> ctx;
     uint64_t runId = 0;
     OfflineRecord out;
@@ -2154,6 +2161,15 @@ StorageApiResult StorageManager::resumeOffline(const AccountSession& expected, c
         }
         std::string uid = activeUserId_;
         ensureUserDirs(uid);
+        if (!primaryUrlOverride.empty() && isAllowedNuaaURL(primaryUrlOverride)) {
+            it->second.primaryUrl = primaryUrlOverride;
+        }
+        if (!secondaryUrlOverride.empty() && isAllowedNuaaURL(secondaryUrlOverride)) {
+            it->second.secondaryUrl = secondaryUrlOverride;
+        }
+        if (!audioUrlOverride.empty() && isAllowedNuaaURL(audioUrlOverride)) {
+            it->second.audioUrl = audioUrlOverride;
+        }
         auto checkPartValid = [&](bool flag, const std::wstring& partPath) -> bool {
             if (!flag || partPath.empty() || !fileExists(partPath)) return false;
             if (!isValidPartFile(partPath)) {
@@ -2165,6 +2181,15 @@ StorageApiResult StorageManager::resumeOffline(const AccountSession& expected, c
         auto jit = activeJobs_.find(courId);
         if (jit != activeJobs_.end() && !jit->second->deleted && !jit->second->completed) {
             ctx = jit->second;
+            if (!primaryUrlOverride.empty() && isAllowedNuaaURL(primaryUrlOverride)) {
+                ctx->primaryUrl = primaryUrlOverride;
+            }
+            if (!secondaryUrlOverride.empty() && isAllowedNuaaURL(secondaryUrlOverride)) {
+                ctx->secondaryUrl = secondaryUrlOverride;
+            }
+            if (!audioUrlOverride.empty() && isAllowedNuaaURL(audioUrlOverride)) {
+                ctx->audioUrl = audioUrlOverride;
+            }
             ctx->primaryDone = checkPartValid(ctx->primaryDone, ctx->primaryPart);
             if (ctx->needSecondary) ctx->secondaryDone = checkPartValid(ctx->secondaryDone, ctx->secondaryPart);
             if (ctx->needAudio) ctx->audioDone = checkPartValid(ctx->audioDone, ctx->audioPart);
@@ -2173,6 +2198,15 @@ StorageApiResult StorageManager::resumeOffline(const AccountSession& expected, c
             std::string baseTok = sanitizeToken(courId);
             std::wstring videosDir = offlineVideosDirFor(uid);
             std::wstring tmpDir = offlineTmpDirFor(uid);
+            if (!rec.storageDir.empty()) {
+                videosDir = utf8ToWide(rec.storageDir);
+                size_t slash = videosDir.find_last_of(L"\\/");
+                if (slash != std::wstring::npos && slash > 0) {
+                    tmpDir = joinPath(videosDir.substr(0, slash), L"tmp");
+                }
+                ensureDir(videosDir);
+                ensureDir(tmpDir);
+            }
             ctx = std::make_shared<JobContext>();
             ctx->courId = courId;
             ctx->ownerUserId = uid;
@@ -2225,6 +2259,7 @@ StorageApiResult StorageManager::resumeOffline(const AccountSession& expected, c
         it->second.audioDone = ctx->audioDone;
         bool allReady = ctx->primaryDone && (!ctx->needSecondary || ctx->secondaryDone) && (!ctx->needAudio || ctx->audioDone);
         ctx->failed = false;
+        ctx->fresh = false;
         runId = ctx->desiredRunId.fetch_add(1) + 1;
         it->second.status = "downloading";
         it->second.stage = allReady ? "校验封装中" : "下载中";
@@ -2246,29 +2281,83 @@ StorageApiResult StorageManager::resumeOffline(const AccountSession& expected, c
     return makeOk({{"record", out.toJson()}});
 }
 
-StorageApiResult StorageManager::retryOffline(const AccountSession& expected, const std::string& courId) {
+StorageApiResult StorageManager::retryOffline(
+    const AccountSession& expected,
+    const std::string& courId,
+    const std::string& primaryUrlOverride,
+    const std::string& secondaryUrlOverride,
+    const std::string& audioUrlOverride
+) {
     json payload;
+    bool shouldResume = false;
+    std::string effectivePrimary;
+    std::string effectiveSecondary;
+    std::string effectiveAudio;
     {
         std::lock_guard<std::mutex> lk(ioMu_);
         if (!expected.matches(activeUserId_, sessionId_)) return sessionErrorLocked();
         auto it = offlineRecords_.find(courId);
         if (it == offlineRecords_.end()) return makeErr(404, "not_found", "未找到该离线任务");
-        const OfflineRecord& rec = it->second;
-        if (rec.primaryUrl.empty()) return makeErr(409, "missing_url", "缺少原始下载地址，请从课程页面重新下载");
-        payload = {
-            {"courId", rec.courId},
-            {"teclId", rec.teclId},
-            {"courseName", rec.courseName},
-            {"lectureTitle", rec.lectureTitle},
-            {"teacherName", rec.teacherName},
-            {"primaryUrl", rec.primaryUrl},
-            {"viewMode", rec.viewMode.empty() ? "ppt" : rec.viewMode},
-            {"quality", rec.quality.empty() ? "original" : rec.quality},
-        };
-        if (!rec.secondaryUrl.empty()) payload["secondaryUrl"] = rec.secondaryUrl;
-        if (!rec.audioUrl.empty()) payload["teacherAudioUrl"] = rec.audioUrl;
-        if (!rec.courBeginTime.empty()) payload["courBeginTime"] = rec.courBeginTime;
-        if (rec.hasDurationSec) payload["durationSec"] = rec.durationSec;
+        OfflineRecord& rec = it->second;
+        effectivePrimary = (!primaryUrlOverride.empty() && isAllowedNuaaURL(primaryUrlOverride)) ? primaryUrlOverride : rec.primaryUrl;
+        effectiveSecondary = (!secondaryUrlOverride.empty() && isAllowedNuaaURL(secondaryUrlOverride)) ? secondaryUrlOverride : rec.secondaryUrl;
+        effectiveAudio = (!audioUrlOverride.empty() && isAllowedNuaaURL(audioUrlOverride)) ? audioUrlOverride : rec.audioUrl;
+        if (effectivePrimary.empty()) return makeErr(409, "missing_url", "缺少原始下载地址，请从课程页面重新下载");
+
+        if (rec.status == "error" || rec.status == "paused") {
+            std::string uid = activeUserId_;
+            std::wstring tmpDir = offlineTmpDirFor(uid);
+            std::string baseTok = sanitizeToken(courId);
+            if (rec.stage == "缓存异常") {
+                for (const char* suffix : {"_primary.part", "_secondary.part", "_audio.part"}) {
+                    DeleteFileW(joinPath(tmpDir, utf8ToWide(baseTok + suffix)).c_str());
+                }
+                rec.primaryDone = false;
+                rec.secondaryDone = false;
+                rec.audioDone = false;
+                rec.receivedBytes = 0;
+                rec.progress = 0.0;
+                if (auto jit = activeJobs_.find(courId); jit != activeJobs_.end()) {
+                    jit->second->deleted = true;
+                    jit->second->desiredRunId.fetch_add(1);
+                    activeJobs_.erase(jit);
+                }
+            } else {
+                for (const char* suffix : {"_primary.part", "_secondary.part", "_audio.part"}) {
+                    std::wstring p = joinPath(tmpDir, utf8ToWide(baseTok + suffix));
+                    if (fileExists(p) && isTextOrHtmlFileHeader(p)) {
+                        DeleteFileW(p.c_str());
+                    }
+                }
+            }
+            rec.primaryUrl = effectivePrimary;
+            rec.secondaryUrl = effectiveSecondary;
+            rec.audioUrl = effectiveAudio;
+            rec.status = "paused";
+            rec.stage = "已暂停";
+            rec.error.clear();
+            rec.speedBytesPerSec = 0.0;
+            saveOfflineIndexLocked(uid);
+            shouldResume = true;
+        } else {
+            payload = {
+                {"courId", rec.courId},
+                {"teclId", rec.teclId},
+                {"courseName", rec.courseName},
+                {"lectureTitle", rec.lectureTitle},
+                {"teacherName", rec.teacherName},
+                {"primaryUrl", effectivePrimary},
+                {"viewMode", rec.viewMode.empty() ? "ppt" : rec.viewMode},
+                {"quality", rec.quality.empty() ? "original" : rec.quality},
+            };
+            if (!effectiveSecondary.empty()) payload["secondaryUrl"] = effectiveSecondary;
+            if (!effectiveAudio.empty()) payload["teacherAudioUrl"] = effectiveAudio;
+            if (!rec.courBeginTime.empty()) payload["courBeginTime"] = rec.courBeginTime;
+            if (rec.hasDurationSec) payload["durationSec"] = rec.durationSec;
+        }
+    }
+    if (shouldResume) {
+        return resumeOffline(expected, courId, effectivePrimary, effectiveSecondary, effectiveAudio);
     }
     return startOfflineDownload(expected, payload);
 }
@@ -2309,8 +2398,18 @@ StorageApiResult StorageManager::deleteOffline(const AccountSession& expected, c
         std::unique_lock<std::mutex> worker(*partLock);
         std::lock_guard<std::mutex> lk(ioMu_);
         if (activeUserId_ == uid && offlineRecords_.count(courId)) return;
-        for (const char* suffix : {"_primary.part", "_secondary.part", "_audio.part", "_primary.staging.mp4", "_secondary.staging.mp4"}) {
-            DeleteFileW(joinPath(tmpDir, utf8ToWide(baseTok + suffix)).c_str());
+        std::vector<std::wstring> tmpDirs = {tmpDir};
+        if (hadRec && !rec.storageDir.empty()) {
+            std::wstring recVideos = utf8ToWide(rec.storageDir);
+            size_t slash = recVideos.find_last_of(L"\\/");
+            if (slash != std::wstring::npos && slash > 0) {
+                tmpDirs.push_back(joinPath(recVideos.substr(0, slash), L"tmp"));
+            }
+        }
+        for (const auto& td : tmpDirs) {
+            for (const char* suffix : {"_primary.part", "_secondary.part", "_audio.part", "_primary.staging.mp4", "_secondary.staging.mp4"}) {
+                DeleteFileW(joinPath(td, utf8ToWide(baseTok + suffix)).c_str());
+            }
         }
         if (job) {
             if (!job->primaryPart.empty()) DeleteFileW(job->primaryPart.c_str());
@@ -2465,10 +2564,22 @@ bool StorageManager::downloadFileWithRange(
         return false;
     }
     if (status == 416) {
-        const auto range = queryWinHttpHeaderStr(hReq, WINHTTP_QUERY_CONTENT_RANGE);
+        const auto rawRange = toLowerAscii(trimAscii(queryWinHttpHeaderStr(hReq, WINHTTP_QUERY_CONTENT_RANGE)));
         WinHttpCloseHandle(hReq); WinHttpCloseHandle(hConnect); WinHttpCloseHandle(hSession);
         if (isStale()) return false;
-        if (range != "bytes */" + std::to_string(existingBytes) || existingBytes < 1024 || isTextOrHtmlFileHeader(partPath)) {
+        std::string normalized;
+        normalized.reserve(rawRange.size());
+        bool prevSpace = false;
+        for (char ch : rawRange) {
+            if (std::isspace(static_cast<unsigned char>(ch))) {
+                if (!prevSpace && !normalized.empty()) normalized.push_back(' ');
+                prevSpace = true;
+            } else {
+                normalized.push_back(ch);
+                prevSpace = false;
+            }
+        }
+        if (normalized != "bytes */" + std::to_string(existingBytes) || existingBytes < 1024 || isTextOrHtmlFileHeader(partPath)) {
             DeleteFileW(partPath.c_str());
             outError = "现有临时缓存无效，请重试";
             return false;
@@ -2500,7 +2611,9 @@ bool StorageManager::downloadFileWithRange(
     if (!clStr.empty()) {
         try { contentLen = std::stoll(clStr); } catch (...) { contentLen = 0; }
     }
-    int64_t totalExpected = (contentLen > 0) ? (startOffset + contentLen) : 0;
+    int64_t totalExpected = (contentLen > 0 && contentLen <= (std::numeric_limits<int64_t>::max)() - startOffset)
+        ? (startOffset + contentLen)
+        : 0;
 
     if (status == 206) {
         const auto range = queryWinHttpHeaderStr(hReq, WINHTTP_QUERY_CONTENT_RANGE);
@@ -2870,6 +2983,7 @@ void StorageManager::launchJobWorker(const std::shared_ptr<JobContext>& ctx, uin
                 }
             }
         }
+        publish.unlock();
         appendDiagnosticLog("INFO", "offline-download", "finished courId=" + ctx->courId + " quality=" + ctx->quality);
     }).detach();
 }

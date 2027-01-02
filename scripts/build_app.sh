@@ -27,6 +27,13 @@ cp "$ROOT/macos/Info.plist" "$APP_DIR/Contents/Info.plist"
 if [[ -n "${FEITIAN_UPDATE_MANIFEST_URL:-}" ]]; then
   /usr/libexec/PlistBuddy -c "Set :FeitianUpdateManifestURL ${FEITIAN_UPDATE_MANIFEST_URL}" "$APP_DIR/Contents/Info.plist"
 fi
+if [[ -n "${FEITIAN_CURRENT_APP_VERSION:-}" ]]; then
+  /usr/libexec/PlistBuddy -c "Set :FeitianAppVersion ${FEITIAN_CURRENT_APP_VERSION}" "$APP_DIR/Contents/Info.plist"
+  SHORT_VER="$(printf '%s' "${FEITIAN_CURRENT_APP_VERSION}" | sed -E 's/^v//; s/[-+].*$//')"
+  if [[ -n "$SHORT_VER" ]]; then
+    /usr/libexec/PlistBuddy -c "Set :CFBundleShortVersionString ${SHORT_VER}" "$APP_DIR/Contents/Info.plist"
+  fi
+fi
 cp "$CACHE_DIR/AppIcon.icns" "$RES_DIR/AppIcon.icns"
 cp -R "$ROOT/web/dist/." "$RES_DIR/web/"
 

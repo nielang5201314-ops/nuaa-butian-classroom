@@ -1,5 +1,6 @@
 import type {
   AppPrefs,
+  AppUpdateState,
   EnhanceLevel,
   PlayerLayoutMode,
   ResolvedTheme,
@@ -34,6 +35,7 @@ export interface SettingsViewProps {
   offlineBytes: number;
   notesCount: number;
   offlineCacheDir?: OfflineCacheDirInfo | null;
+  updateState?: AppUpdateState;
   onSetTheme: (mode: ThemeMode) => void;
   onUpdatePrefs: (patch: Partial<AppPrefs>) => void;
   onBuildAllKnowledgeIndex: () => void;
@@ -43,18 +45,103 @@ export interface SettingsViewProps {
   onPickOfflineCacheDir?: () => void;
   onResetOfflineCacheDir?: () => void;
   onExportDiagnostics?: () => void;
+  onCheckUpdate?: () => void;
+  onDownloadUpdate?: () => void;
   onOpenOnboarding: () => void;
   onRelogin: () => void;
   onLogout: () => void;
   onNotify?: (message: string) => void;
 }
 
+const RELEASES_URL = `${AUTHOR_GITHUB_URL}/releases`;
+
+function formatDisplayVersion(ver: string): string {
+  const trimmed = ver.trim();
+  if (!trimmed) return `v${APP_VERSION}`;
+  return trimmed.startsWith('v') || trimmed.startsWith('V') ? trimmed : `v${trimmed}`;
+}
+
+function renderUpdateStatusHtml(state: AppUpdateState): string {
+  if (state.status === 'checking') {
+    return `<div class="flex items-center gap-2 px-3.5 py-2 rounded-xl bg-surface-low border border-hairline text-[12px] text-fg-muted">
+      <span class="inline-flex ft-spin text-primary">${icons.refresh(13)}</span>
+      <span>正在检查 Gitee 最新版本…</span>
+    </div>`;
+  }
+  if (state.status === 'up_to_date') {
+    return `<div class="flex items-center gap-2 px-3.5 py-2 rounded-xl bg-surface-low border border-hairline text-[12px] text-success">
+      ${icons.checkCircle(14)}
+      <span>当前版本 ${escapeHtml(formatDisplayVersion(state.currentVersion))} 已是最新版本</span>
+    </div>`;
+  }
+  if (state.status === 'available') {
+    const nextVer = formatDisplayVersion(state.latestVersion || '');
+    return `<div class="flex flex-wrap items-center justify-between gap-3 px-3.5 py-2.5 rounded-xl bg-secondary-container/70 border border-primary/25 text-[12px]">
+      <div class="min-w-0 space-y-0.5">
+        <div class="font-semibold text-primary">发现新版本 ${escapeHtml(nextVer)}</div>
+        ${state.releaseNotes ? `<div class="text-fg-muted leading-relaxed whitespace-pre-wrap break-words">${escapeHtml(state.releaseNotes)}</div>` : '<div class="text-fg-muted">点击右侧按钮即可自动下载并校验安装包</div>'}
+      </div>
+      <button id="setDownloadUpdateBtn" type="button" class="ft-press px-3.5 py-1.5 rounded-full bg-primary text-primary-fg text-[12px] font-semibold hover:opacity-90 whitespace-nowrap">下载并安装</button>
+    </div>`;
+  }
+  if (state.status === 'downloading') {
+    const nextVer = state.latestVersion ? ` ${escapeHtml(formatDisplayVersion(state.latestVersion))}` : '';
+    return `<div class="flex items-center gap-2 px-3.5 py-2 rounded-xl bg-surface-low border border-hairline text-[12px] text-primary">
+      <span class="inline-flex ft-spin">${icons.refresh(13)}</span>
+      <span>正在后台下载并校验${nextVer} 更新包（SHA-256）…</span>
+    </div>`;
+  }
+  if (state.status === 'downloaded') {
+    return `<div class="flex items-center gap-2 px-3.5 py-2 rounded-xl bg-surface-low border border-hairline text-[12px] text-success">
+      ${icons.checkCircle(14)}
+      <span>新版本安装包已下载，请按系统提示完成安装</span>
+    </div>`;
+  }
+  if (state.status === 'error') {
+    return `<div class="px-3.5 py-2 rounded-xl bg-surface-low border border-danger/25 text-[12px] text-danger">
+      更新异常：${escapeHtml(state.message || '网络不可用，请稍后重试')}
+    </div>`;
+  }
+  return '';
+}
+
+export function updateSettingsUpdateUI(
+  container: HTMLElement,
+  state: AppUpdateState,
+  onDownloadUpdate?: () => void
+): boolean {
+  const btn = container.querySelector<HTMLButtonElement>('#setCheckUpdateBtn');
+  const icon = container.querySelector<HTMLElement>('#setCheckUpdateIcon');
+  const label = container.querySelector<HTMLElement>('#setCheckUpdateLabel');
+  const slot = container.querySelector<HTMLElement>('#setUpdateStatusSlot');
+  if (!btn || !slot) return false;
+
+  const busy = state.status === 'checking' || state.status === 'downloading';
+  btn.disabled = busy;
+  icon?.classList.toggle('ft-spin', busy);
+  if (label) {
+    label.textContent =
+      state.status === 'checking'
+        ? '检查中…'
+        : state.status === 'downloading'
+          ? '下载中…'
+          : '检查更新';
+  }
+  const html = renderUpdateStatusHtml(state);
+  slot.innerHTML = html;
+  slot.classList.toggle('hidden', !html);
+  slot.querySelector('#setDownloadUpdateBtn')?.addEventListener('click', () => {
+    onDownloadUpdate?.();
+  });
+  return true;
+}
+
 const SPEED_OPTIONS = [0.75, 1.0, 1.25, 1.5, 1.75, 2.0];
 
 function pillBtn(active: boolean, dataAttr: string, label: string): string {
-  return `<button type="button" ${dataAttr} class="ft-press px-3 py-1.5 rounded-full text-[12px] font-medium transition-colors whitespace-nowrap ${
+  return `<button type="button" aria-pressed="${active}" ${dataAttr} class="ft-settings-pill ft-press px-3 py-1.5 rounded-full text-[12px] font-medium transition-colors whitespace-nowrap ${
     active
-      ? 'bg-secondary-container text-primary shadow-sm'
+      ? 'bg-primary text-primary-fg border border-primary font-semibold shadow-sm'
       : 'bg-surface-low text-fg-muted hover:text-fg hover:bg-surface-high border border-hairline'
   }">${escapeHtml(label)}</button>`;
 }
@@ -71,7 +158,7 @@ function toggleRow(id: string, title: string, desc: string, checked: boolean): s
         type="button"
         role="switch"
         aria-checked="${checked}"
-        class="relative w-10 h-6 rounded-full transition-colors shrink-0 ${checked ? 'bg-primary' : 'bg-surface-highest'}"
+        class="relative w-10 h-6 rounded-full transition-colors shrink-0 ${checked ? 'bg-primary border border-transparent' : 'bg-surface-highest border border-hairline'}"
       >
         <span class="absolute top-0.5 left-0.5 w-5 h-5 rounded-full bg-white shadow transition-transform ${
           checked ? 'translate-x-4' : 'translate-x-0'
@@ -123,6 +210,7 @@ export function updateSettingsIndexingUI(
 }
 
 export function renderSettingsView(container: HTMLElement, props: SettingsViewProps): void {
+  const prevScrollTop = container.querySelector<HTMLElement>('.ft-settings-main')?.scrollTop ?? 0;
   const { prefs, indexStats, indexingState } = props;
   const pct =
     indexingState.running && indexingState.total > 0
@@ -131,11 +219,12 @@ export function renderSettingsView(container: HTMLElement, props: SettingsViewPr
   const isAndroid = isAndroidPlatform();
   const shortcuts: Array<[string, string]> = isAndroid
     ? [
-        ['点按播放区', '显示或隐藏播放控制栏'],
+        ['双击播放区', '播放或暂停视频'],
         ['拖动进度条', '定位到课程时间点'],
         ['倍速按钮', '降低或提高播放速度'],
         ['截图按钮', '保存当前画面为笔记'],
         ['缩放按钮', '放大板书或公式'],
+        ['上下滑动播放区', '左侧调亮度，右侧调音量'],
         ['搜索按钮', '搜索整门课知识点'],
         ['画面按钮', '切换画面'],
         ['全屏按钮', '全屏沉浸观看'],
@@ -155,10 +244,10 @@ export function renderSettingsView(container: HTMLElement, props: SettingsViewPr
       ];
 
   container.innerHTML = `
-    <div class="flex-1 min-w-0 h-full flex flex-col bg-bg overflow-hidden">
+    <div class="ft-settings-view ft-app-shell flex-1 min-w-0 h-full flex flex-col bg-bg overflow-hidden">
       <div class="ft-mac-drag-strip h-[26px] shrink-0 mac-drag"></div>
 
-      <header class="${isWindowsPlatform() ? 'h-[48px] pl-6 pr-0' : 'h-[52px] px-6'} shrink-0 flex items-center justify-between gap-4 win-drag">
+      <header class="ft-settings-header ft-floating-toolbar ft-glass-toolbar ${isWindowsPlatform() ? 'h-[48px] pl-6 pr-0' : 'h-[52px] px-6'} shrink-0 flex items-center justify-between gap-4 win-drag">
         <div class="flex items-center gap-2.5">
           <h1 class="text-[16px] font-semibold text-fg">设置</h1>
           <span class="px-2 py-0.5 rounded-full text-[11px] bg-surface-container text-fg-subtle">补天云课堂 ${APP_VERSION}</span>
@@ -166,8 +255,8 @@ export function renderSettingsView(container: HTMLElement, props: SettingsViewPr
         ${renderWinControlsHtml(false)}
       </header>
 
-      <main class="flex-1 min-h-0 overflow-y-auto ft-scroll px-6 pb-10 pt-1">
-        <div class="max-w-[780px] mx-auto space-y-4">
+      <main class="ft-settings-main flex-1 min-h-0 overflow-y-auto ft-scroll px-6 pb-10 pt-1">
+        <div class="ft-settings-content max-w-[780px] mx-auto space-y-4">
           <!-- 1. 外观与主题 -->
           <section class="rounded-2xl bg-surface-container border border-hairline p-5 space-y-3.5">
             <div class="flex items-center gap-2 text-[14px] font-semibold text-fg">
@@ -188,8 +277,8 @@ export function renderSettingsView(container: HTMLElement, props: SettingsViewPr
                   ] as Array<[ThemeMode, string]>
                 )
                   .map(([m, label]) =>
-                    `<button type="button" data-set-theme="${m}" class="ft-press px-3 py-1 rounded-full text-[12px] font-medium transition-colors whitespace-nowrap ${
-                      prefs.theme === m ? 'bg-secondary-container text-primary shadow-sm' : 'text-fg-muted hover:text-fg'
+                    `<button type="button" aria-pressed="${prefs.theme === m}" data-set-theme="${m}" class="ft-settings-pill ft-press px-3 py-1 rounded-full text-[12px] font-medium transition-colors whitespace-nowrap ${
+                      prefs.theme === m ? 'bg-primary text-primary-fg border border-primary font-semibold shadow-sm' : 'text-fg-muted hover:text-fg border border-transparent'
                     }">${label}</button>`
                   )
                   .join('')}
@@ -263,6 +352,7 @@ export function renderSettingsView(container: HTMLElement, props: SettingsViewPr
             <div class="border-t border-hairline pt-2 divide-y divide-black/5 dark:divide-white/5">
               ${toggleRow('setToggleSub', '默认开启 AI 字幕', '打开课程回放时自动在画面下方显示同步字幕', prefs.subtitleEnabled)}
               ${toggleRow('setToggleAudioEnh', '默认开启人声增强', '柔和提升老师讲课人声，减少刺耳背景底噪', prefs.audioEnhance)}
+              ${toggleRow('setTogglePreload', '默认开启边播边预加载', '播放课程时在后台提前缓冲后续视频内容，拖动进度条更流畅', prefs.videoPreload !== false)}
               ${toggleRow(
                 'setToggleSidebar',
                 isAndroid ? '默认展开学习面板' : '默认展开右侧学习面板',
@@ -376,7 +466,7 @@ export function renderSettingsView(container: HTMLElement, props: SettingsViewPr
           <!-- 6. 快捷键一览 -->
           <section class="rounded-2xl bg-surface-container border border-hairline p-5 space-y-3.5">
             <div class="flex items-center gap-2 text-[14px] font-semibold text-fg">
-              ${icons.keyboard(16)}
+              ${isAndroid ? icons.panelRight(16) : icons.keyboard(16)}
               <span>${isAndroid ? '平板操作一览' : '快捷键一览'}</span>
             </div>
             <div class="grid grid-cols-1 sm:grid-cols-2 gap-x-8 gap-y-2 text-[12px]">
@@ -396,44 +486,111 @@ export function renderSettingsView(container: HTMLElement, props: SettingsViewPr
             </div>
           </section>
 
-          <!-- 7. 关于与账号 -->
-          <section class="rounded-2xl bg-surface-container border border-hairline p-5 space-y-3.5">
-            <div class="flex flex-wrap items-center justify-between gap-3">
-              <div>
-                <div class="text-[14px] font-semibold text-fg">补天云课堂 · ${APP_VERSION}</div>
-                <div class="text-[12px] text-fg-muted mt-0.5">
-                  ${
-                    props.isDemo
-                      ? '当前处于演示模式，登录学校统一身份认证后可同步真实课程'
-                      : `${escapeHtml(props.user?.userName ?? '同学')} · ${escapeHtml(props.user?.orgaName ?? '南京航空航天大学')}`
-                  }
+          <!-- 7. 关于（CC Switch 简洁风格） -->
+          <section class="rounded-2xl bg-surface-container border border-hairline overflow-hidden">
+            <div class="px-5 pt-4 pb-2 flex items-center gap-2 text-[14px] font-semibold text-fg">
+              ${icons.info(16)}
+              <span>关于</span>
+            </div>
+
+            <div class="px-5 py-4 space-y-3">
+              <div class="flex flex-wrap items-center justify-between gap-3">
+                <div class="flex items-center gap-3.5 min-w-0">
+                  <div class="w-11 h-11 rounded-2xl bg-surface-low border border-hairline flex items-center justify-center shrink-0">
+                    ${icons.brand(34)}
+                  </div>
+                  <div class="min-w-0">
+                    <div class="text-[15px] font-semibold text-fg leading-snug">补天云课堂</div>
+                    <div class="text-[12px] text-fg-muted tabular-nums">版本 ${escapeHtml(formatDisplayVersion(props.updateState?.currentVersion || APP_VERSION))}</div>
+                  </div>
                 </div>
+                <button
+                  id="setCheckUpdateBtn"
+                  type="button"
+                  ${props.updateState?.status === 'checking' || props.updateState?.status === 'downloading' ? 'disabled' : ''}
+                  class="ft-press inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-xl bg-surface-low border border-hairline text-[12px] font-medium text-fg hover:bg-surface-high disabled:opacity-60 disabled:cursor-not-allowed whitespace-nowrap"
+                >
+                  <span id="setCheckUpdateIcon" class="inline-flex items-center justify-center ${props.updateState?.status === 'checking' || props.updateState?.status === 'downloading' ? 'ft-spin' : ''}">${icons.refresh(13)}</span>
+                  <span id="setCheckUpdateLabel">${props.updateState?.status === 'checking' ? '检查中…' : props.updateState?.status === 'downloading' ? '下载中…' : '检查更新'}</span>
+                </button>
               </div>
-              <div class="flex flex-wrap items-center gap-2">
-                <button id="setOnboardingBtn" type="button" class="ft-press px-3.5 py-1.5 rounded-full bg-surface-low border border-hairline text-fg text-[12px] font-medium hover:bg-surface-high">重新查看新手引导</button>
-                <button id="setReloginBtn" type="button" class="ft-press px-3.5 py-1.5 rounded-full bg-surface-low border border-hairline text-primary text-[12px] font-medium hover:bg-surface-high">${props.isDemo ? '登录账号' : '重新登录'}</button>
+              <div id="setUpdateStatusSlot" class="${props.updateState && props.updateState.status !== 'idle' ? '' : 'hidden'}">${props.updateState ? renderUpdateStatusHtml(props.updateState) : ''}</div>
+            </div>
+
+            <div class="px-5 py-3 border-t border-hairline flex items-center justify-between gap-4">
+              <div class="flex items-center gap-1.5 min-w-0">
+                <span class="text-[13px] font-medium text-fg">启动时自动检查更新</span>
+                <span class="inline-flex items-center justify-center w-4 h-4 rounded-full border border-hairline text-[10px] text-fg-subtle cursor-help" title="开启后每次启动应用会自动检查 Gitee 是否有新版本，并从 Gitee 下载安装包（国内网络直连）">?</span>
+              </div>
+              <button
+                id="setToggleAutoUpdate"
+                type="button"
+                role="switch"
+                aria-checked="${prefs.autoCheckUpdate !== false}"
+                class="relative w-10 h-6 rounded-full transition-colors shrink-0 ${prefs.autoCheckUpdate !== false ? 'bg-primary border border-transparent' : 'bg-surface-highest border border-hairline'}"
+              >
+                <span class="absolute top-0.5 left-0.5 w-5 h-5 rounded-full bg-white shadow transition-transform ${
+                  prefs.autoCheckUpdate !== false ? 'translate-x-4' : 'translate-x-0'
+                }"></span>
+              </button>
+            </div>
+
+            <div class="px-5 py-3.5 border-t border-hairline flex flex-wrap items-center gap-2">
+              <button id="setOpenGithubBtn" type="button" title="nielang5201314-ops/nuaa-butian-classroom" class="ft-press inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-surface-low border border-hairline text-[12px] font-medium text-fg hover:bg-surface-high transition-colors">
+                ${icons.externalLink(13)}
+                <span>GitHub</span>
+              </button>
+              <button id="setOpenReleasesBtn" type="button" class="ft-press inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-surface-low border border-hairline text-[12px] font-medium text-fg hover:bg-surface-high transition-colors">
+                ${icons.fileText(13)}
+                <span>更新日志</span>
+              </button>
+              <button id="setOnboardingBtn" type="button" class="ft-press inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-surface-low border border-hairline text-[12px] font-medium text-fg hover:bg-surface-high transition-colors">
+                ${icons.sparkles(13)}
+                <span>使用教程</span>
+              </button>
+              <button id="setCopyQqBtn" type="button" class="ft-press inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-surface-low border border-hairline text-[12px] font-medium text-fg-muted hover:text-fg hover:bg-surface-high transition-colors">
+                ${icons.copy(12)}
+                <span>QQ 群 <span class="font-mono text-fg">${COMMUNITY_QQ_GROUP}</span></span>
+              </button>
+            </div>
+
+            <div class="px-5 py-3 border-t border-hairline flex flex-wrap items-center justify-between gap-2.5">
+              <div class="text-[12px] text-fg-muted min-w-0 truncate">
+                ${
+                  props.isDemo
+                    ? '当前处于演示模式，登录学校统一身份认证后可同步真实课程'
+                    : `${escapeHtml(props.user?.userName ?? '同学')} · ${escapeHtml(props.user?.orgaName ?? '南京航空航天大学')}`
+                }
+              </div>
+              <div class="flex items-center gap-2 shrink-0">
+                <button id="setReloginBtn" type="button" class="ft-press px-3 py-1 rounded-full bg-surface-low border border-hairline text-primary text-[12px] font-medium hover:bg-surface-high">${props.isDemo ? '登录账号' : '重新登录'}</button>
                 ${
                   props.isDemo
                     ? ''
-                    : `<button id="setLogoutBtn" type="button" class="ft-press px-3.5 py-1.5 rounded-full bg-surface-low border border-hairline text-danger text-[12px] font-medium hover:bg-surface-high">退出登录</button>`
+                    : `<button id="setLogoutBtn" type="button" class="ft-press px-3 py-1 rounded-full bg-surface-low border border-hairline text-danger text-[12px] font-medium hover:bg-surface-high">退出登录</button>`
                 }
               </div>
-            </div>
-            <div class="pt-3 border-t border-black/5 dark:border-white/5 flex flex-wrap items-center gap-2">
-              <button id="setCopyQqBtn" type="button" class="ft-press inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full bg-surface-low border border-hairline text-[12px] text-fg-muted hover:text-fg hover:bg-surface-high transition-colors">
-                ${icons.copy(12)}
-                <span>交流反馈 QQ 群：<span class="font-mono text-fg">${COMMUNITY_QQ_GROUP}</span></span>
-              </button>
-              <button id="setOpenGithubBtn" type="button" class="ft-press inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full bg-surface-low border border-hairline text-[12px] text-fg-muted hover:text-primary hover:bg-surface-high transition-colors">
-                <span>作者 GitHub · nielang5201314-ops/nuaa-butian-classroom</span>
-                ${icons.externalLink(12)}
-              </button>
             </div>
           </section>
         </div>
       </main>
     </div>
   `;
+
+  const nextScrollEl = container.querySelector<HTMLElement>('.ft-settings-main');
+  const settingsHeaderEl = container.querySelector<HTMLElement>('.ft-settings-header');
+  if (nextScrollEl && prevScrollTop > 0) {
+    nextScrollEl.scrollTop = prevScrollTop;
+  }
+  if (nextScrollEl && settingsHeaderEl) {
+    const syncHeaderScroll = () => {
+      const scrolled = nextScrollEl.scrollTop > 6;
+      settingsHeaderEl.classList.toggle('is-scrolled', scrolled);
+      nextScrollEl.classList.toggle('ft-scroll-edge-top', scrolled);
+    };
+    syncHeaderScroll();
+    nextScrollEl.addEventListener('scroll', syncHeaderScroll, { passive: true });
+  }
 
   container.querySelectorAll<HTMLButtonElement>('[data-set-theme]').forEach((btn) => {
     btn.addEventListener('click', () => props.onSetTheme(btn.dataset.setTheme as ThemeMode));
@@ -457,6 +614,21 @@ export function renderSettingsView(container: HTMLElement, props: SettingsViewPr
   container.querySelector('#setToggleAudioEnh')?.addEventListener('click', () => {
     props.onUpdatePrefs({ audioEnhance: !prefs.audioEnhance });
   });
+  container.querySelector('#setTogglePreload')?.addEventListener('click', () => {
+    props.onUpdatePrefs({ videoPreload: !(prefs.videoPreload !== false) });
+  });
+  container.querySelector('#setToggleAutoUpdate')?.addEventListener('click', () => {
+    props.onUpdatePrefs({ autoCheckUpdate: !(prefs.autoCheckUpdate !== false) });
+  });
+  container.querySelector('#setCheckUpdateBtn')?.addEventListener('click', () => {
+    props.onCheckUpdate?.();
+  });
+  container.querySelector('#setDownloadUpdateBtn')?.addEventListener('click', () => {
+    props.onDownloadUpdate?.();
+  });
+  container.querySelector('#setOpenReleasesBtn')?.addEventListener('click', () => {
+    openExternalUrl(RELEASES_URL);
+  });
   container.querySelector('#setToggleSidebar')?.addEventListener('click', () => {
     props.onUpdatePrefs({ sidebarOpen: !prefs.sidebarOpen });
   });
@@ -473,7 +645,7 @@ export function renderSettingsView(container: HTMLElement, props: SettingsViewPr
   container.querySelector('#setLogoutBtn')?.addEventListener('click', props.onLogout);
   container.querySelector('#setCopyQqBtn')?.addEventListener('click', () => {
     copyTextNative(COMMUNITY_QQ_GROUP);
-    props.onNotify?.(`已复制交流群 QQ 号：${COMMUNITY_QQ_GROUP}`);
+    props.onNotify?.(`QQ群号 ${COMMUNITY_QQ_GROUP} 已复制，可直接粘贴到 QQ`);
   });
   container.querySelector('#setOpenGithubBtn')?.addEventListener('click', () => {
     openExternalUrl(AUTHOR_GITHUB_URL);

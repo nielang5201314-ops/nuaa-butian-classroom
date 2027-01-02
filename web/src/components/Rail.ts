@@ -29,7 +29,7 @@ export function renderRail(container: HTMLElement, props: RailProps): void {
   const initials = props.user?.userName?.slice(0, 1) || (props.isDemo ? '演' : '我');
 
   container.innerHTML = `
-    <aside class="ft-rail-aside ft-glass-surface w-[76px] shrink-0 h-full flex flex-col items-center justify-between pt-10 pb-4 select-none">
+    <aside class="ft-rail-aside ft-rail-floating ft-glass-surface w-[76px] shrink-0 h-full flex flex-col items-center justify-between pt-5 pb-4 select-none">
       <!-- Top Brand + Nav -->
       <div class="ft-rail-top flex flex-col items-center gap-5 w-full">
         <div class="ft-rail-brand flex flex-col items-center gap-1 text-primary mac-drag win-drag w-full py-1" title="补天云课堂">
@@ -45,9 +45,10 @@ export function renderRail(container: HTMLElement, props: RailProps): void {
                 <button
                   type="button"
                   data-nav="${item.id}"
-                  class="ft-press relative w-full py-2.5 rounded-xl flex flex-col items-center justify-center gap-1 transition-colors ${
+                  aria-current="${active ? 'page' : 'false'}"
+                  class="ft-nav-item ft-press relative w-full py-2.5 rounded-[18px] flex flex-col items-center justify-center gap-1 transition-colors ${
                     active
-                      ? 'bg-secondary-container text-primary'
+                      ? 'ft-nav-item-active bg-primary-container text-primary-container-fg'
                       : 'text-fg-muted hover:text-fg hover:bg-surface-high'
                   }"
                 >
@@ -71,9 +72,10 @@ export function renderRail(container: HTMLElement, props: RailProps): void {
           id="railSettingsBtn"
           type="button"
           title="设置 (${modKeyLabel(',')})"
-          class="ft-press w-full py-1.5 rounded-xl flex flex-col items-center gap-1 transition-colors ${
+          aria-current="${props.activeNav === 'settings' ? 'page' : 'false'}"
+          class="ft-nav-item ft-press w-full py-1.5 rounded-[18px] flex flex-col items-center gap-1 transition-colors ${
             props.activeNav === 'settings'
-              ? 'bg-secondary-container text-primary'
+              ? 'ft-nav-item-active bg-primary-container text-primary-container-fg'
               : 'text-fg-muted hover:text-fg hover:bg-surface-high'
           }"
         >
@@ -85,7 +87,7 @@ export function renderRail(container: HTMLElement, props: RailProps): void {
           id="railDarkLightBtn"
           type="button"
           title="${isDark ? '当前为暗夜模式，点击切换浅色' : '当前为浅色模式，点击切换暗夜'}"
-          class="ft-press w-full py-1.5 rounded-xl flex flex-col items-center gap-1 text-fg-muted hover:text-fg hover:bg-surface-high transition-colors"
+          class="ft-press w-full py-1.5 rounded-[18px] flex flex-col items-center gap-1 text-fg-muted hover:text-fg hover:bg-surface-high transition-colors"
         >
           ${isDark ? icons.moon(17) : icons.sun(17)}
           <span class="text-[11px] leading-none">${isDark ? '暗夜' : '浅色'}</span>

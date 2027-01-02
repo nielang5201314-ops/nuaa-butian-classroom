@@ -314,7 +314,7 @@ try pngData.write(to: URL(fileURLWithPath: outPath))
 
 def main() -> None:
     parser = argparse.ArgumentParser()
-    parser.add_argument("--version", default="1.2", help="Version badge text (without leading v)")
+    parser.add_argument("--version", default="1.3dev", help="Version badge text (without leading v)")
     args = parser.parse_args()
 
     root = pathlib.Path(__file__).resolve().parent.parent

@@ -209,6 +209,40 @@ func runLocalHTTPChecks(_ dataDir: URL) {
     check(staleReset["errorCode"] as? String == "account_mismatch", "stale session rejected on cache-dir reset")
     let resetInfo = request("POST", "/local/offline/cache-dir/reset", cacheUser, [:])
     check(resetInfo["isCustom"] as? Bool == false, "reset restores default cache dir")
+
+    // 8. Media read-ahead preload cache endpoints & Range parsing
+    let noTokPreload = sendRawRequest("POST", "/local/media/preload", headers: ["Content-Type": "application/json"], body: Data("{\"urls\":[],\"enabled\":false}".utf8))
+    check(noTokPreload.header.hasPrefix("HTTP/1.1 403 "), "missing token rejected on POST /local/media/preload")
+    let noTokStatus = sendRawRequest("GET", "/local/media/preload-status?url=https%3A%2F%2Fvodserver.nuaa.edu.cn%2Fa.mp4")
+    check(noTokStatus.header.hasPrefix("HTTP/1.1 403 "), "missing token rejected on GET /local/media/preload-status")
+    let preloadResp = sendRawRequest("POST", "/local/media/preload", headers: [
+        "X-Feitian-Token": server.authToken,
+        "Content-Type": "application/json",
+    ], body: try! JSONSerialization.data(withJSONObject: [
+        "urls": ["https://vodserver.nuaa.edu.cn/a.mp4", "https://evil.example.com/x.mp4", "https://vodserver.nuaa.edu.cn/b.m3u8"],
+        "enabled": true,
+    ]))
+    let preloadObj = (try? JSONSerialization.jsonObject(with: preloadResp.body)) as? [String: Any]
+    check(preloadResp.header.hasPrefix("HTTP/1.1 200 ") && preloadObj?["count"] as? Int == 1, "preload filters to allowed non-HLS NUAA URLs")
+    let statusResp = sendRawRequest("GET", "/local/media/preload-status?url=https%3A%2F%2Fvodserver.nuaa.edu.cn%2Fa.mp4", headers: [
+        "X-Feitian-Token": server.authToken,
+    ])
+    let statusObj = (try? JSONSerialization.jsonObject(with: statusResp.body)) as? [String: Any]
+    check(statusResp.header.hasPrefix("HTTP/1.1 200 ") && statusObj?["active"] as? Bool == true, "preload-status reports active stream")
+    let r1 = MediaPreloadCache.parseByteRange("bytes=0-1023")
+    check(r1?.start == 0 && r1?.end == 1023, "parseByteRange accepts closed range")
+    let r2 = MediaPreloadCache.parseByteRange("bytes=1048576-")
+    check(r2?.start == 1048576 && r2?.end == nil, "parseByteRange accepts open-ended range")
+    check(MediaPreloadCache.parseByteRange("bytes=0-10, 20-30") == nil, "parseByteRange rejects multi-range")
+    check(MediaPreloadCache.parseByteRange("invalid") == nil, "parseByteRange rejects invalid header")
+
+    // 9. API proxy path traversal protection & HEAD offline video returns empty body
+    let traversalResp = sendRawRequest("GET", "/api/../cas/login", headers: ["X-Feitian-Token": server.authToken])
+    check(traversalResp.header.hasPrefix("HTTP/1.1 400 "), "api proxy rejects .. path traversal")
+    let encTraversalResp = sendRawRequest("GET", "/api/%2e%2e/cas/login", headers: ["X-Feitian-Token": server.authToken])
+    check(encTraversalResp.header.hasPrefix("HTTP/1.1 400 "), "api proxy rejects %2e%2e path traversal")
+    let headVid = sendRawRequest("HEAD", "/local/offline-video/old.mp4?account=CACHE_U&session=\(cacheUser.token)&token=\(server.authToken)")
+    check(headVid.header.hasPrefix("HTTP/1.1 200 ") && headVid.body.isEmpty, "HEAD /local/offline-video/ returns headers without body")
 }
 
 guard let path = ProcessInfo.processInfo.environment["FEITIAN_DATA_DIR"] else { fatalError("FEITIAN_DATA_DIR is required") }

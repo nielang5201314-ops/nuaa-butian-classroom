@@ -1,4 +1,4 @@
-/** Build metadata for the 1.2 test channel. */
-export const APP_VERSION = '1.2';
-export const APP_VERSION_SEMVER = '1.2.0';
-export const APP_CHANNEL = 'test';
+/** Build metadata for the 1.3 development channel. */
+export const APP_VERSION = '1.3dev';
+export const APP_VERSION_SEMVER = '1.3.0-dev';
+export const APP_CHANNEL = 'dev';
